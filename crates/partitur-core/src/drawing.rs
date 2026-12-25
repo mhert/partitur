@@ -43,7 +43,7 @@ pub const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' 'unsafe-inl
     media-src 'self' data:; connect-src 'none';";
 
 /// What kind of document a [`Drawing`] holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DrawingKind {
     /// One complete SVG document.
     Svg,
@@ -72,7 +72,7 @@ impl DrawingKind {
 }
 
 /// A document an agent asks to show the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Drawing {
     /// Whether the markup is SVG or HTML.
     pub kind: DrawingKind,

@@ -296,7 +296,8 @@ fn forward(
 ) -> mpsc::Receiver<Incoming> {
     let (sender, received) = mpsc::channel();
     // The events stream ends the merged one: its end is marked by a `None`, so the loop stops
-    // (and the channel disconnects) when the backend stops, whatever the tool server does.
+    // (and the channel disconnects) once the backend and its tool server, which both send on
+    // it, have stopped.
     let events = events
         .map(|event| Some(Incoming::Event(event)))
         .chain(stream::once(future::ready(None)));
@@ -364,6 +365,7 @@ impl Run {
             BackendEvent::RequestFailed { session, error, .. } => {
                 format!("request failed · {} · {error}", self.label(session))
             }
+            BackendEvent::ToolReported { session, tool } => self.describe_tool(session, tool),
             BackendEvent::Update { session, update } => {
                 let Some(text) = describe_update(update) else {
                     return;

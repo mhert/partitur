@@ -3,8 +3,9 @@
 //!
 //! [`Backend`] methods only queue a [`Command`] and return. The runtime thread routes each
 //! command to the session it names, and every session's connection reports back through the
-//! event channel handed out by [`AcpBackend::start`]. Only this crate names tokio: the event
-//! receiver is a plain `futures` stream.
+//! event channel handed out by [`AcpBackend::start`] or given to
+//! [`AcpBackend::start_deferred`]. Only this crate names tokio: the event receiver is a plain
+//! `futures` stream.
 //!
 //! The backends may also be resolved after the runtime started, with
 //! [`AcpBackend::start_deferred`]: its resolver runs on a thread of its own, and until it
@@ -971,7 +972,9 @@ impl AcpBackend {
         // Known before the runtime sees its first command, so no open is ever held.
         let (resolved, receiver) = oneshot::channel();
         let _ = resolved.send(resolution);
-        Self::launch(receiver, tool_endpoint, tools)
+        let (events, event_receiver) = event_channel::unbounded();
+        let backend = Self::launch(receiver, tool_endpoint, tools, events)?;
+        Ok((backend, event_receiver))
     }
 
     /// Starts the runtime thread like [`AcpBackend::start`], but with backends that are only
@@ -983,6 +986,10 @@ impl AcpBackend {
     /// carrying `reason`, and one on a backend the resolution lacks fails as with
     /// [`AcpBackend::start`]. A `resolve` that panics resolves no backend.
     ///
+    /// Unlike [`AcpBackend::start`], it makes no channel: every [`BackendEvent`] is sent on
+    /// `events`, which others may send on too, such as the tool server with the tools it
+    /// answers itself.
+    ///
     /// # Errors
     ///
     /// Returns [`AcpError::Runtime`] when the async runtime cannot be built and
@@ -991,7 +998,8 @@ impl AcpBackend {
         resolve: impl FnOnce() -> Resolution + Send + 'static,
         tool_endpoint: impl ToolEndpoints,
         tools: impl Send + 'static,
-    ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
+        events: event_channel::UnboundedSender<BackendEvent>,
+    ) -> Result<Self, AcpError> {
         let (resolved, resolution) = oneshot::channel();
         std::thread::Builder::new()
             .name(RESOLVE_THREAD_NAME.to_owned())
@@ -1000,7 +1008,7 @@ impl AcpBackend {
                 let _ = resolved.send(resolve());
             })
             .map_err(AcpError::Spawn)?;
-        Self::launch(resolution, tool_endpoint, tools)
+        Self::launch(resolution, tool_endpoint, tools, events)
     }
 
     /// Starts the runtime thread, which learns its backends from `resolution`.
@@ -1008,7 +1016,8 @@ impl AcpBackend {
         resolution: oneshot::Receiver<Resolution>,
         tool_endpoint: impl ToolEndpoints,
         tools: impl Send + 'static,
-    ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
+        events: event_channel::UnboundedSender<BackendEvent>,
+    ) -> Result<Self, AcpError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(WORKER_THREADS)
             .thread_name(THREAD_NAME)
@@ -1016,27 +1025,23 @@ impl AcpBackend {
             .build()
             .map_err(AcpError::Runtime)?;
         let (commands, command_receiver) = mpsc::unbounded_channel();
-        let (event_sender, event_receiver) = event_channel::unbounded();
         let connections = Connections::default();
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn({
                 let connections = connections.clone();
                 move || {
-                    runtime.block_on(run(command_receiver, resolution, event_sender, connections));
+                    runtime.block_on(run(command_receiver, resolution, events, connections));
                 }
             })
             .map_err(AcpError::Spawn)?;
-        Ok((
-            Self {
-                commands,
-                connections,
-                tool_endpoint: Box::new(tool_endpoint),
-                thread: Some(thread),
-                tools: Some(Box::new(tools)),
-            },
-            event_receiver,
-        ))
+        Ok(Self {
+            commands,
+            connections,
+            tool_endpoint: Box::new(tool_endpoint),
+            thread: Some(thread),
+            tools: Some(Box::new(tools)),
+        })
     }
 
     /// A handle that replaces the backends later sessions are started from, which may be kept

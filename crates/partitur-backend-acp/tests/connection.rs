@@ -15,10 +15,10 @@ use partitur_core::ToolEndpoints;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigCategory,
     ConfigChoice, ConfigId, ConfigOption, ConfigValueId, ModuleEvent, OrchestratorTool,
-    PROPOSAL_RECORDED, PartiturTool, PermissionId, PermissionKind, PermissionOption,
-    PermissionOptionId, PromptContent, ProposedChild, RepositoryId, RequestId, SessionFailure,
-    SessionId, SessionSetup, StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent,
-    ToolKind, ToolRole, ToolStatus, Widget, WidgetSlot,
+    PROPOSAL_RECORDED, PermissionId, PermissionKind, PermissionOption, PermissionOptionId,
+    PromptContent, ProposedChild, RepositoryId, RequestId, SessionFailure, SessionId, SessionSetup,
+    StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent, ToolKind, ToolRole,
+    ToolStatus, Widget, WidgetSlot,
 };
 use partitur_mcp::{SessionEndpoints, ToolServer};
 use tokio::runtime::Runtime;
@@ -43,6 +43,8 @@ struct Fake {
     backend: AcpBackend,
     events: UnboundedReceiver<BackendEvent>,
     tool_calls: UnboundedReceiver<ToolCall>,
+    /// What the tool server answered itself.
+    reports: UnboundedReceiver<BackendEvent>,
     /// Where the tool server's sessions reach it.
     endpoints: SessionEndpoints,
     waiter: Runtime,
@@ -63,7 +65,11 @@ impl Fake {
     /// Starts a backend whose adapters are the ones `resolve` returns, its sessions opened
     /// like those of [`Fake::with`].
     fn resolving(resolve: impl FnOnce() -> Resolution + Send + 'static) -> Self {
-        Self::started_by(|tool_url, tools| AcpBackend::start_deferred(resolve, tool_url, tools))
+        Self::started_by(|tool_url, tools| {
+            let (events_sender, events) = futures::channel::mpsc::unbounded();
+            AcpBackend::start_deferred(resolve, tool_url, tools, events_sender)
+                .map(|backend| (backend, events))
+        })
     }
 
     /// Starts the backend with `start`, handing it the URL lookup of a tool server of its
@@ -74,7 +80,10 @@ impl Fake {
             ToolServer,
         ) -> Result<(AcpBackend, UnboundedReceiver<BackendEvent>), AcpError>,
     ) -> Self {
-        let (tool_server, tool_calls) = ToolServer::start().expect("the tool server starts");
+        let (report_sender, reports) = futures::channel::mpsc::unbounded();
+        let (call_sender, tool_calls) = futures::channel::mpsc::unbounded();
+        let tool_server =
+            ToolServer::start(report_sender, call_sender).expect("the tool server starts");
         let endpoints = tool_server.endpoints();
         let (backend, events) = start(endpoints.clone(), tool_server).expect("the backend starts");
         let waiter = tokio::runtime::Builder::new_current_thread()
@@ -85,6 +94,7 @@ impl Fake {
             backend,
             events,
             tool_calls,
+            reports,
             endpoints,
             waiter,
         }
@@ -1275,20 +1285,19 @@ fn an_orchestrator_session_registers_the_tools_and_a_call_round_trips() {
 /// Runs a turn of the `reports-tools` script in `session` and returns the tool server URL the
 /// session was opened with and the `Authorization` header it was given for it, if any, both
 /// as the agent's message is reported: with `<token>` where the session's token was. Before
-/// that it checks that the agent's superpowers call reaches the tool server's calls, which it
-/// does only with the right token, and that its answer is streamed back.
+/// that it checks that the tool server reports the agent's superpowers call, which it does
+/// only with the right token, and that the server's answer is streamed back.
 fn tools_of(fake: &mut Fake, session: &SessionId) -> (String, Option<String>) {
     fake.prompt(session);
     assert_eq!(fake.next(), update(session, AgentUpdate::TurnStarted));
-    let call = fake.next_call();
-    assert_eq!(call.session, *session);
-    assert_eq!(
-        call.tool,
-        PartiturTool::from(ModuleEvent::from(SuperpowersV7Event::StartBrainstorming))
-    );
-
-    call.reply.send(Ok("recorded".into()));
     let [text, ended] = fake.take(2).try_into().expect("two events");
+    assert_eq!(
+        fake.reports.try_recv().expect("the call is reported"),
+        BackendEvent::ToolReported {
+            session: session.clone(),
+            tool: ModuleEvent::from(SuperpowersV7Event::StartBrainstorming).into(),
+        }
+    );
     assert_eq!(
         ended,
         update(session, AgentUpdate::TurnEnded(StopReason::EndTurn))

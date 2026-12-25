@@ -1,7 +1,9 @@
 //! Partitur's MCP tool server, which every session calls over streamable HTTP.
 //!
 //! [`ToolServer::start`] serves the tools on a loopback port, on a thread of its own, and
-//! hands every call it receives on as a [`ToolCall`]. A session reaches it at the
+//! hands every call it receives on: a workflow report and a question, whose answers depend on
+//! the call alone, it answers itself and reports as a [`BackendEvent::ToolReported`] on the
+//! channel of the backend's events, and every other call it sends on as a [`ToolCall`]. A session reaches it at the
 //! [`ToolEndpoint`] that [`SessionEndpoints`] hands out: its URL, and its token, which the
 //! server makes once per session and run and without which it refuses every request. A
 //! session's token is forgotten when its backend closes it ([`ToolEndpoints::forget`]). Answering the call's reply answers
@@ -22,9 +24,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
-use partitur_core::{SessionId, ToolCall, ToolEndpoint, ToolEndpoints, ToolNotes, ToolRole};
+use partitur_core::{
+    BackendEvent, SessionId, ToolCall, ToolEndpoint, ToolEndpoints, ToolNotes, ToolRole,
+};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
@@ -117,26 +121,30 @@ pub struct ToolServer {
 }
 
 impl ToolServer {
-    /// Starts the server on a free loopback port and returns it with the calls it receives.
+    /// Starts the server on a free loopback port. A tool it answers itself is sent on
+    /// `reports`, before the agent is answered; every other call it receives is sent on `calls`.
     ///
     /// # Errors
     ///
     /// Returns [`McpError::Runtime`] when the async runtime cannot be built,
     /// [`McpError::Listen`] when no loopback port can be bound and served, and
     /// [`McpError::Spawn`] when the server's thread cannot be spawned.
-    pub fn start() -> Result<(Self, UnboundedReceiver<ToolCall>), McpError> {
+    pub fn start(
+        reports: UnboundedSender<BackendEvent>,
+        calls: UnboundedSender<ToolCall>,
+    ) -> Result<Self, McpError> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(McpError::Runtime)?;
         let (listener, host) = listen(&runtime).map_err(McpError::Listen)?;
         let tokens = Tokens::default();
-        let (calls, receiver) = unbounded();
         let (stop, stopped) = oneshot::channel::<()>();
         let html = HtmlOffer::default();
         let notes = ToolNotes::default();
         let router = server::limited(
             server::router(
+                reports,
                 calls,
                 ANSWER_TIMEOUT,
                 html.clone(),
@@ -160,19 +168,16 @@ impl ToolServer {
                 });
             })
             .map_err(McpError::Spawn)?;
-        Ok((
-            Self {
-                endpoints: SessionEndpoints {
-                    base: format!("http://{host}"),
-                    tokens,
-                },
-                html,
-                notes,
-                stop: Some(stop),
-                thread: Some(thread),
+        Ok(Self {
+            endpoints: SessionEndpoints {
+                base: format!("http://{host}"),
+                tokens,
             },
-            receiver,
-        ))
+            html,
+            notes,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
     }
 
     /// The switch that makes the server offer `show_html`, shared with the server.
@@ -232,6 +237,7 @@ mod tests {
     use std::time::Duration;
 
     use futures::StreamExt;
+    use futures::channel::mpsc::{UnboundedReceiver, unbounded};
     use partitur_core::{SessionId, ToolEndpoint, ToolEndpoints};
     use serde_json::{Value, json};
 
@@ -269,9 +275,21 @@ mod tests {
         Ok(response)
     }
 
+    /// A started server with the reports and the calls it sends on.
+    fn started() -> (
+        ToolServer,
+        UnboundedReceiver<BackendEvent>,
+        UnboundedReceiver<ToolCall>,
+    ) {
+        let (report_sender, reports) = unbounded();
+        let (call_sender, calls) = unbounded();
+        let server = ToolServer::start(report_sender, call_sender).unwrap();
+        (server, reports, calls)
+    }
+
     #[test]
     fn the_started_server_answers_a_ping_over_tcp() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let url = server
             .endpoints()
             .endpoint(&SessionId::new(), ToolRole::Plain);
@@ -289,7 +307,7 @@ mod tests {
 
     #[test]
     fn the_server_offers_show_html_once_its_offer_is_enabled() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let url = server
             .endpoints()
             .endpoint(&SessionId::new(), ToolRole::Plain);
@@ -303,7 +321,7 @@ mod tests {
 
     #[test]
     fn the_server_lists_the_notes_written_to_its_tool_notes() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let session = SessionId::new();
         let url = server.endpoints().endpoint(&session, ToolRole::Plain);
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
@@ -321,7 +339,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_server_stops_it_with_a_call_in_flight() {
-        let (server, mut calls) = ToolServer::start().unwrap();
+        let (server, _reports, mut calls) = started();
         let url = server
             .endpoints()
             .endpoint(&SessionId::new(), ToolRole::Orchestrator);
@@ -364,7 +382,7 @@ mod tests {
 
     #[test]
     fn the_started_server_refuses_a_call_without_its_token() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let endpoint = server
             .endpoints()
             .endpoint(&SessionId::new(), ToolRole::Plain);
@@ -383,7 +401,7 @@ mod tests {
 
     #[test]
     fn a_forgotten_sessions_token_is_refused_by_the_started_server() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let endpoints = server.endpoints();
         let session = SessionId::new();
         let old = ToolEndpoints::endpoint(&endpoints, &session, ToolRole::Plain);
@@ -410,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_checker_gets_no_endpoint() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let endpoint = server
             .endpoints()
             .endpoint(&SessionId::new(), ToolRole::Checker);
@@ -419,7 +437,7 @@ mod tests {
 
     #[test]
     fn each_role_has_its_url_suffix() {
-        let (server, _calls) = ToolServer::start().unwrap();
+        let (server, _reports, _calls) = started();
         let session = SessionId::new();
 
         let endpoints = server.endpoints();

@@ -24,7 +24,11 @@
 //! proposal to suggest, when it has one. A call of a tool the
 //! URL does not list is an unknown tool, a JSON-RPC error. The server holds no tool of its own: every listed
 //! schema is core's `ToolName::input_schema` and every call is read by core's `tools::parse` or
-//! `workflow::parse`. A call is parsed, sent on as a [`ToolCall`] and
+//! `workflow::parse`. A call whose answer depends on it alone
+//! ([`PartiturTool::fixed_answer`]: a workflow report and `ask_user`) is answered here: one that
+//! is accepted is sent on as a [`BackendEvent::ToolReported`] first, on the channel of the
+//! backend's events, so it arrives before the end of its turn, and a refused one is only
+//! answered. Every other call is parsed, sent on as a [`ToolCall`] and
 //! answered through its reply, or with an error result when no answer arrives in time. A
 //! body is read up to a limit that fits the largest drawing at its worst JSON escaping, so a
 //! drawing over its own limit still reaches the core and gets its answer, not a `413`.
@@ -50,8 +54,8 @@ use futures::channel::mpsc::UnboundedSender;
 use partitur_core::tools as catalog;
 use partitur_core::workflow;
 use partitur_core::{
-    MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolCall, ToolName, ToolNotes,
-    ToolRole,
+    BackendEvent, MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolAnswer, ToolCall,
+    ToolName, ToolNotes, ToolRole,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -147,6 +151,7 @@ const HTML_UNAVAILABLE: &str = "HTML cannot be shown here";
 /// What every request handler shares.
 #[derive(Debug, Clone)]
 struct Server {
+    reports: UnboundedSender<BackendEvent>,
     calls: UnboundedSender<ToolCall>,
     answer_timeout: Duration,
     html: HtmlOffer,
@@ -162,7 +167,8 @@ const BEARER_CHALLENGE: &str = "Bearer";
 /// Builds the tool server: `POST /{session}` takes the JSON-RPC messages of one plain
 /// session, `POST /{session}/orchestrator` those of an orchestrator and
 /// `POST /{session}/child` those of a child, `GET` on any of them is
-/// refused with `405` and every other path is `404`. A tool call is sent on `calls` and
+/// refused with `405` and every other path is `404`. A tool with a fixed answer is sent on
+/// `reports` and answered at once; every other tool call is sent on `calls` and
 /// waits `answer_timeout` for its answer. `show_html` is listed and served only once `html` is
 /// enabled. A session's note in `notes` follows the descriptions of its proposal tools. A body
 /// over [`MAX_BODY_BYTES`] is refused with `413`.
@@ -171,6 +177,7 @@ const BEARER_CHALLENGE: &str = "Bearer";
 /// `tokens`; any other last segment is `404`. Before all of that, every request passes the
 /// guard of the server that serves as `host`.
 pub(crate) fn router(
+    reports: UnboundedSender<BackendEvent>,
     calls: UnboundedSender<ToolCall>,
     answer_timeout: Duration,
     html: HtmlOffer,
@@ -179,6 +186,7 @@ pub(crate) fn router(
     host: String,
 ) -> Router {
     let server = Server {
+        reports,
         calls,
         answer_timeout,
         html,
@@ -432,7 +440,8 @@ fn tools(role: ToolRole, html: bool, note: Option<&str>) -> Value {
 }
 
 /// Runs the tool `name` for `session` and returns the result text and whether it is an
-/// error. A call that parses is sent on and waits for its answer.
+/// error. A call that parses is either [answered here](answer_here) or sent on to wait for its
+/// answer.
 ///
 /// # Errors
 ///
@@ -449,6 +458,9 @@ async fn call_tool(
         Err(Refused::Unknown) => return Err(RpcError::UnknownTool(name.to_owned())),
         Err(Refused::Unusable(text)) => return Ok((text, true)),
     };
+    if let Some(answer) = tool.fixed_answer() {
+        return Ok(answer_here(session, tool, answer, server));
+    }
     let (reply, answer) = OneshotReply::new();
     let call = ToolCall {
         session,
@@ -467,6 +479,27 @@ async fn call_tool(
             Ok(Err(_)) | Err(_) => (ANSWER_TIMED_OUT.to_owned(), true),
         },
     )
+}
+
+/// Answers a call of `tool`, whose answer is `answer` whatever the core knows: one that is
+/// accepted is sent on as a report before it is answered, and is an error result when nobody
+/// takes reports any more; a refused one is only answered.
+fn answer_here(
+    session: SessionId,
+    tool: PartiturTool,
+    answer: ToolAnswer,
+    server: &Server,
+) -> (String, bool) {
+    let text = match answer {
+        Ok(text) => text,
+        Err(refusal) => return (refusal, true),
+    };
+    let report = BackendEvent::ToolReported { session, tool };
+    if server.reports.unbounded_send(report).is_err() {
+        tracing::warn!("a tool was reported with nobody to take it in");
+        return (ANSWER_TIMED_OUT.to_owned(), true);
+    }
+    (text, false)
 }
 
 /// Parses a call of the tool `name`.

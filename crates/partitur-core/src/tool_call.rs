@@ -1,15 +1,22 @@
 //! Tool calls from sessions as an incoming port of the core, and the endpoint a session reaches
 //! Partitur's tools at: its URL and the token that proves which session calls.
+//!
+//! Some tools have an answer that depends on the call alone, a workflow report and `ask_user`
+//! ([`PartiturTool::fixed_answer`]). Whoever takes such a call answers the agent itself and sends
+//! the tool on as a [`BackendEvent::ToolReported`](crate::BackendEvent::ToolReported). Every other
+//! tool travels as a [`ToolCall`] and waits for the core's answer.
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use crate::backend::OrchestratorTool;
 use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
 use crate::proposal_settings::Suggested;
-use crate::question::Question;
+use crate::question::{self, QUESTION_RECORDED, Question};
 use crate::tools::{ToolName, tools_block};
 use crate::workflow::{self, ModuleEvent};
 
@@ -158,7 +165,7 @@ impl fmt::Debug for ToolEndpoint {
 }
 
 /// A tool about the calling session itself, or a session in its care.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionTool {
     /// Renames the caller, or `session`, one of the calling orchestrator's children.
     Rename {
@@ -181,7 +188,7 @@ impl From<SessionTool> for PartiturTool {
 }
 
 /// A tool about the other sessions of the caller's project.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PeerTool {
     /// Proposes one new top-level session in the caller's project.
     ProposeSession {
@@ -214,7 +221,7 @@ impl From<PeerTool> for PartiturTool {
 }
 
 /// One of Partitur's tools, asked for by a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PartiturTool {
     /// A tool only an orchestrator may call.
     Orchestrator(OrchestratorTool),
@@ -280,6 +287,47 @@ impl PartiturTool {
             Self::RequestReview { .. } => ToolName::RequestReview,
             Self::ReportWorkspace { .. } => ToolName::ReportWorkspace,
         })
+    }
+
+    /// The answer to the call when it depends on the call alone, so that whoever takes the
+    /// call can give it: the text of a workflow report, and for a question that it is shown, or
+    /// why it cannot be. `None` for every tool whose answer only the core knows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use partitur_core::{ModuleEvent, PartiturTool, PeerTool, SuperpowersV7Event};
+    ///
+    /// let report = PartiturTool::Workflow(ModuleEvent::from(SuperpowersV7Event::StartBrainstorming));
+    /// assert_eq!(report.fixed_answer(), Some(Ok("recorded".into())));
+    /// assert_eq!(PartiturTool::Peers(PeerTool::ListSessions).fixed_answer(), None);
+    /// ```
+    #[must_use]
+    pub fn fixed_answer(&self) -> Option<ToolAnswer> {
+        match self {
+            Self::Workflow(event) => Some(Ok(workflow::tool_answer(event).to_owned())),
+            Self::AskUser(question) => {
+                Some(question::check(question).map(|()| QUESTION_RECORDED.to_owned()))
+            }
+            Self::Orchestrator(
+                OrchestratorTool::ProposeChildren(_)
+                | OrchestratorTool::ConfigureChildren(_)
+                | OrchestratorTool::SendToChild { .. }
+                | OrchestratorTool::ListChildren
+                | OrchestratorTool::CancelChild { .. }
+                | OrchestratorTool::GetChildResult { .. },
+            )
+            | Self::Session(SessionTool::Rename { .. } | SessionTool::ProposeTitle { .. })
+            | Self::Peers(
+                PeerTool::ProposeSession { .. }
+                | PeerTool::ListSessions
+                | PeerTool::ReadSession { .. },
+            )
+            | Self::Show(_)
+            | Self::ShowImage { .. }
+            | Self::RequestReview { .. }
+            | Self::ReportWorkspace { .. } => None,
+        }
     }
 }
 
@@ -354,6 +402,8 @@ mod tests {
     )]
 
     use super::*;
+    use crate::SuperpowersV7Event;
+    use crate::question::{QUESTION_RECORDED, QuestionOption};
     use crate::testing::RecordingReply;
 
     fn endpoint() -> ToolEndpoint {
@@ -552,6 +602,117 @@ mod tests {
             }
             .into(),
             reply: reply.clone(),
+        }
+    }
+
+    fn question(labels: &[&str]) -> PartiturTool {
+        PartiturTool::AskUser(Question {
+            text: "Which way?".into(),
+            options: labels
+                .iter()
+                .map(|label| QuestionOption {
+                    label: (*label).into(),
+                    description: None,
+                })
+                .collect(),
+        })
+    }
+
+    fn start_session() -> PartiturTool {
+        PartiturTool::Workflow(ModuleEvent::from(SuperpowersV7Event::StartSession {
+            topic: "a".into(),
+        }))
+    }
+
+    #[test]
+    fn a_fixed_answer_depends_on_the_call_alone() {
+        assert_eq!(start_session().fixed_answer(), Some(Ok("recorded".into())));
+        assert_eq!(
+            question(&["Inline", "Subagent"]).fixed_answer(),
+            Some(Ok(QUESTION_RECORDED.into()))
+        );
+        assert_eq!(
+            question(&["Inline"]).fixed_answer(),
+            Some(Err("ask_user takes 2 to 6 options, got 1".into()))
+        );
+        assert_eq!(
+            PartiturTool::Peers(PeerTool::ListSessions).fixed_answer(),
+            None
+        );
+    }
+
+    /// One value of every tool that is neither a workflow report nor a question.
+    fn tools_the_app_answers() -> Vec<PartiturTool> {
+        let session = SessionId::new();
+        let child = session.clone();
+        vec![
+            OrchestratorTool::ProposeChildren(Vec::new()).into(),
+            OrchestratorTool::ConfigureChildren(Vec::new()).into(),
+            OrchestratorTool::SendToChild {
+                child: child.clone(),
+                prompt: "go".into(),
+                decision: None,
+            }
+            .into(),
+            OrchestratorTool::ListChildren.into(),
+            OrchestratorTool::CancelChild {
+                child: child.clone(),
+            }
+            .into(),
+            OrchestratorTool::GetChildResult { child }.into(),
+            SessionTool::Rename {
+                title: "a".into(),
+                session: None,
+            }
+            .into(),
+            SessionTool::ProposeTitle { title: "a".into() }.into(),
+            PeerTool::ProposeSession {
+                repository: None,
+                title: "a".into(),
+                prompt: "b".into(),
+                base: None,
+                suggested: Suggested::default(),
+            }
+            .into(),
+            PeerTool::ListSessions.into(),
+            PeerTool::ReadSession {
+                session,
+                page: Some(1),
+            }
+            .into(),
+            PartiturTool::Show(Drawing {
+                kind: DrawingKind::Svg,
+                markup: "<svg/>".into(),
+            }),
+            PartiturTool::ShowImage {
+                path: "a.png".into(),
+            },
+            PartiturTool::RequestReview {
+                summary: "a".into(),
+            },
+            PartiturTool::ReportWorkspace {
+                repository: None,
+                branch: "b".into(),
+                worktree: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn only_reports_and_questions_have_a_fixed_answer() {
+        for tool in tools_the_app_answers() {
+            assert_eq!(tool.fixed_answer(), None, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn every_tool_survives_json() {
+        let tools = tools_the_app_answers()
+            .into_iter()
+            .chain([start_session(), question(&["a", "b"])]);
+        for tool in tools {
+            let json = serde_json::to_string(&tool).unwrap();
+            assert_eq!(serde_json::from_str::<PartiturTool>(&json).unwrap(), tool);
         }
     }
 

@@ -437,7 +437,7 @@ impl Checkers {
             | BackendEvent::SessionClosed { error, .. } => {
                 return self.fail(&orchestrator, error.to_string(), false);
             }
-            BackendEvent::SessionLoaded { .. } => {}
+            BackendEvent::SessionLoaded { .. } | BackendEvent::ToolReported { .. } => {}
         }
         effects
     }

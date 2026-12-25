@@ -282,7 +282,9 @@ impl Probe {
             BackendEvent::RequestFailed { .. } | BackendEvent::SessionClosed { .. } => {
                 self.phase = Phase::Failed { open: false };
             }
-            BackendEvent::Update { .. } | BackendEvent::SessionLoaded { .. } => {}
+            BackendEvent::Update { .. }
+            | BackendEvent::SessionLoaded { .. }
+            | BackendEvent::ToolReported { .. } => {}
         }
         false
     }

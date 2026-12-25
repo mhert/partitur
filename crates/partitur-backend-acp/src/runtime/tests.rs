@@ -125,12 +125,15 @@ fn tool_server_guard_drops_after_sessions_close() {
         let slot = Arc::new(Mutex::new(None::<Witness>));
         let guard = Guard(slot.clone());
         let (backend, events) = if deferred {
-            AcpBackend::start_deferred(
+            let (events_sender, events) = futures::channel::mpsc::unbounded();
+            let backend = AcpBackend::start_deferred(
                 claude_not_on_path,
                 |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
                 guard,
+                events_sender,
             )
-            .unwrap()
+            .unwrap();
+            (backend, events)
         } else {
             AcpBackend::start(
                 missing_agent(),
@@ -279,10 +282,12 @@ fn an_agent_that_cannot_start_fails_the_request() {
 
 #[test]
 fn a_session_on_another_machine_is_refused() {
-    let (backend, mut events) = AcpBackend::start_deferred(
+    let (events_sender, mut events) = futures::channel::mpsc::unbounded();
+    let backend = AcpBackend::start_deferred(
         claude_not_on_path,
         |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
         (),
+        events_sender,
     )
     .unwrap();
     let elsewhere = at_host("pc", "/work");
@@ -1235,10 +1240,12 @@ fn failed(request: u64, session: &SessionId, reason: &str) -> BackendEvent {
 
 #[test]
 fn a_backend_that_failed_to_resolve_fails_its_open_with_the_reason() {
-    let (backend, mut events) = AcpBackend::start_deferred(
+    let (events_sender, mut events) = futures::channel::mpsc::unbounded();
+    let backend = AcpBackend::start_deferred(
         claude_not_on_path,
         |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
         (),
+        events_sender,
     )
     .unwrap();
     let session = SessionId::new();
@@ -1254,13 +1261,15 @@ fn a_backend_that_failed_to_resolve_fails_its_open_with_the_reason() {
 #[test]
 fn shutdown_while_the_backends_resolve_does_not_wait_for_them() {
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let (backend, mut events) = AcpBackend::start_deferred(
+    let (events_sender, mut events) = futures::channel::mpsc::unbounded();
+    let backend = AcpBackend::start_deferred(
         move || {
             let _ = released.recv();
             claude_not_on_path()
         },
         |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
         (),
+        events_sender,
     )
     .unwrap();
     create(&backend, 1, &SessionId::new());
@@ -1275,13 +1284,15 @@ fn shutdown_while_the_backends_resolve_does_not_wait_for_them() {
 #[test]
 fn opens_held_until_the_backends_resolve_run_in_order_without_closed_sessions() {
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let (backend, mut events) = AcpBackend::start_deferred(
+    let (events_sender, mut events) = futures::channel::mpsc::unbounded();
+    let backend = AcpBackend::start_deferred(
         move || {
             let _ = released.recv();
             claude_not_on_path()
         },
         |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
         (),
+        events_sender,
     )
     .unwrap();
     let (first, closed, last) = (SessionId::new(), SessionId::new(), SessionId::new());
@@ -1322,10 +1333,12 @@ fn opens_held_until_the_backends_resolve_run_in_order_without_closed_sessions() 
 fn a_resolver_that_gave_up_leaves_every_backend_unconfigured() {
     let (resolved, resolution) = oneshot::channel();
     drop(resolved);
-    let (backend, mut events) = AcpBackend::launch(
+    let (events_sender, mut events) = futures::channel::mpsc::unbounded();
+    let backend = AcpBackend::launch(
         resolution,
         |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
         (),
+        events_sender,
     )
     .unwrap();
     let session = SessionId::new();
@@ -1340,10 +1353,12 @@ fn a_resolver_that_gave_up_leaves_every_backend_unconfigured() {
 
 #[test]
 fn a_backend_the_resolution_lacks_is_not_configured() {
-    let (backend, mut events) = AcpBackend::start_deferred(
+    let (events_sender, mut events) = futures::channel::mpsc::unbounded();
+    let backend = AcpBackend::start_deferred(
         Resolution::new,
         |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
         (),
+        events_sender,
     )
     .unwrap();
     let session = SessionId::new();

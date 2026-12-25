@@ -20,7 +20,7 @@ use crate::machine_path::{MachinePath, WrongMachine};
 use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::session::{BranchMode, TitleSource};
-use crate::tool_call::{ToolRole, tool_instructions};
+use crate::tool_call::{PartiturTool, ToolRole, tool_instructions};
 
 /// What a tool call does, used to pick an icon and a permission wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -562,7 +562,8 @@ pub enum SessionFailure {
     Internal(String),
 }
 
-/// An asynchronous outcome reported by a backend.
+/// An asynchronous outcome reported by a backend, or a tool that was answered where its agent
+/// runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BackendEvent {
     /// A [`Backend::new_session`] request succeeded.
@@ -608,6 +609,15 @@ pub enum BackendEvent {
         session: SessionId,
         /// What went wrong.
         error: SessionFailure,
+    },
+    /// A session called a tool whose answer depends on the call alone
+    /// ([`PartiturTool::fixed_answer`]), and was answered already. It is sent before the agent
+    /// gets the answer, so it arrives before the end of the turn the call was made in.
+    ToolReported {
+        /// The session that made the call.
+        session: SessionId,
+        /// What it asked for.
+        tool: PartiturTool,
     },
 }
 

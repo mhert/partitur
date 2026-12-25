@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::clock::SystemClock;
 use anyhow::Context;
 use directories::BaseDirs;
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use partitur_backend_acp::AcpBackend;
 use partitur_config::{
     Config, ConfigError, ConfigSetup, DiskConfigFile, Launch, bundled_adapter, global_settings,
@@ -55,7 +55,7 @@ pub struct Setup {
 pub struct Composed {
     /// The application, loaded from the data folder.
     pub app: App,
-    /// What the agents report.
+    /// What the agents report, and the tools the tool server answered itself.
     pub backend_events: UnboundedReceiver<BackendEvent>,
     /// What git answers.
     pub git_events: UnboundedReceiver<GitEvent>,
@@ -63,7 +63,7 @@ pub struct Composed {
     pub store_events: UnboundedReceiver<StoreEvent>,
     /// What the files port answers.
     pub files_events: UnboundedReceiver<FilesEvent>,
-    /// The calls of Partitur's own tools by the sessions.
+    /// The calls of Partitur's own tools by the sessions that wait for the app's answer.
     pub tool_calls: UnboundedReceiver<ToolCall>,
     /// The search of the sessions' conversations, which the window asks.
     pub search: Box<dyn Search>,
@@ -104,7 +104,11 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     // never waits on the disk. The app owns the writer, and drops it before the backend.
     let (writer, store_events) =
         FileWriter::start(FileStore::new(paths.clone())).context("failed to start the store")?;
-    let (tool_server, tool_calls) = ToolServer::start()?;
+    // One channel for what the agents report and for the tools the tool server answers itself,
+    // so a report arrives before the end of the turn it was made in.
+    let (events, backend_events) = unbounded();
+    let (calls, tool_calls) = unbounded();
+    let tool_server = ToolServer::start(events.clone(), calls)?;
     let endpoints = tool_server.endpoints();
     let html_offer = tool_server.html_offer();
     let tool_notes = tool_server.tool_notes();
@@ -127,7 +131,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         let (bundle, launch) = (bundle.clone(), launch.clone());
         move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch)
     };
-    let (backend, backend_events) = AcpBackend::start_deferred(resolve, endpoints, tool_server)?;
+    let backend = AcpBackend::start_deferred(resolve, endpoints, tool_server, events)?;
     let reconfigurer = backend.reconfigurer();
     let (git, git_events) = GitCli::start();
     // Every later read of the file system, such as the scan of a folder opened as a project,

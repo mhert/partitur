@@ -12,13 +12,14 @@ use std::fs;
 use tempfile::TempDir;
 
 use super::*;
+use crate::SuperpowersV7Event;
 use crate::app::at_load::INTERRUPTED;
 use crate::app::test_support::select;
 use crate::app::test_support::{
-    Family, Fixture, app_on, backend_id, backends_a_and_b, call_propose, closed, family, fixture,
-    fixture_on, fixture_with, new_session_request, next_git_id, only_request, project_dir, prompts,
-    rejected, saved, send, settle_store, store_with, stored_session, tree_node, try_load_on,
-    try_load_unmarked_on, two_children,
+    Family, Fixture, app_on, attached_session, backend_id, backends_a_and_b, call_propose, closed,
+    family, fixture, fixture_on, fixture_with, new_session_request, next_git_id, only_request,
+    project_dir, prompts, rejected, saved, send, settle_store, store_with, stored_session,
+    superpowers, tree_node, try_load_on, try_load_unmarked_on, two_children,
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
@@ -35,6 +36,7 @@ use crate::ids::{
 };
 use crate::instructions::{InstructionScope, inject};
 use crate::orchestrator::denial_notice;
+use crate::question::{Question, QuestionOption};
 use crate::session::Role;
 use crate::session::{BranchChoice, BranchMode};
 use crate::session::{Fold, title_from_prompt};
@@ -43,7 +45,7 @@ use crate::testing::{
     Call, GitCall, GitOp, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, apply_store,
     discovered, settle, single_claude,
 };
-use crate::tool_call::ToolRole;
+use crate::tool_call::{PartiturTool, ToolRole};
 use crate::transcript::Entry;
 use crate::view_model::SessionSummary;
 use crate::view_model::{ChoiceView, InstructionFileView, OpeningNode, SessionNode};
@@ -11282,4 +11284,82 @@ mod route_rules {
 
         assert!(matches!(rejected, Err(AppError::Archived(id)) if id == parent));
     }
+}
+
+/// An open project with one attached session of its own.
+fn reporting_session(fixture: &mut Fixture) -> SessionId {
+    let project =
+        crate::testing::open_project(&mut fixture.app, &fixture.files, at("/work/shop")).unwrap();
+    attached_session(fixture, &project, Scope::Project)
+}
+
+fn reported(session: &SessionId, tool: PartiturTool) -> BackendEvent {
+    BackendEvent::ToolReported {
+        session: session.clone(),
+        tool,
+    }
+}
+
+fn brainstorming() -> PartiturTool {
+    PartiturTool::Workflow(superpowers(SuperpowersV7Event::StartBrainstorming))
+}
+
+#[test]
+fn a_reported_tool_is_taken_in_like_a_call() {
+    let mut fixture = in_memory();
+    let session = reporting_session(&mut fixture);
+    assert_eq!(fixture.app.session(&session).unwrap().workflow, None);
+
+    fixture
+        .app
+        .apply_event(reported(&session, brainstorming()))
+        .unwrap();
+    assert!(fixture.app.session(&session).unwrap().workflow.is_some());
+
+    let question = Question {
+        text: "Which way?".into(),
+        options: ["Inline", "Subagent"]
+            .map(|label| QuestionOption {
+                label: label.into(),
+                description: None,
+            })
+            .into(),
+    };
+    fixture
+        .app
+        .apply_event(reported(&session, PartiturTool::AskUser(question)))
+        .unwrap();
+    assert!(fixture.app.session(&session).unwrap().question.is_some());
+}
+
+#[test]
+fn a_reported_tool_that_is_refused_changes_nothing() {
+    let mut fixture = in_memory();
+    let session = reporting_session(&mut fixture);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: session.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    fixture
+        .app
+        .apply_event(reported(&session, brainstorming()))
+        .unwrap();
+
+    assert_eq!(fixture.app.session(&session).unwrap().workflow, None);
+}
+
+#[test]
+fn a_report_for_an_unknown_session_is_an_error() {
+    let mut fixture = fixture();
+    let ghost = SessionId::new();
+
+    let result = fixture.app.apply_event(reported(&ghost, brainstorming()));
+
+    assert!(matches!(result, Err(AppError::UnknownSession(id)) if id == ghost));
+    assert!(fixture.app.live_sessions().is_empty());
+    assert!(!fixture.store.has_records(&ghost));
 }

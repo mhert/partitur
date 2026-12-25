@@ -21,9 +21,11 @@ partitur-process = { workspace = true, optional = true }
 partitur-workflow.workspace = true
 schemars.workspace = true
 semver.workspace = true
-serde.workspace = true
+# `rc` carries the shared markup of a drawing between machines.
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

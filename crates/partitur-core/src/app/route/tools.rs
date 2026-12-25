@@ -4,6 +4,8 @@
 //! and the answer texts are pure functions in `tools.rs`, next to the constants. Why a
 //! suggestion of `configure_children` is refused is `ProposalQuery::refused_settings`.
 
+use std::sync::Arc;
+
 use crate::app::generated::Generated;
 use crate::app::splits::checked_children;
 use crate::app::tools::{
@@ -20,8 +22,25 @@ use crate::ids::SessionId;
 use crate::orchestrator::PROPOSAL_RECORDED;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
-use crate::tool_call::{PartiturTool, SessionTool, ToolCall};
+use crate::tool_call::{PartiturTool, SessionTool, ToolAnswer, ToolCall, ToolReply};
 use crate::workflow::Decider;
+
+/// The reply to a tool whose agent was answered before the core heard of it: what the core
+/// would answer reaches nobody, so only a refusal is worth a line in the log.
+#[derive(Debug)]
+struct AlreadyAnswered;
+
+impl ToolReply for AlreadyAnswered {
+    fn is_waiting(&self) -> bool {
+        true
+    }
+
+    fn send(&self, answer: ToolAnswer) {
+        if let Err(refusal) = answer {
+            tracing::warn!(%refusal, "a reported tool was not taken in");
+        }
+    }
+}
 
 impl App {
     /// The rules about the tool calls over the components they read: who may call what, which
@@ -29,6 +48,27 @@ impl App {
     /// call waits for, and why a `configure_children` call is refused.
     pub(in crate::app) fn tool_query(&self) -> ToolQuery<'_> {
         ToolQuery::new(&self.sessions, &self.agents, &self.transcripts)
+    }
+
+    /// Takes in a tool that was [answered](PartiturTool::fixed_answer) where the agent of
+    /// `session` runs: it is handled as [`tool_call_received`](Self::tool_call_received)
+    /// handles a call, but nobody waits for the answer. A refusal is only logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist, and the errors of
+    /// [`tool_call_received`](Self::tool_call_received).
+    pub(in crate::app) fn tool_reported(
+        &mut self,
+        session: SessionId,
+        tool: PartiturTool,
+    ) -> Result<(), AppError> {
+        self.session(&session)?;
+        self.tool_call_received(ToolCall {
+            session,
+            tool,
+            reply: Arc::new(AlreadyAnswered),
+        })
     }
 
     /// Handles a session's tool call: validates it against the core's state, records

@@ -2493,6 +2493,10 @@ impl App {
     /// session no longer uses (it switched backends, or its connection already closed) and
     /// is ignored.
     ///
+    /// [`BackendEvent::ToolReported`] is a tool its agent was answered for already. It is
+    /// handled as [`call_tool`](Self::call_tool) handles a call, but nobody gets the answer: a
+    /// refusal is only logged.
+    ///
     /// Any event for a session deleted, or a warm session discarded or a probe closed or
     /// forgotten, in this process is ignored. An event of a background agent that fetches
     /// model lists (a probe) goes to the probe alone and never fails. An event of a hidden
@@ -2596,6 +2600,7 @@ impl App {
                 Some(Request::Create) => self.fail_session(&session, error.to_string()),
                 None => Ok(()),
             },
+            BackendEvent::ToolReported { session, tool } => self.tool_reported(session, tool),
         }
     }
 
@@ -3790,7 +3795,8 @@ fn event_session(event: &BackendEvent) -> &SessionId {
         | BackendEvent::SessionLoaded { session, .. }
         | BackendEvent::Update { session, .. }
         | BackendEvent::SessionClosed { session, .. }
-        | BackendEvent::RequestFailed { session, .. } => session,
+        | BackendEvent::RequestFailed { session, .. }
+        | BackendEvent::ToolReported { session, .. } => session,
     }
 }
 

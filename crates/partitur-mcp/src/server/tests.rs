@@ -14,9 +14,9 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use http_body_util::BodyExt;
 use partitur_core::{
-    Drawing, DrawingKind, GateDecision, ModuleEvent, OrchestratorTool, PeerTool, ProposedChild,
-    Question, QuestionOption, RepositoryId, SessionId, SessionTool, SuperpowersV7Event, TOO_LARGE,
-    TitleSource, ToolNotes,
+    BackendEvent, Drawing, DrawingKind, GateDecision, ModuleEvent, OrchestratorTool, PeerTool,
+    ProposedChild, Question, QuestionOption, RepositoryId, SessionId, SessionTool,
+    SuperpowersV7Event, TOO_LARGE, TitleSource, ToolNotes,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -36,6 +36,7 @@ struct Harness {
     /// The token of `session`.
     token: String,
     calls: UnboundedReceiver<ToolCall>,
+    reports: UnboundedReceiver<BackendEvent>,
     session: SessionId,
     html: HtmlOffer,
     notes: ToolNotes,
@@ -43,11 +44,13 @@ struct Harness {
 
 fn harness_with(answer_timeout: Duration) -> Harness {
     let (sender, calls) = unbounded();
+    let (report_sender, reports) = unbounded();
     let html = HtmlOffer::default();
     let notes = ToolNotes::default();
     let session = SessionId::new();
     Harness {
         router: router(
+            report_sender,
             sender,
             answer_timeout,
             html.clone(),
@@ -56,6 +59,7 @@ fn harness_with(answer_timeout: Duration) -> Harness {
             HOST.to_owned(),
         ),
         calls,
+        reports,
         token: TOKENS.token_of(&session),
         session,
         html,
@@ -813,27 +817,83 @@ async fn run_level_tools_are_unknown_on_a_plain_url() {
     );
 }
 
-#[tokio::test]
-async fn a_workflow_call_parses_into_its_event() {
-    let mut harness = harness();
-    let response = spawn_plain_post(
-        &harness,
-        call("superpowers_v7_start_task", &json!({"n": 2, "note": "why"})),
-    );
+/// The tool of the report that already waits for the core, which must be for the harness's
+/// session.
+fn sent_report(harness: &mut Harness) -> PartiturTool {
+    match harness.reports.try_recv() {
+        Ok(BackendEvent::ToolReported { session, tool }) => {
+            assert_eq!(session, harness.session);
+            tool
+        }
+        other => panic!("no report: {other:?}"),
+    }
+}
 
-    let reported = next_call(&mut harness).await.unwrap();
-    assert_eq!(reported.session, harness.session);
+#[tokio::test]
+async fn a_report_is_sent_on_before_it_is_answered() {
+    let mut harness = harness();
+
+    let answer = post_plain(
+        &harness,
+        &call("superpowers_v7_start_task", &json!({"n": 2, "note": "why"})),
+    )
+    .await;
+
     assert_eq!(
-        reported.tool,
+        sent_report(&mut harness),
         PartiturTool::from(ModuleEvent::from(SuperpowersV7Event::StartTask {
             n: 2,
             note: Some("why".into()),
         }))
     );
-    reported.reply.send(Ok("recorded".into()));
+    assert_eq!(answer.json(), tool_result("recorded", false));
+    assert!(
+        harness.calls.try_recv().is_err(),
+        "the report waits for an answer of the core"
+    );
+}
+
+#[tokio::test]
+async fn a_report_nobody_takes_is_an_error() {
+    let mut harness = harness();
+    harness.reports.close();
+
+    let answer = post_plain(
+        &harness,
+        &call("superpowers_v7_start_brainstorming", &json!({})),
+    )
+    .await;
+
     assert_eq!(
-        response.await.unwrap().json(),
-        tool_result("recorded", false)
+        answer.json(),
+        tool_result("Partitur did not answer the tool call in time", true)
+    );
+}
+
+#[tokio::test]
+async fn a_question_that_does_not_hold_is_refused_and_not_reported() {
+    let mut harness = harness();
+
+    let answer = post_plain(
+        &harness,
+        &call(
+            "ask_user",
+            &json!({"question": "How?", "options": [{"label": "A"}]}),
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        answer.json(),
+        tool_result("ask_user takes 2 to 6 options, got 1", true)
+    );
+    assert!(
+        harness.reports.try_recv().is_err(),
+        "the question was sent on"
+    );
+    assert!(
+        harness.calls.try_recv().is_err(),
+        "the question was sent on"
     );
 }
 
@@ -860,21 +920,18 @@ async fn an_unversioned_superpowers_name_is_an_unknown_tool() {
 #[tokio::test]
 async fn superpowers_calls_work_on_an_orchestrator_url_too() {
     let mut harness = harness();
-    let response = spawn_post(
-        &harness,
-        call("superpowers_v7_start_brainstorming", &json!({})),
-    );
 
-    let reported = next_call(&mut harness).await.unwrap();
+    let answer = post(
+        &harness,
+        &call("superpowers_v7_start_brainstorming", &json!({})),
+    )
+    .await;
+
     assert_eq!(
-        reported.tool,
+        sent_report(&mut harness),
         PartiturTool::from(ModuleEvent::from(SuperpowersV7Event::StartBrainstorming))
     );
-    reported.reply.send(Ok("recorded".into()));
-    assert_eq!(
-        response.await.unwrap().json(),
-        tool_result("recorded", false)
-    );
+    assert_eq!(answer.json(), tool_result("recorded", false));
 }
 
 #[tokio::test]
@@ -939,21 +996,20 @@ async fn both_urls_list_ask_user_last_with_its_schema() {
 #[tokio::test]
 async fn an_ask_user_call_reaches_the_core_as_a_question() {
     let mut harness = harness();
-    let response = spawn_plain_post(
+    let answer = post_plain(
         &harness,
-        call(
+        &call(
             "ask_user",
             &json!({"question": "How?", "options": [
                 {"label": "A"},
                 {"label": "B", "description": "b"},
             ]}),
         ),
-    );
+    )
+    .await;
 
-    let reported = next_call(&mut harness).await.unwrap();
-    assert_eq!(reported.session, harness.session);
     assert_eq!(
-        reported.tool,
+        sent_report(&mut harness),
         PartiturTool::AskUser(Question {
             text: "How?".into(),
             options: vec![
@@ -968,8 +1024,14 @@ async fn an_ask_user_call_reaches_the_core_as_a_question() {
             ],
         })
     );
-    reported.reply.send(Ok("asked".into()));
-    assert_eq!(response.await.unwrap().json(), tool_result("asked", false));
+    assert_eq!(
+        answer.json(),
+        tool_result(
+            "The question is shown to the user. End your turn now; the user's answer arrives \
+             as your next prompt: one option's label, or text of their own.",
+            false
+        )
+    );
 }
 
 #[tokio::test]

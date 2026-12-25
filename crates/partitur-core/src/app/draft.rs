@@ -1405,7 +1405,8 @@ impl Sheet {
             BackendEvent::Update { update, .. } => self.held.push(update.into()),
             BackendEvent::SessionCreated { .. }
             | BackendEvent::RequestFailed { .. }
-            | BackendEvent::SessionLoaded { .. } => {}
+            | BackendEvent::SessionLoaded { .. }
+            | BackendEvent::ToolReported { .. } => {}
         }
         None
     }
