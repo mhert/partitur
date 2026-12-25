@@ -146,7 +146,7 @@ numeric_id!(
 
 /// Correlates a request queued through the [`Git`](crate::Git) port with the event that
 /// answers it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct GitRequestId(pub u64);
 
 impl fmt::Display for GitRequestId {

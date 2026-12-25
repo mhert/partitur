@@ -7,13 +7,14 @@
 //! setting says otherwise, and an empty list holds none. The former words `done` and `child_done`
 //! are still read, as `idle` and `child_idle`.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use thiserror::Error;
 
 /// One thing that can happen to a session that a notification can be sent for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum NotifyEvent {
     /// A session gets a permission request that waits for the user.
     Permission,
@@ -119,7 +120,7 @@ impl FromStr for NotifyEvent {
 }
 
 /// The events a user wants notifications for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifyEvents(BTreeSet<NotifyEvent>);
 
 impl NotifyEvents {

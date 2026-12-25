@@ -33,7 +33,7 @@ pub trait ToolReply: Send + Sync + fmt::Debug {
 }
 
 /// Which of Partitur's tools a session is offered, by the part it plays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToolRole {
     /// A session that is neither an orchestrator nor a child.
     Plain,

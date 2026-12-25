@@ -20,12 +20,14 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Display, Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::ids::HostId;
+use crate::project::placed;
 
 /// A machine that runs agents, git and file reads.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Machine {
     /// The computer Partitur's window runs on.
     Local,
@@ -43,13 +45,27 @@ impl fmt::Display for Machine {
 }
 
 /// A path was asked for on a machine it is not on.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[error("{} is on {}, not on {asked}", path.display(), path.machine())]
 pub struct WrongMachine {
     /// The path, with the machine it is on.
+    #[serde(with = "stored")]
     pub path: MachinePath,
     /// The machine it was asked for on.
     pub asked: Machine,
+}
+
+impl WrongMachine {
+    /// The error with its path on `machine`, wherever it was; the machine it was asked for
+    /// on stays.
+    #[must_use]
+    pub(crate) fn placed_on(self, machine: &Machine) -> Self {
+        let Self { path, asked } = self;
+        Self {
+            path: placed(&path, machine),
+            asked,
+        }
+    }
 }
 
 /// A path on one [`Machine`].
@@ -218,9 +234,9 @@ impl MachinePath {
     }
 }
 
-/// How a [`MachinePath`] is kept, for `#[serde(with = "stored")]`: as its plain text, which is
-/// read back as a path on this computer. Like `PathBuf`'s own form, it is an error for a path
-/// that is not UTF-8, which is never written changed.
+/// How a [`MachinePath`] is kept and sent, for `#[serde(with = "stored")]`: as its plain text,
+/// which is read back as a path on this computer. Like `PathBuf`'s own form, it is an error for
+/// a path that is not UTF-8, which is never written changed.
 pub(crate) mod stored {
     use std::path::PathBuf;
 

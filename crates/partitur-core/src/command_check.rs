@@ -22,10 +22,11 @@ pub use prompt::{CheckFacts, check_prompt};
 pub(crate) use table::built_in;
 
 use crate::settings::SettingError;
+use serde::{Deserialize, Serialize};
 
 /// The model that judges an orchestrator's commands: a backend of `config.toml` and one of its
 /// models, written `<backend>/<model>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CheckModel {
     /// The backend's name.
     pub backend: String,

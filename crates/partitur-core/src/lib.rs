@@ -91,7 +91,7 @@ pub use drawing::{
 pub use file_opener::{FileOpener, FileOpenerError};
 pub use files::{
     Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
-    ProjectListing, ResolvedPath,
+    PictureBytes, ProjectListing, ResolvedPath,
 };
 pub use git::{
     CommitInfo, Diff, DiffLine, EMPTY_TREE, FileDiff, FileStatus, Git, GitAnswer, GitError,

@@ -7,6 +7,7 @@
 //! always an absolute path, so it names the same folder for git, which runs in the
 //! repository, and for Partitur, which runs wherever it was started.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
@@ -55,7 +56,8 @@ enum Part {
 }
 
 /// A parsed worktree path pattern.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub struct WorktreePattern {
     text: String,
     parts: Vec<Part>,
@@ -73,6 +75,26 @@ impl Default for WorktreePattern {
                 Part::Branch,
             ],
         }
+    }
+}
+
+impl TryFrom<String> for WorktreePattern {
+    type Error = PatternError;
+
+    /// The path taken when deserializing, so a pattern read back is one [`parse`](Self::parse)
+    /// accepts.
+    ///
+    /// # Errors
+    ///
+    /// As [`parse`](Self::parse).
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text)
+    }
+}
+
+impl From<WorktreePattern> for String {
+    fn from(pattern: WorktreePattern) -> Self {
+        pattern.text
     }
 }
 
@@ -376,5 +398,19 @@ mod tests {
         };
         let pattern = WorktreePattern::parse("../../{branch}").unwrap();
         assert_eq!(pattern.resolve(&relative, None).unwrap(), at("../x"));
+    }
+
+    #[test]
+    fn a_pattern_travels_as_its_text_and_is_parsed_again() {
+        let pattern = WorktreePattern::parse("{repo_path}/{branch}").unwrap();
+
+        let sent = serde_json::to_string(&pattern).unwrap();
+
+        assert_eq!(sent, r#""{repo_path}/{branch}""#);
+        assert_eq!(
+            serde_json::from_str::<WorktreePattern>(&sent).unwrap(),
+            pattern
+        );
+        assert!(serde_json::from_str::<WorktreePattern>(r#""{nope}""#).is_err());
     }
 }

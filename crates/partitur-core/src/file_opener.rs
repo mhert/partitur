@@ -7,11 +7,12 @@
 //! is appended; otherwise the path is appended as the last argument. No shell is involved and
 //! there is no quoting, so `"code -g {path}:{line}"` runs `code` with `-g` and `/w/a.rs:4`.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
 
 /// How a file or folder is opened: by the system's default handler, or by a configured command.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileOpener {
     /// The system's default handler, used when no level sets `file_opener`.
     #[default]

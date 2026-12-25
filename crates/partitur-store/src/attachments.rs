@@ -30,8 +30,8 @@
 //!
 //! A picture an agent shows is copied beside the attached images, named like them but with the
 //! extension of the format its content is in, since the viewer picks its decoder by the
-//! extension ([`keep_image`]). It is decoded first, so only a picture that can be shown is
-//! kept, and it gets no preview.
+//! extension ([`keep_image`], in two steps [`read_image`] and [`store_image`]). It is decoded
+//! first, so only a picture that can be shown is kept, and it gets no preview.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter, Cursor, Read, Write};
@@ -40,7 +40,8 @@ use std::path::{Path, PathBuf};
 use image::codecs::png::PngEncoder;
 use image::{ImageEncoder, ImageFormat, ImageReader};
 use partitur_core::{
-    AttachmentError, Attachments, PastedImage, Prepared, PromptContent, SentAttachment, image_mime,
+    AttachmentError, Attachments, PastedImage, PictureBytes, Prepared, PromptContent,
+    SentAttachment, image_mime,
 };
 
 /// The longest side of a preview, in pixels.
@@ -190,16 +191,57 @@ fn new_copy(dir: &Path, name: &str) -> io::Result<(String, fs::File)> {
 /// [`MAX_SHOWN_BYTES`], is no PNG, JPEG, GIF or WebP image, has more than [`MAX_SHOWN_PIXELS`],
 /// cannot be read or decoded, or when the copy cannot be written. No copy is left then.
 pub(crate) fn keep_image(dir: &Path, source: &Path) -> Result<PathBuf, String> {
-    let refused = |reason: &str| format!("cannot show {}: {reason}", source.display());
-    let bytes = shown_bytes(source).map_err(|reason| refused(&reason))?;
-    let extension = shown_extension(source, &bytes).map_err(|reason| refused(&reason))?;
+    let picture = read_image(source)?;
+    store_image(dir, source, &picture)
+}
+
+/// The content of the picture file `source`, not yet checked to be a picture.
+///
+/// # Errors
+///
+/// Returns the reason, naming `source`, when it is not a regular file, is larger than
+/// [`MAX_SHOWN_BYTES`] or cannot be read.
+pub(crate) fn read_image(source: &Path) -> Result<PictureBytes, String> {
+    shown_bytes(source)
+        .map(PictureBytes::new)
+        .map_err(|reason| refused(source, &reason))
+}
+
+/// Keeps `picture`, read from the file `source`, as [`keep_image`] does. `source` only names
+/// the picture and need not be on this computer.
+///
+/// # Errors
+///
+/// As [`keep_image`], but for reading `source`.
+pub(crate) fn store_image(
+    dir: &Path,
+    source: &Path,
+    picture: &PictureBytes,
+) -> Result<PathBuf, String> {
+    let bytes = picture.as_bytes();
+    within_limit(bytes).map_err(|reason| refused(source, &reason))?;
+    let extension = shown_extension(source, bytes).map_err(|reason| refused(source, &reason))?;
     let name = extension.map_or_else(
         || source.to_path_buf(),
         |extension| source.with_extension(extension),
     );
     let name = name.file_name().unwrap_or_default().to_string_lossy();
-    write_copy(dir, &name, &bytes)
+    write_copy(dir, &name, bytes)
         .map_err(|error| format!("cannot keep {}: {error}", source.display()))
+}
+
+/// Why the picture `source` cannot be shown, as the user reads it.
+#[must_use]
+fn refused(source: &Path, reason: &str) -> String {
+    format!("cannot show {}: {reason}", source.display())
+}
+
+/// Refuses the content of a picture file that is larger than [`MAX_SHOWN_BYTES`].
+fn within_limit(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_SHOWN_BYTES {
+        return Err("it is larger than 50 MB".to_owned());
+    }
+    Ok(())
 }
 
 /// The content of the picture file `source`, or why it is not read: a folder or a pipe is
@@ -213,9 +255,7 @@ fn shown_bytes(source: &Path) -> Result<Vec<u8>, String> {
     fs::File::open(source)
         .and_then(|file| file.take(MAX_SHOWN_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_SHOWN_BYTES {
-        return Err("it is larger than 50 MB".to_owned());
-    }
+    within_limit(&bytes)?;
     Ok(bytes)
 }
 

@@ -122,10 +122,11 @@ impl Project {
     }
 }
 
-/// The stored `path`, which was read as this computer's, on the `machine` of its project.
+/// The `path`, which was read from its bare text as this computer's, on the `machine` it is on:
+/// that of the project whose stored data holds it, or of the host whose answer does.
 #[expect(
     clippy::disallowed_methods,
-    reason = "a stored path is on its project's machine"
+    reason = "a path read as bare text is on the machine its text came from"
 )]
 pub(crate) fn placed(path: &MachinePath, machine: &Machine) -> MachinePath {
     MachinePath::new(machine.clone(), path.as_path())

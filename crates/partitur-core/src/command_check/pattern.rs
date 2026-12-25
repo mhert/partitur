@@ -9,9 +9,10 @@
 
 use super::lex::pattern_words;
 use crate::settings::SettingError;
+use serde::{Deserialize, Serialize};
 
 /// One pattern: its words, and whether it ends in a `*` word that takes the rest.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pattern {
     words: Vec<String>,
     rest: bool,
@@ -98,7 +99,7 @@ fn across_stars(pattern: &[char], reached: &mut [bool]) {
 }
 
 /// The commands the user allows an orchestrator to run besides the built-in read-only ones.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowedCommands {
     patterns: Vec<Pattern>,
 }

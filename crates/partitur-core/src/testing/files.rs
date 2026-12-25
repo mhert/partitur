@@ -9,6 +9,8 @@
 //! from the [`MemoryStore`] given to [`MemoryFiles::with_settings_from`], and are the defaults
 //! without one. A file of the tree counts as a picture, whatever its text: a
 //! [`FilesQuery::KeepImage`] of one answers the name its copy would have, and copies nothing.
+//! A [`FilesQuery::ReadImage`] of one answers its text as the content, and a
+//! [`FilesQuery::StoreImage`], whose source is elsewhere, answers a name for any content.
 #![expect(
     clippy::disallowed_methods,
     reason = "the on-disk fake reads real temporary folders for tests"
@@ -22,7 +24,7 @@ use super::{MemoryStore, TestPath, locked};
 use crate::app::{App, AppError};
 use crate::files::{
     Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
-    ProjectListing, ResolvedPath, SCAN_ENTRIES,
+    PictureBytes, ProjectListing, ResolvedPath, SCAN_ENTRIES,
 };
 use crate::ids::ProjectId;
 use crate::machine_path::MachinePath;
@@ -141,17 +143,23 @@ impl FilesModel {
                 paths.iter().map(|path| self.resolve(path)).collect(),
             )),
             FilesQuery::Settings(project) => self.settings(project),
-            FilesQuery::KeepImage { source, .. } => self.keep_image(source),
+            FilesQuery::KeepImage { source, .. } => self
+                .read_image(source)
+                .and_then(|_| self.store_image(source)),
+            FilesQuery::ReadImage(source) => self.read_image(source).map(FilesAnswer::ImageRead),
+            FilesQuery::StoreImage { source, .. } => self.store_image(source),
         }
     }
 
-    fn keep_image(&mut self, source: &MachinePath) -> Result<FilesAnswer, FilesError> {
-        let Some((Some(_), name)) = self.tree.get(source).zip(source.file_name()) else {
-            return Err(FilesError::Image(format!(
-                "cannot show {}: no such file",
-                source.display()
-            )));
-        };
+    fn read_image(&self, source: &MachinePath) -> Result<PictureBytes, FilesError> {
+        match self.tree.get(source) {
+            Some(Some(text)) => Ok(PictureBytes::new(text.clone().into_bytes())),
+            _ => Err(no_picture(source)),
+        }
+    }
+
+    fn store_image(&mut self, source: &MachinePath) -> Result<FilesAnswer, FilesError> {
+        let name = source.file_name().ok_or_else(|| no_picture(source))?;
         self.images += 1;
         let copy = format!("{}-{}", self.images, name.to_string_lossy());
         Ok(FilesAnswer::ImageKept(copy.into()))
@@ -290,6 +298,11 @@ fn read_text(path: &MachinePath) -> io::Result<String> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
+#[must_use]
+fn no_picture(source: &MachinePath) -> FilesError {
+    FilesError::Image(format!("cannot show {}: no such file", source.display()))
+}
+
 fn io_error(path: &MachinePath, error: &io::Error) -> FilesError {
     FilesError::Io {
         path: path.clone(),
@@ -377,6 +390,7 @@ mod tests {
 
     use super::*;
     use crate::testing::at;
+    use crate::testing::at_host;
 
     fn answers(
         files: &MemoryFiles,
@@ -425,6 +439,43 @@ mod tests {
                 refused("/work/gone.png"),
                 refused("/work/folder"),
                 Ok(FilesAnswer::ImageKept("2-shot.png".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_picture_is_read_and_stored_in_two_steps() {
+        let files = MemoryFiles::new();
+        files.add_file("/work/shot.png", "pixels");
+        let stored = |source: &str| FilesQuery::StoreImage {
+            source: at_host("pc", source),
+            dir: "/data/kept".into(),
+            picture: PictureBytes::new(Vec::new()),
+        };
+
+        let answers = answers(
+            &files,
+            vec![
+                FilesQuery::ReadImage(at("/work/shot.png")),
+                FilesQuery::ReadImage(at("/work/gone.png")),
+                stored("/elsewhere/shot.png"),
+                stored("/elsewhere/next.png"),
+                stored("/"),
+            ],
+        );
+
+        assert_eq!(
+            answers,
+            [
+                Ok(FilesAnswer::ImageRead(PictureBytes::new(
+                    b"pixels".to_vec()
+                ))),
+                Err(FilesError::Image(
+                    "cannot show /work/gone.png: no such file".into()
+                )),
+                Ok(FilesAnswer::ImageKept("1-shot.png".into())),
+                Ok(FilesAnswer::ImageKept("2-next.png".into())),
+                Err(FilesError::Image("cannot show /: no such file".into())),
             ]
         );
     }

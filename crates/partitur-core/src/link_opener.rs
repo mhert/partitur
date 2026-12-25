@@ -5,10 +5,11 @@
 //! and its arguments; the link is appended as the last argument. No shell is involved and
 //! there is no quoting, so `"firefox -P work"` runs `firefox` with `-P`, `work` and the link.
 
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// How a link is opened: by the system's default handler, or by a configured command.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LinkOpener {
     /// The system's default handler, used when no level sets `link_opener`.
     #[default]

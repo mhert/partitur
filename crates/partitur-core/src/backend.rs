@@ -642,7 +642,7 @@ pub enum BackendError {
 
 /// What a session is opened with: the tools it is offered and the text appended to its
 /// system prompt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSetup {
     /// The tools the session is offered.
     pub role: ToolRole,
@@ -1053,6 +1053,22 @@ mod tests {
                 serde_json::from_str::<OrchestratorTool>(&json).unwrap(),
                 tool
             );
+        }
+    }
+
+    #[test]
+    fn a_session_setup_survives_the_wire() {
+        for role in [
+            ToolRole::Plain,
+            ToolRole::Orchestrator,
+            ToolRole::Child,
+            ToolRole::Checker,
+        ] {
+            let setup = SessionSetup::for_role(role);
+
+            let sent = serde_json::to_string(&setup).unwrap();
+
+            assert_eq!(serde_json::from_str::<SessionSetup>(&sent).unwrap(), setup);
         }
     }
 }

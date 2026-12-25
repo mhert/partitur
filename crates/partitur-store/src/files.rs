@@ -9,15 +9,17 @@
 //!
 //! The port reads this computer's disk: a query that names a path on another machine is
 //! answered with [`FilesError::WrongMachine`] before anything is read, and the request's other
-//! queries go on. Every path it answers is on this computer.
+//! queries go on. Every path it answers is on this computer. The one exception is the source of
+//! a [`FilesQuery::StoreImage`], which may be on any machine: it only names the picture, whose
+//! content the query brings.
 //!
 //! A scan resolves the folder to its canonical path, checks it is a directory, and looks for
 //! each of the [`SCAN_ENTRIES`] in it; a check that fails is [`FilesError::Io`]. Unless the
 //! folder holds `.git`, it then lists the folder's child directories, each with the entries it
 //! holds; a child that cannot be inspected is listed as holding nothing. A settings query reads
 //! the project's `settings.toml` through [`FileStore::load_settings`], which writes the
-//! commented template when the file is missing. A picture is kept as
-//! [`keep_image`](crate::attachments) describes.
+//! commented template when the file is missing. A picture is kept, or read and stored in two
+//! steps, as [`keep_image`](crate::attachments) describes.
 
 use std::io;
 use std::path::Path;
@@ -31,7 +33,7 @@ use partitur_core::{
 };
 
 use crate::FileStore;
-use crate::attachments::keep_image;
+use crate::attachments::{keep_image, read_image, store_image};
 
 /// The [`Files`] port, reading the local file system on one thread per request.
 #[derive(Debug, Clone)]
@@ -110,6 +112,17 @@ fn answer(store: &FileStore, query: &FilesQuery) -> Result<FilesAnswer, FilesErr
             .map(FilesAnswer::Settings)
             .map_err(|error| FilesError::Settings(error.to_string())),
         FilesQuery::KeepImage { source, dir } => keep_image(dir, here(source)?)
+            .map(FilesAnswer::ImageKept)
+            .map_err(FilesError::Image),
+        FilesQuery::ReadImage(source) => read_image(here(source)?)
+            .map(FilesAnswer::ImageRead)
+            .map_err(FilesError::Image),
+        // The path is only the picture's name, on the machine it was read on.
+        FilesQuery::StoreImage {
+            source,
+            dir,
+            picture,
+        } => store_image(dir, source.on(source.machine())?, picture)
             .map(FilesAnswer::ImageKept)
             .map_err(FilesError::Image),
     }
@@ -221,7 +234,7 @@ mod tests {
 
     use futures::StreamExt;
     use futures::executor::block_on;
-    use partitur_core::ProjectId;
+    use partitur_core::{PictureBytes, ProjectId};
 
     use super::*;
     use crate::StatePaths;
@@ -281,6 +294,86 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_kept_in_two_steps_is_the_one_kept_in_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let picture = tmp.path().join("shot.bmp");
+        image::RgbImage::new(4, 2)
+            .save_with_format(&picture, image::ImageFormat::Png)
+            .unwrap();
+        let folder = tmp.path().join("folder.png");
+        fs::create_dir(&folder).unwrap();
+        let large = tmp.path().join("large.png");
+        fs::File::create(&large)
+            .unwrap()
+            .set_len(50 * 1024 * 1024 + 1)
+            .unwrap();
+        let text = tmp.path().join("text.png");
+        fs::write(&text, "words").unwrap();
+        let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+        let in_one = |source: &Path| {
+            answers(vec![FilesQuery::KeepImage {
+                source: at(source),
+                dir: one.clone(),
+            }])
+            .remove(0)
+        };
+        // What the first step reads is stored as a picture of another machine would be: its
+        // path there only names it.
+        let in_two =
+            |source: &Path| match answers(vec![FilesQuery::ReadImage(at(source))]).remove(0) {
+                Ok(FilesAnswer::ImageRead(bytes)) => answers(vec![FilesQuery::StoreImage {
+                    source: at_host("pc", source),
+                    dir: two.clone(),
+                    picture: bytes,
+                }])
+                .remove(0),
+                other => other,
+            };
+
+        assert_eq!(in_two(&picture), in_one(&picture));
+        assert_eq!(
+            fs::read(two.join("1-shot.png")).unwrap(),
+            fs::read(one.join("1-shot.png")).unwrap()
+        );
+        for refused in [&folder, &large, &text] {
+            let answer = in_two(refused);
+            assert!(matches!(answer, Err(FilesError::Image(_))), "{answer:?}");
+            assert_eq!(answer, in_one(refused));
+        }
+    }
+
+    #[test]
+    fn a_stored_picture_is_checked_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let kept = tmp.path().join("kept");
+        let source = at_host("pc", "/w/shot.png");
+        let store = |bytes: Vec<u8>| FilesQuery::StoreImage {
+            source: source.clone(),
+            dir: kept.clone(),
+            picture: PictureBytes::new(bytes),
+        };
+        let refused = |reason: &str| {
+            Err(FilesError::Image(format!(
+                "cannot show /w/shot.png: {reason}"
+            )))
+        };
+
+        let answers = answers(vec![
+            store(b"words".to_vec()),
+            store(vec![0; 50 * 1024 * 1024 + 1]),
+        ]);
+
+        assert_eq!(
+            answers,
+            [
+                refused("it is not a PNG, JPEG, GIF or WebP image"),
+                refused("it is larger than 50 MB"),
+            ]
+        );
+        assert!(!kept.exists());
+    }
+
+    #[test]
     fn another_machines_path_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let file = tmp.path().join("shot.png");
@@ -302,6 +395,7 @@ mod tests {
                 source: picture.clone(),
                 dir: kept.clone(),
             },
+            FilesQuery::ReadImage(picture.clone()),
             FilesQuery::Read(at(tmp.path().join("AGENTS.md"))),
         ]);
 
@@ -309,6 +403,7 @@ mod tests {
             answers,
             [
                 refused(&folder),
+                refused(&picture),
                 refused(&picture),
                 refused(&picture),
                 refused(&picture),

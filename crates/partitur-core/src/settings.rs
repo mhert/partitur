@@ -5,6 +5,7 @@
 //! apply to a folder from most to least specific so a setting is read from the first layer
 //! that has it.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -176,7 +177,7 @@ const KEYS: &[(&str, &[Level], Kind)] = &[
 ];
 
 /// The settings one level sets; a setting it leaves unset is `None`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsLayer {
     worktree_path: Option<WorktreePattern>,
     link_opener: Option<LinkOpener>,
@@ -286,7 +287,7 @@ impl SettingsLayer {
 }
 
 /// The settings of one repository: its own layer and one layer per folder inside it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositorySettings {
     /// The repository-level layer.
     pub layer: SettingsLayer,
@@ -295,7 +296,7 @@ pub struct RepositorySettings {
 }
 
 /// The settings of one project.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSettings {
     /// The project-level layer.
     pub project: SettingsLayer,
