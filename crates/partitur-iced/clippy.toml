@@ -1,0 +1,9 @@
+# The window neither decides which machine a path is on nor reads one: it hands the paths the core gives it to
+# `link::open_file`, the one place that asks for a path on this computer. The tests build theirs with
+# `partitur_core::testing::{at, at_host}`.
+disallowed-methods = [
+    { path = "partitur_core::MachinePath::local", reason = "a path belongs to the machine of its project or session; derive it from theirs" },
+    { path = "partitur_core::MachinePath::new", reason = "a path belongs to the machine of its project or session; derive it from theirs" },
+    { path = "partitur_core::MachinePath::on", reason = "only link::spawn_file reads a path on this computer; open files with link::open_file" },
+    { path = "partitur_iced::link::open", reason = "this opens a web link; open a file with link::open_file, which knows its machine" },
+]

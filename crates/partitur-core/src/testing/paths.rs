@@ -1,6 +1,6 @@
 //! Short ways to name a [`MachinePath`] in a test: [`at`] on this computer and [`at_host`] on
-//! another machine, and [`on_disk`] to look at one. The fakes and helpers here take any [`TestPath`], so a test that is about
-//! one computer may go on writing plain paths.
+//! another machine, and [`on_disk`] to look at one. The fakes and helpers here take any
+//! [`TestPath`], so a test that is about one computer may go on writing plain paths.
 
 use std::path::{Path, PathBuf};
 
@@ -8,11 +8,19 @@ use crate::ids::HostId;
 use crate::machine_path::{Machine, MachinePath};
 
 /// `path` on this computer.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test says itself which machine it means"
+)]
 pub fn at(path: impl Into<PathBuf>) -> MachinePath {
     MachinePath::local(path)
 }
 
 /// `path` on the host called `host`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test says itself which machine it means"
+)]
 pub fn at_host(host: &str, path: impl Into<PathBuf>) -> MachinePath {
     MachinePath::new(Machine::Host(HostId::new(host)), path)
 }

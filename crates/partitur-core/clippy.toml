@@ -1,5 +1,6 @@
 # Core does no I/O of its own: files, the clock and the disk's spelling of a path come through the ports
-# (Files, Clock, Store), and it starts no process: the adapters do, through partitur-process. `testing` and
+# (Files, Clock, Store), and it starts no process: the adapters do, through partitur-process. It does not say
+# either which machine a path is on, since a path made for this computer would be read here. `testing` and
 # the test modules opt out locally.
 disallowed-methods = [
     { path = "std::fs::read", reason = "core does no file I/O; use the Files or Store port" },
@@ -32,6 +33,8 @@ disallowed-methods = [
     { path = "std::path::Path::metadata", reason = "core does no file I/O; ask the Files port" },
     { path = "std::time::SystemTime::now", reason = "core reads no clock; use the Clock port" },
     { path = "dunce::canonicalize", reason = "core does no file I/O; ask the Files port" },
+    { path = "partitur_core::MachinePath::local", reason = "a path belongs to the machine of its project or session; derive it from theirs" },
+    { path = "partitur_core::MachinePath::new", reason = "a path belongs to the machine of its project or session; derive it from theirs" },
     { path = "partitur_process::canonical", reason = "resolving a path reads the disk; ask the Files port" },
 ]
 disallowed-types = [

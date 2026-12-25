@@ -15,9 +15,14 @@
 //!
 //! A path is looked for in the folders its click offers, in order: the files port is asked
 //! which of those places hold something, and the first that does is opened; when none does,
-//! the last is, so the error names where the file was expected.
+//! the last is, so the error names where the file was expected. A file is opened by its path,
+//! never by its text, so any name works with the system's handler. The openers run on this
+//! computer: a file on another machine is refused with a message, and this is the only place
+//! in the window that asks for a path on this computer.
 
+use std::error::Error;
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -107,28 +112,63 @@ pub fn open_file(
 /// Starts `opener` on the file at `path` on a thread of its own, and resolves once the
 /// process is spawned, with why it could not be when it was not. The openers run on this
 /// computer, so a file on another machine is refused.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the openers run here, so this is where a path must be on this computer"
+)]
 async fn spawn_file(
     opener: FileOpener,
     path: MachinePath,
     line: Option<u32>,
     env: ProcessEnv,
 ) -> Result<(), String> {
-    let path = path
-        .on(&Machine::Local)
-        .map_err(|error| error.to_string())?
-        .to_path_buf();
+    let what = path.display().to_string();
     let shown = opener.to_string();
-    run(path.display().to_string(), &shown, move || {
-        let started = match &opener {
-            FileOpener::System => open::that_detached(&path),
-            FileOpener::Command { program, .. } => {
-                let args = opener.args_for(&path, line);
-                start_command(program, args.iter().map(String::as_str), &env)
+    let launch = match path.on(&Machine::Local) {
+        Ok(path) => launch(&opener, path, line),
+        Err(error) => return Err(not_opened(&what, &shown, &error)),
+    };
+    run(what.clone(), &shown, move || {
+        let started = match launch {
+            Launch::System(path) => open::that_detached(path),
+            Launch::Command { program, args } => {
+                start_command(&program, args.iter().map(String::as_str), &env)
             }
         };
-        (path.display().to_string(), started)
+        (what, started)
     })
     .await
+}
+
+/// What opening a file starts.
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    /// The system's default handler, given the path as the file system knows it, so a name
+    /// that is not text opens too.
+    System(PathBuf),
+    /// The configured command with its arguments, which are text.
+    Command {
+        /// The program to run.
+        program: String,
+        /// Its arguments, the path among them.
+        args: Vec<String>,
+    },
+}
+
+/// What `opener` starts to open the file at `path`, at `line` where it asks for one.
+fn launch(opener: &FileOpener, path: &Path, line: Option<u32>) -> Launch {
+    match opener {
+        FileOpener::System => Launch::System(path.to_path_buf()),
+        FileOpener::Command { program, .. } => Launch::Command {
+            program: program.clone(),
+            args: opener.args_for(path, line),
+        },
+    }
+}
+
+/// The error bar's message that `opener` did not open `what`, and why.
+fn not_opened(what: &str, opener: &str, error: &dyn Error) -> String {
+    format!("cannot open {what} with {opener}: {error}")
 }
 
 /// Runs `work` on the `link-opener` thread, which resolves with what was opened and whether it
@@ -141,7 +181,7 @@ async fn run(
 ) -> Result<(), String> {
     match off_loop("link-opener", work).await {
         Some((_, Ok(()))) => Ok(()),
-        Some((what, Err(error))) => Err(format!("cannot open {what} with {opener}: {error}")),
+        Some((what, Err(error))) => Err(not_opened(&what, opener, &error)),
         // The thread could not start or did not end with an answer.
         None => Err(format!("cannot open {fallback} with {opener}")),
     }
@@ -169,6 +209,7 @@ fn start_command<'a>(
 /// is looked for in each of `bases` in turn: the files port is asked which of them holds it,
 /// and [`resolved`] opens it when the port answers. A target that opens nothing, such as an
 /// anchor, does nothing. Without a current session or opener the error bar says why.
+#[expect(clippy::disallowed_methods, reason = "opens a web link")]
 pub fn open_clicked(state: &mut State, uri: &str, bases: &[MachinePath]) -> Task<Message> {
     let session = state
         .app
@@ -250,8 +291,7 @@ fn take(slot: &Mutex<Option<Child>>) -> Option<Child> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use partitur_core::testing::at;
-    use std::path::Path;
+    use partitur_core::testing::{at, at_host};
     use std::time::{Duration, Instant};
 
     use futures::executor::block_on;
@@ -402,6 +442,62 @@ mod tests {
     }
 
     #[test]
+    fn a_file_on_another_machine_is_not_opened() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let written = dir.path().join("out");
+        let command = write_placeholders(&written);
+        let elsewhere = at_host("pc", "/w/a.rs");
+
+        for opener in [command, FileOpener::System] {
+            let error = block_on(spawn_file(opener, elsewhere.clone(), None, no_env()));
+            let error = error.unwrap_err();
+            assert!(
+                error.ends_with(": /w/a.rs is on pc, not on this computer"),
+                "{error}"
+            );
+        }
+        assert!(!written.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_text_reaches_the_opener_unchanged() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/w/a\xff"));
+
+        assert_eq!(
+            launch(&FileOpener::System, path, Some(3)),
+            Launch::System(path.to_path_buf())
+        );
+    }
+
+    #[test]
+    fn a_configured_opener_is_launched_with_its_filled_arguments() {
+        let opener = FileOpener::parse("zed --line {line} {path}").unwrap();
+
+        assert_eq!(
+            launch(&opener, Path::new("/w/a.rs"), Some(3)),
+            Launch::Command {
+                program: "zed".into(),
+                args: vec!["--line".into(), "3".into(), "/w/a.rs".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn a_clicked_file_without_candidates_opens_nothing() {
+        let opening = Opening {
+            opener: FileOpener::System,
+            candidates: Vec::new(),
+            line: None,
+            env: no_env(),
+        };
+
+        assert_eq!(resolved(opening, &[at("/x/a.rs")]).units(), 0);
+    }
+
+    #[test]
     fn a_missing_file_program_is_reported_with_the_path_and_the_command() {
         let opener = FileOpener::parse("partitur-no-such-opener -x").unwrap();
         let error = block_on(spawn_file(opener, at("/x/a.rs"), None, no_env())).unwrap_err();
@@ -447,6 +543,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::disallowed_methods, reason = "opens a web link")]
     fn opening_is_a_task() {
         let opener = LinkOpener::parse(STARTS).unwrap();
         assert!(open(opener, "https://example.com".into(), no_env()).units() > 0);

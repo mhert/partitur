@@ -497,6 +497,10 @@ pub(crate) fn view<'a>(
 
 /// The title row: the dialog's name, the path of the file the shown page edits in the mono
 /// font, and the ✕.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Partitur's configuration files are on this computer"
+)]
 fn title<'a>(path: Option<&Path>) -> Element<'a, Message> {
     let home = home_path::home();
     let path = path

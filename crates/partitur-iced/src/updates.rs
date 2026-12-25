@@ -42,6 +42,7 @@ pub(crate) fn update(state: &mut State, message: Message) -> Task<Message> {
 }
 
 /// Opens the page of the release the pill names, if there still is one. The pill stays.
+#[expect(clippy::disallowed_methods, reason = "opens a web link")]
 pub(crate) fn open(state: &State) -> Task<Message> {
     state
         .app

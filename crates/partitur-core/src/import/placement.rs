@@ -147,6 +147,10 @@ fn is_copy_of(c: &Candidate, other: &Candidate) -> bool {
 /// whose folder exists, its main checkout, else the folder. Sorted, without duplicates and
 /// without a root a project has already.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the import reads this computer's Claude Code sessions"
+)]
 pub fn new_project_roots(
     cands: &[&Candidate],
     projects: &[Project],
@@ -169,6 +173,10 @@ pub fn new_project_roots(
 /// Where `c` goes, `None` when no project holds its folder (it is gone, or a new project has
 /// to be made for it first).
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the import reads this computer's Claude Code sessions"
+)]
 pub fn place(
     c: &Candidate,
     projects: &[Project],
@@ -242,6 +250,10 @@ fn is_worktrees(name: &OsStr) -> bool {
 /// instructions marked as sent, since the agent had its own. Its meta carries the marks of its
 /// transcript, so loading it never has to read the history to fill them in.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the import reads this computer's Claude Code sessions"
+)]
 pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
     let s = &c.session;
     let (title, title_source) = match (&s.custom_title, &s.ai_title) {

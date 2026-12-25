@@ -831,6 +831,7 @@ fn reopen_page(state: &mut State) {
 
 /// The tasks that open `links` with the shown session's link opener; when it cannot be read,
 /// the error bar says why.
+#[expect(clippy::disallowed_methods, reason = "opens the links of a page")]
 fn open_links(state: &mut State, links: Vec<String>) -> Task<Message> {
     let Some(session) = state.widgets.shown.clone().filter(|_| !links.is_empty()) else {
         return Task::none();

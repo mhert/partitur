@@ -21,7 +21,7 @@ use iced::widget::Widget as _;
 use iced::widget::{Column, Row, Space, Text, button, column, container, row, scrollable, stack};
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
-    EnvViewModel, GitCardView, InstructionFileView, InstructionScope, LinkOpener, LiveGit,
+    EnvViewModel, FileOpener, GitCardView, InstructionFileView, InstructionScope, LiveGit,
     MachinePath, SessionId, Workspace, head_label,
 };
 use partitur_process::ProcessEnv;
@@ -133,14 +133,12 @@ pub fn view<'a>(
 }
 
 /// Applies `message` to the Env tab and returns the follow-up work: a clicked file is
-/// handed to the desktop's launcher on a thread of its own (see [`link::open`], which takes
+/// handed to the desktop's launcher on a thread of its own (see [`link::open_file`], which takes
 /// the process environment `env` and whose system launcher ignores it), which opens it in
 /// its default application, and the error bar tells when the launcher cannot be started.
 pub fn update(env: &ProcessEnv, message: EnvMessage) -> Task<Message> {
     match message {
-        EnvMessage::Open(path) => {
-            link::open(LinkOpener::System, path.display().to_string(), env.clone())
-        }
+        EnvMessage::Open(path) => link::open_file(FileOpener::System, path, None, env.clone()),
     }
 }
 
@@ -493,7 +491,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
-    use partitur_core::testing::at;
+    use partitur_core::testing::{at, at_host};
     use std::fs;
 
     use crate::test_support::simulator;
@@ -512,7 +510,8 @@ mod tests {
     use crate::app::{State, Tab, boot, update, view};
     use crate::projects_view::ProjectsMessage;
     use crate::test_support::{
-        feed, orchestrated, settle_files, state_on_removed_backend, temp_dir, two_backends,
+        feed, first_output, orchestrated, settle_files, state_on_removed_backend, temp_dir,
+        two_backends,
     };
 
     /// A project folder with an `AGENTS.md` (holding `global`) and the repository `api` with
@@ -742,6 +741,23 @@ mod tests {
         let task = super::update(&env, EnvMessage::Open(at(path)));
 
         assert!(task.units() > 0);
+    }
+
+    #[test]
+    fn a_file_of_the_env_tab_opens_with_the_system() {
+        let env = ProcessEnv::ready(Vec::new());
+
+        // A file of another machine is refused before anything starts, which names the opener.
+        let task = super::update(&env, EnvMessage::Open(at_host("pc", "/w/AGENTS.md")));
+
+        assert_eq!(
+            first_output(task),
+            Message::Error(
+                "cannot open /w/AGENTS.md with the system's default handler: \
+                 /w/AGENTS.md is on pc, not on this computer"
+                    .into()
+            )
+        );
     }
 
     #[test]

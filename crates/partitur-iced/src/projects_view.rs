@@ -528,6 +528,10 @@ fn dispatch(state: &mut State, message: ProjectsMessage) -> Task<Message> {
 }
 
 /// Lets the user pick a folder of this computer in the desktop's folder dialog; `None` when it is cancelled.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the folder dialog shows the folders of this computer"
+)]
 async fn pick_folder() -> Option<MachinePath> {
     let folder = rfd::AsyncFileDialog::new().pick_folder().await?;
     Some(MachinePath::local(folder.path()))

@@ -109,6 +109,10 @@ impl Boundary {
     /// resolved it, ignoring the temporary folders of `global` (both forms) and the session's
     /// `attachment_dir` when the store named one, and with the home folder of `global`. Nothing
     /// is resolved here, so the view never waits on the file system.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Partitur keeps the attachments of every session on this computer"
+    )]
     pub(crate) fn of(
         session: &Session,
         global: &GlobalSettings,
@@ -184,6 +188,10 @@ fn in_hidden_folder(path: &MachinePath, home: &MachinePath) -> bool {
 /// The paths the transcript's tool calls touched outside `boundary`, each once, in the order
 /// they were first touched, on the machine of the session's folder; none without a folder. A file
 /// the user attached to a prompt, which is on this computer, does not count.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the user attaches files of this computer"
+)]
 pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec<MachinePath> {
     let Some(folder) = boundary.inside.first() else {
         return Vec::new();

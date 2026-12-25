@@ -7,6 +7,10 @@ use std::path::MAIN_SEPARATOR;
 use partitur_core::MachinePath;
 
 /// The user's home folder on this computer; `None` when it is not known.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the environment names this computer's home folder"
+)]
 pub(crate) fn home() -> Option<MachinePath> {
     std::env::home_dir().map(MachinePath::local)
 }

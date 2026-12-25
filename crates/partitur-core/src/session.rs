@@ -1151,7 +1151,7 @@ mod tests {
         ReportedWorkspace {
             repository: RepositoryId::try_from(repository).unwrap(),
             branch: "feat/x".into(),
-            worktree: worktree.map(MachinePath::local),
+            worktree: worktree.map(crate::testing::at),
             at,
         }
     }

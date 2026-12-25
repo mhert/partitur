@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use iced::Task;
 use iced::widget::markdown;
 use partitur_core::{
-    FilesAnswer, FilesAnswers, FilesError, FilesQuery, LinkOpener, MachinePath, ReportedDoc,
+    FileOpener, FilesAnswer, FilesAnswers, FilesError, FilesQuery, MachinePath, ReportedDoc,
     SessionId, SessionViewModel, WorkflowView, linkify,
 };
 
@@ -532,11 +532,7 @@ fn open_in_editor(state: &mut State) -> Task<Message> {
         Some(absolute(&model, workflow.document(doc)?.reported.as_ref()?))
     });
     path.map_or_else(Task::none, |path| {
-        link::open(
-            LinkOpener::System,
-            path.display().to_string(),
-            state.process_env.clone(),
-        )
+        link::open_file(FileOpener::System, path, None, state.process_env.clone())
     })
 }
 
@@ -643,8 +639,8 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, update as apply, view};
     use crate::test_support::{
-        Orchestrated, Plain, answer_files, composer_of, deliver_tool, end_turn, feed, orchestrated,
-        plain, read_message, shown_composer,
+        Orchestrated, Plain, answer_files, composer_of, deliver_tool, end_turn, feed, first_output,
+        orchestrated, plain, plain_on_another_machine, read_message, shown_composer,
     };
     use iced::widget::text_editor;
 
@@ -1617,6 +1613,33 @@ mod tests {
         assert_eq!(
             update(&mut fixture.state, FlowMessage::OpenInEditor).units(),
             0
+        );
+    }
+
+    #[test]
+    fn the_gates_document_opens_with_the_system() {
+        let mut fixture = plain_on_another_machine();
+        let session = fixture.session.clone();
+        request_plan(&mut fixture.state, &session);
+        let path = fixture
+            .state
+            .app
+            .session_view()
+            .unwrap()
+            .cwd
+            .join("plans/p.md");
+        let path = path.display();
+
+        // A document of another machine is refused before anything starts, which names the
+        // opener.
+        let task = update(&mut fixture.state, FlowMessage::OpenInEditor);
+
+        assert_eq!(
+            first_output(task),
+            Message::Error(format!(
+                "cannot open {path} with the system's default handler: \
+                 {path} is on pc, not on this computer"
+            ))
         );
     }
 

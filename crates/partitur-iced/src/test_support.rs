@@ -12,17 +12,19 @@
     clippy::indexing_slicing
 )]
 
+use std::path::Path;
+
 use futures::channel::mpsc;
 use iced::Task;
 use iced_test::Simulator;
 use iced_test::selector::Candidate;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingReply,
-    single_claude,
+    Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingReply, at,
+    at_host, single_claude,
 };
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BackendSessionId,
-    BranchChoice, ChildChoice, GlobalSettings, ModuleEvent, PartiturTool, ProposalId,
+    BranchChoice, ChildChoice, GlobalSettings, MachinePath, ModuleEvent, PartiturTool, ProposalId,
     ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason, SuperpowersV7Event,
     ToolCall, TranscriptRecord,
 };
@@ -655,17 +657,38 @@ pub(crate) fn plain_on(store: MemoryStore) -> Plain {
 
 /// [`plain_on`] with the global settings `global`.
 pub(crate) fn plain_with(store: MemoryStore, global: GlobalSettings) -> Plain {
-    plain_of(store, global, &[])
+    plain_of(store, global, &[], |folder| at(folder))
 }
 
 /// A [`plain`] session in a project folder that holds the repositories `repositories`, each a
 /// folder `<name>/.git` made before the project is opened.
 pub(crate) fn plain_in(repositories: &[&str]) -> Plain {
-    plain_of(MemoryStore::new(), GlobalSettings::default(), repositories)
+    plain_of(
+        MemoryStore::new(),
+        GlobalSettings::default(),
+        repositories,
+        |folder| at(folder),
+    )
 }
 
-/// [`plain_with`] in a project folder that holds the repositories `repositories`.
-fn plain_of(store: MemoryStore, global: GlobalSettings, repositories: &[&str]) -> Plain {
+/// A [`plain`] session whose project is on the host `pc`.
+pub(crate) fn plain_on_another_machine() -> Plain {
+    plain_of(
+        MemoryStore::new(),
+        GlobalSettings::default(),
+        &[],
+        |folder| at_host("pc", folder),
+    )
+}
+
+/// [`plain_with`] in a project folder that holds the repositories `repositories`, on the
+/// machine `on` puts it.
+fn plain_of(
+    store: MemoryStore,
+    global: GlobalSettings,
+    repositories: &[&str],
+    on: impl Fn(&Path) -> MachinePath,
+) -> Plain {
     let dir = temp_dir();
     for name in repositories {
         std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
@@ -688,7 +711,8 @@ fn plain_of(store: MemoryStore, global: GlobalSettings, repositories: &[&str]) -
     let mut state = booted(app);
     let host = RecordingWidgetHost::new();
     state.widget_host = Box::new(host.clone());
-    let project = partitur_core::testing::open_project(&mut state.app, &files, dir.path()).unwrap();
+    let project =
+        partitur_core::testing::open_project(&mut state.app, &files, on(dir.path())).unwrap();
     let session = state.app.new_session(project, Scope::Project).unwrap();
     attach(&mut state, &backend, &session, "b-plain");
     state.app.submit_prompt("Build it").unwrap();
