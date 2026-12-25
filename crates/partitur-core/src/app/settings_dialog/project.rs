@@ -41,6 +41,7 @@ use crate::config_file::{ConfigFileError, ConfigRequestId};
 use crate::file_opener::FileOpener;
 use crate::ids::{BackendInfo, ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
+use crate::machine_path::Machine;
 use crate::notify_event::NotifyEvent;
 use crate::project::Project;
 use crate::project_settings_file::{
@@ -48,7 +49,7 @@ use crate::project_settings_file::{
     ProjectValues,
 };
 use crate::session::Scope;
-use crate::settings::GlobalSettings;
+use crate::settings::SettingsLayer;
 use crate::worktree_path::WorktreePattern;
 
 use super::rules::rules_problem;
@@ -401,7 +402,7 @@ impl SettingsEditor {
         let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
             editable_in(
                 projects,
-                settings.backends(),
+                configured_for(projects, settings, project),
                 project,
                 page,
                 scope,
@@ -559,7 +560,7 @@ impl SettingsEditor {
         let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
             editable_in(
                 projects,
-                settings.backends(),
+                configured_for(projects, settings, project),
                 project,
                 page,
                 scope,
@@ -582,7 +583,7 @@ impl SettingsEditor {
 /// [`App::project_notify`]: crate::App::project_notify
 pub(in crate::app) fn notify_choice(
     page: Option<&ProjectPage>,
-    global: &GlobalSettings,
+    global: &SettingsLayer,
     scope: &Scope,
 ) -> NotifyChoice {
     if let Some(names) = page.and_then(|page| page.notify(scope)) {
@@ -598,7 +599,7 @@ pub(in crate::app) fn notify_choice(
     let events = if let Some(names) = from_project {
         named(&names)
     } else {
-        let global = global.layer.notify().cloned().unwrap_or_default();
+        let global = global.notify().cloned().unwrap_or_default();
         NotifyEvent::ALL
             .into_iter()
             .filter(|event| global.contains(*event))
@@ -621,6 +622,24 @@ fn has_scope(projects: &[Project], project: &ProjectId, scope: &Scope) -> bool {
             .flat_map(|known| &known.repositories)
             .any(|repository| repository.id == *id),
     }
+}
+
+/// The machine `project`, one of `projects`, is on; this computer for one that is not there.
+pub(in crate::app) fn machine_in<'a>(projects: &'a [Project], project: &ProjectId) -> &'a Machine {
+    projects
+        .iter()
+        .find(|known| known.id == *project)
+        .map_or(&Machine::Local, |known| known.root.machine())
+}
+
+/// The backends `settings` has for `project`, one of `projects`: those configured on its
+/// machine, none while that is a host that is not connected.
+pub(in crate::app) fn configured_for<'a>(
+    projects: &[Project],
+    settings: &'a Settings,
+    project: &ProjectId,
+) -> &'a [BackendInfo] {
+    settings.backends(machine_in(projects, project))
 }
 
 /// Why the file of `project`'s `page` does not apply, over the `configured` backends, as

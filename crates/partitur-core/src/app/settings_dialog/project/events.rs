@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use super::{NOT_EDITABLE, edit_allowed};
+use super::{NOT_EDITABLE, configured_for, edit_allowed};
 use crate::app::ids::Ids;
 use crate::app::settings::Settings;
 use crate::app::settings_dialog::{ConfigEffect, NOT_SAVED, SettingField, SettingsEditor};
@@ -77,9 +77,10 @@ impl SettingsEditor {
         else {
             return Vec::new();
         };
+        let configured = configured_for(projects, settings, project);
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
         while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
-            if edit_allowed(projects, settings.backends(), project, page, &waiting.edit) {
+            if edit_allowed(projects, configured, project, page, &waiting.edit) {
                 let request = ids.config();
                 let edit = waiting.edit.clone();
                 page.writes.sent(request, waiting);

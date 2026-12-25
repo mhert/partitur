@@ -8,7 +8,7 @@ use crate::app::reviews::REVIEWS_OFF_NOTE;
 use crate::app::test_support::{backend_id, project_at, stored_session};
 use crate::archive::Archived;
 use crate::backend::SentAttachment;
-use crate::ids::SessionId;
+use crate::ids::{HostId, SessionId};
 use crate::instructions::{InstructionChain, InstructionFile, InstructionScope};
 use crate::orchestrator::{child_block, preamble};
 use crate::review::ReviewMode;
@@ -499,6 +499,7 @@ fn an_archived_session_takes_no_prompt_and_nothing_else_is_asked() {
     let refusal = prompt_refusal(
         &archived,
         false,
+        || panic!("not asked"),
         |_| panic!("not asked"),
         || panic!("not asked"),
     );
@@ -511,9 +512,24 @@ fn an_archived_session_in_a_turn_on_a_removed_backend_is_refused_as_archived() {
     let mut archived = session(true);
     archived.archived = Some(Archived { at: 5 });
 
-    let refusal = prompt_refusal(&archived, false, |_| false, || Ok(true));
+    let refusal = prompt_refusal(&archived, false, || Ok(()), |_| false, || Ok(true));
 
     assert!(matches!(refusal, Some(AppError::Archived(_))));
+}
+
+#[test]
+fn a_session_on_a_host_that_is_not_connected_takes_no_prompt_attached_or_not() {
+    for attached in [true, false] {
+        let refusal = prompt_refusal(
+            &session(true),
+            attached,
+            || Err(NotConnected(HostId::new("pc"))),
+            |_| panic!("not asked"),
+            || panic!("not asked"),
+        );
+
+        assert!(matches!(refusal, Some(AppError::NotConnected(_))));
+    }
 }
 
 #[test]
@@ -523,6 +539,7 @@ fn a_session_not_attached_on_a_removed_backend_is_refused_before_its_turn_is_ask
     let refusal = prompt_refusal(
         &session(true),
         false,
+        || Ok(()),
         |backend| {
             asked.set(Some(backend.clone()));
             false
@@ -537,19 +554,25 @@ fn a_session_not_attached_on_a_removed_backend_is_refused_before_its_turn_is_ask
 
 #[test]
 fn an_attached_session_keeps_its_removed_backend_without_asking_for_it() {
-    let refusal = prompt_refusal(&session(true), true, |_| panic!("not asked"), || Ok(false));
+    let refusal = prompt_refusal(
+        &session(true),
+        true,
+        || Ok(()),
+        |_| panic!("not asked"),
+        || Ok(false),
+    );
 
     assert!(refusal.is_none());
 }
 
 #[test]
 fn a_session_on_a_configured_backend_takes_a_prompt_outside_a_turn() {
-    assert!(prompt_refusal(&session(true), false, |_| true, || Ok(false)).is_none());
+    assert!(prompt_refusal(&session(true), false, || Ok(()), |_| true, || Ok(false)).is_none());
 }
 
 #[test]
 fn a_session_in_a_turn_takes_no_prompt() {
-    let refusal = prompt_refusal(&session(true), true, |_| true, || Ok(true));
+    let refusal = prompt_refusal(&session(true), true, || Ok(()), |_| true, || Ok(true));
 
     assert!(matches!(refusal, Some(AppError::TurnInProgress)));
 }
@@ -559,6 +582,7 @@ fn a_turn_that_cannot_be_told_answers_why() {
     let refusal = prompt_refusal(
         &session(true),
         false,
+        || Ok(()),
         |_| true,
         || Err(AppError::UnknownSession(SessionId::new())),
     );

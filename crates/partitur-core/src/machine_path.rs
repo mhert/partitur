@@ -278,6 +278,31 @@ pub(crate) mod stored {
             Ok(Option::<PathBuf>::deserialize(deserializer)?.map(super::read))
         }
     }
+
+    /// The same for a list of paths.
+    pub(crate) mod list {
+        use std::path::PathBuf;
+
+        use serde::{Deserialize, Deserializer, Serializer};
+
+        use super::super::MachinePath;
+
+        /// Writes the plain text of each of `paths`.
+        pub(crate) fn serialize<S: Serializer>(
+            paths: &[MachinePath],
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(paths.iter().map(|path| &path.path))
+        }
+
+        /// Reads each plain text as a path on this computer.
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Vec<MachinePath>, D::Error> {
+            let paths = Vec::<PathBuf>::deserialize(deserializer)?;
+            Ok(paths.into_iter().map(super::read).collect())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -391,6 +416,8 @@ mod tests {
         path: MachinePath,
         #[serde(with = "stored::option")]
         other: Option<MachinePath>,
+        #[serde(with = "stored::list")]
+        list: Vec<MachinePath>,
     }
 
     #[test]
@@ -400,15 +427,17 @@ mod tests {
                 Kept {
                     path: at("/w"),
                     other: None,
+                    list: Vec::new(),
                 },
-                r#"{"path":"/w","other":null}"#,
+                r#"{"path":"/w","other":null,"list":[]}"#,
             ),
             (
                 Kept {
                     path: at("/w"),
                     other: Some(at("/x")),
+                    list: vec![at("/y"), at("/z")],
                 },
-                r#"{"path":"/w","other":"/x"}"#,
+                r#"{"path":"/w","other":"/x","list":["/y","/z"]}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&kept).unwrap(), json);
@@ -426,13 +455,21 @@ mod tests {
         let path = Kept {
             path: odd.clone(),
             other: None,
+            list: Vec::new(),
         };
         assert!(serde_json::to_string(&path).is_err());
         let other = Kept {
             path: at("/w"),
-            other: Some(odd),
+            other: Some(odd.clone()),
+            list: Vec::new(),
         };
         assert!(serde_json::to_string(&other).is_err());
+        let list = Kept {
+            path: at("/w"),
+            other: None,
+            list: vec![at("/w"), odd],
+        };
+        assert!(serde_json::to_string(&list).is_err());
     }
 
     /// Compiles only while [`MachinePath`] implements none of these traits: with one of them,

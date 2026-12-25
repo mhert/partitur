@@ -1,0 +1,560 @@
+#![allow(clippy::disallowed_methods)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use tempfile::TempDir;
+
+use crate::app::test_support::{
+    Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
+    from_card, lose_pc, model, on_pc, project_dir, proposal_settings, proposed, remote_app,
+    remote_app_with, repository, select, send, two_children, waiting_on_the_card,
+};
+use crate::app::{AppError, Approval, ChildChoice};
+use crate::backend::{
+    AgentUpdate, PermissionKind, PermissionOption, StopReason, ToolKind, ToolStatus,
+};
+use crate::ids::{
+    BackendId, BackendInfo, ConfigValueId, PermissionId, PermissionOptionId, ProjectId, SessionId,
+    ToolCallId,
+};
+use crate::machine_path::{Machine, MachinePath};
+use crate::session::{BranchChoice, BranchMode, Scope};
+use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
+use crate::store::Store as _;
+use crate::testing::{Call, at, at_host};
+use crate::tool_notes::ToolNotes;
+
+/// The machine `pc`.
+fn pc() -> Machine {
+    on_pc("/w").machine().clone()
+}
+
+/// The ids of `backends`.
+fn ids(backends: &[BackendInfo]) -> Vec<&str> {
+    backends.iter().map(|info| info.id.as_str()).collect()
+}
+
+/// Opens a project with the repositories `api` and `web` on this computer beside the remote one.
+fn local_project(fixture: &mut Fixture) -> (TempDir, ProjectId) {
+    let dir = project_dir(&["api", "web"]);
+    let project = fixture.open(&at(dir.path()));
+    (dir, project)
+}
+
+/// The backend of the last session the app asked for.
+fn last_backend(fixture: &Fixture) -> BackendId {
+    fixture
+        .backend
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|call| match call {
+            Call::NewSession { backend, .. } => Some(backend),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Checks that `result` says `pc` is not connected.
+fn assert_not_connected<T: std::fmt::Debug>(result: Result<T, AppError>) {
+    let error = result.unwrap_err();
+    assert!(matches!(error, AppError::NotConnected(_)), "{error:?}");
+    assert_eq!(error.to_string(), "pc is not connected");
+}
+
+/// Everything the store holds of `project`.
+fn stored(fixture: &Fixture, project: &ProjectId) -> String {
+    let sessions = fixture.store.load_sessions(project.clone()).unwrap();
+    let records: Vec<_> = sessions
+        .iter()
+        .map(|session| {
+            fixture
+                .store
+                .load_records(project.clone(), session.id.clone())
+                .unwrap()
+        })
+        .collect();
+    format!("{sessions:?} {records:?}")
+}
+
+/// The children of [`two_children`] as the card of `session` starts them, working in the
+/// repositories as they are.
+fn as_they_are(fixture: &Fixture, session: &SessionId) -> Vec<ChildChoice> {
+    let children = ["api", "web"]
+        .into_iter()
+        .map(|name| ChildChoice {
+            branch: BranchChoice {
+                mode: BranchMode::CheckedOut,
+                ..BranchChoice::default()
+            },
+            ..choice(name, "Do it", "Child", false)
+        })
+        .collect();
+    from_card(&fixture.app, session, children)
+}
+
+#[test]
+fn a_remote_project_offers_its_hosts_backends() {
+    let (mut fixture, remote) = remote_app();
+    let (_dir, local) = local_project(&mut fixture);
+
+    assert_eq!(ids(fixture.app.backends_of(&remote)), ["remote"]);
+    assert_eq!(ids(fixture.app.backends_of(&local)), ["claude"]);
+    assert_eq!(ids(fixture.app.backends()), ["claude"]);
+    assert_eq!(fixture.app.default_backend(), &backend_id("claude"));
+
+    lose_pc(&mut fixture.app);
+
+    assert!(fixture.app.backends_of(&remote).is_empty());
+    assert_eq!(ids(fixture.app.backends_of(&local)), ["claude"]);
+}
+
+#[test]
+fn a_new_session_of_a_remote_project_starts_on_the_hosts_default() {
+    let (mut fixture, remote) = remote_app();
+    let (_dir, local) = local_project(&mut fixture);
+
+    fixture.app.new_session(remote, Scope::Project).unwrap();
+    assert_eq!(last_backend(&fixture), backend_id("remote"));
+
+    fixture.app.new_session(local, Scope::Project).unwrap();
+    assert_eq!(last_backend(&fixture), backend_id("claude"));
+}
+
+#[test]
+fn a_prompt_to_a_host_that_is_not_connected_says_so() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    let proposal = waiting_on_the_card(&mut fixture, &session, two_children());
+    let children = as_they_are(&fixture, &session);
+    let calls = fixture.backend.calls();
+    let before = stored(&fixture, &remote);
+
+    lose_pc(&mut fixture.app);
+
+    assert_not_connected(fixture.app.submit_prompt("Go on"));
+    assert_not_connected(fixture.app.new_session(remote.clone(), Scope::Project));
+    assert_not_connected(fixture.app.approve_proposal(
+        session.clone(),
+        proposal.clone(),
+        children.clone(),
+    ));
+    assert_eq!(fixture.backend.calls(), calls);
+    assert_eq!(stored(&fixture, &remote), before);
+    assert_eq!(decision(&fixture.app, &session, &proposal), None);
+
+    // The proposal waits until the host is back.
+    connect_pc(&mut fixture.app, &["remote"]);
+    let approved = fixture
+        .app
+        .approve_proposal(session, proposal, children)
+        .unwrap();
+    assert!(matches!(approved, Approval::Started(started) if started.len() == 2));
+    assert_eq!(last_backend(&fixture), backend_id("remote"));
+    answer_files(&mut fixture);
+}
+
+#[test]
+fn a_host_lost_while_git_works_for_a_split_starts_none_of_its_children() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    for name in ["api", "web"] {
+        let path = on_pc("/w").join(name);
+        let info = crate::testing::repo_info(&path, "main", &["main"], &[]);
+        fixture.git.add_repository(path, info);
+    }
+    let proposal = waiting_on_the_card(&mut fixture, &session, two_children());
+    let children: Vec<ChildChoice> = as_they_are(&fixture, &session)
+        .into_iter()
+        .map(|child| ChildChoice {
+            branch: BranchChoice {
+                mode: BranchMode::NewBranch,
+                branch: "feat/x".into(),
+                ..BranchChoice::default()
+            },
+            ..child
+        })
+        .collect();
+    fixture
+        .app
+        .check_split(&session, &proposal, &children)
+        .unwrap();
+    assert!(crate::testing::settle(&mut fixture.app, &fixture.git).is_empty());
+    let pending = fixture
+        .app
+        .approve_proposal(session.clone(), proposal.clone(), children)
+        .unwrap();
+    assert_eq!(pending, Approval::Pending);
+    let sessions = fixture.store.load_sessions(remote.clone()).unwrap().len();
+
+    lose_pc(&mut fixture.app);
+    let errors = crate::testing::settle(&mut fixture.app, &fixture.git);
+
+    let texts: Vec<String> = errors.iter().map(ToString::to_string).collect();
+    assert_eq!(texts, ["pc is not connected"]);
+    assert_eq!(fixture.store.load_sessions(remote).unwrap().len(), sessions);
+    assert_eq!(decision(&fixture.app, &session, &proposal), None);
+}
+
+#[test]
+fn nothing_is_moved_to_a_backend_of_a_host_that_is_not_connected() {
+    let (mut fixture, remote) = remote_app();
+    connect_pc(&mut fixture.app, &["remote", "other"]);
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    let calls = fixture.backend.calls().len();
+
+    lose_pc(&mut fixture.app);
+    assert_not_connected(
+        fixture
+            .app
+            .switch_backend(session.clone(), backend_id("other")),
+    );
+    assert_eq!(fixture.backend.calls().len(), calls);
+
+    connect_pc(&mut fixture.app, &["remote", "other"]);
+    let local_only = fixture
+        .app
+        .switch_backend(session.clone(), backend_id("claude"));
+    assert!(matches!(local_only, Err(AppError::UnknownBackend(_))));
+    fixture
+        .app
+        .switch_backend(session, backend_id("other"))
+        .unwrap();
+    assert_eq!(last_backend(&fixture), backend_id("other"));
+}
+
+#[test]
+fn the_new_session_sheet_of_a_remote_project_offers_its_host() {
+    let (mut fixture, remote) = remote_app();
+    connect_pc(&mut fixture.app, &["remote", "other"]);
+
+    fixture
+        .app
+        .prepare_session(remote.clone(), Scope::Project)
+        .unwrap();
+
+    let draft = fixture.app.draft().unwrap();
+    assert_eq!(draft.backend, backend_id("remote"));
+    assert_eq!(ids(&draft.backends), ["remote", "other"]);
+    assert!(matches!(
+        fixture.app.draft_backend(backend_id("claude")),
+        Err(AppError::UnknownBackend(_))
+    ));
+    fixture.app.draft_backend(backend_id("other")).unwrap();
+    assert_eq!(last_backend(&fixture), backend_id("other"));
+
+    let calls = fixture.backend.calls().len();
+    lose_pc(&mut fixture.app);
+
+    assert_not_connected(fixture.app.draft_backend(backend_id("remote")));
+    assert_not_connected(fixture.app.create_from_draft());
+    assert_not_connected(fixture.app.prepare_session(remote, Scope::Project));
+    assert_eq!(fixture.backend.calls().len(), calls);
+    assert!(fixture.app.draft().is_some());
+}
+
+#[test]
+fn the_same_backend_name_on_two_machines_keeps_its_own_models() {
+    let (mut fixture, remote) = remote_app();
+    connect_pc(&mut fixture.app, &["claude"]);
+    let (_dir, local) = local_project(&mut fixture);
+    let here = attached_session(&mut fixture, &local, Scope::Project);
+    let there = attached_session(&mut fixture, &remote, Scope::Project);
+    let claude = backend_id("claude");
+    let options = |name: &str| vec![model(name, &[name]), effort("low", &["low"])];
+
+    send(
+        &mut fixture,
+        &there,
+        AgentUpdate::ConfigOptions(options("opus")),
+    );
+
+    let app = &fixture.app;
+    assert!(app.cached_models(&Machine::Local, &claude).is_none());
+    assert_eq!(
+        app.cached_models(&pc(), &claude).unwrap()[0].id,
+        ConfigValueId::new("opus")
+    );
+    let offered = |session: &SessionId| {
+        app.proposal_options(session, &claude, None)
+            .unwrap()
+            .models
+            .map(|models| models[0].id.clone())
+    };
+    assert_eq!(offered(&here), None);
+    assert_eq!(offered(&there), Some(ConfigValueId::new("opus")));
+
+    send(
+        &mut fixture,
+        &here,
+        AgentUpdate::ConfigOptions(options("haiku")),
+    );
+
+    assert_eq!(
+        fixture.app.cached_models(&pc(), &claude).unwrap()[0].id,
+        ConfigValueId::new("opus")
+    );
+    let efforts = |machine: &Machine, model: &str| {
+        fixture
+            .app
+            .cached_efforts(machine, &claude, &ConfigValueId::new(model))
+            .is_some()
+    };
+    assert!(efforts(&pc(), "opus") && !efforts(&pc(), "haiku"));
+    assert!(efforts(&Machine::Local, "haiku") && !efforts(&Machine::Local, "opus"));
+}
+
+#[test]
+fn a_worktree_pattern_uses_the_hosts_home() {
+    let (mut fixture, remote) = remote_app_with(GlobalSettings {
+        home: Some(at("/home/me")),
+        ..GlobalSettings::default()
+    });
+    let mut project = SettingsLayer::default();
+    project
+        .set(Level::Project, "worktree_path", "~/wt/{branch}")
+        .unwrap();
+    fixture.app.project_settings_changed(
+        remote.clone(),
+        Ok(ProjectSettings {
+            project,
+            ..ProjectSettings::default()
+        }),
+    );
+
+    fixture
+        .app
+        .prepare_session(remote, Scope::Repository(repository("api")))
+        .unwrap();
+    fixture.app.draft_mode(BranchMode::Worktree).unwrap();
+    fixture.app.draft_branch("x".into()).unwrap();
+
+    assert_eq!(
+        fixture.app.draft().unwrap().branch.worktree,
+        Some(on_pc("/home/pc/wt/x"))
+    );
+}
+
+/// The files the Git card of `session` counts outside its folder once a command of it wrote to
+/// `written`.
+fn outside(fixture: &mut Fixture, session: &SessionId, written: &[&str]) -> Vec<MachinePath> {
+    select(&mut fixture.app, &fixture.store, session.clone());
+    for (n, path) in written.iter().enumerate() {
+        send(
+            fixture,
+            session,
+            AgentUpdate::ToolCall {
+                id: ToolCallId::new(format!("call-{n}")),
+                title: "write".into(),
+                kind: ToolKind::Execute,
+                status: ToolStatus::Completed,
+                content: Vec::new(),
+                locations: vec![(*path).into()],
+                raw_input: None,
+                call_result: None,
+                widget: None,
+            },
+        );
+    }
+    fixture.app.env_view().unwrap().git.unwrap().outside
+}
+
+#[test]
+fn the_hosts_temp_folder_is_inside_for_its_sessions() {
+    let drive = if cfg!(windows) { "C:" } else { "" };
+    let (here_temp, pc_temp) = (format!("{drive}/tmp/a"), format!("{drive}/scratch/a"));
+    let (here_agent, pc_agent) = (
+        format!("{drive}/home/me/.claude/a"),
+        format!("{drive}/home/pc/.claude/a"),
+    );
+    let written = [&*here_temp, &*pc_temp, &*here_agent, &*pc_agent];
+    let (mut fixture, remote) = remote_app_with(GlobalSettings {
+        home: Some(at(format!("{drive}/home/me"))),
+        temp_dirs: vec![at(format!("{drive}/tmp"))],
+        ..GlobalSettings::default()
+    });
+    let (_dir, local) = local_project(&mut fixture);
+    let api = Scope::Repository(repository("api"));
+    let here = attached_session(&mut fixture, &local, api.clone());
+    let there = attached_session(&mut fixture, &remote, api);
+
+    assert_eq!(
+        outside(&mut fixture, &here, &written),
+        [at(&pc_temp), at(&pc_agent)]
+    );
+    assert_eq!(
+        outside(&mut fixture, &there, &written),
+        [at_host("pc", &here_temp), at_host("pc", &here_agent)]
+    );
+}
+
+#[test]
+fn a_remote_sessions_views_name_its_hosts_backends() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    select(&mut fixture.app, &fixture.store, session);
+
+    let view = fixture.app.session_view().unwrap();
+    assert_eq!(ids(&view.backends), ["remote"]);
+    let env = fixture.app.env_view().unwrap();
+    assert_eq!(env.command.as_deref(), Some("pc-remote"));
+}
+
+#[test]
+fn the_rules_of_a_remote_project_are_about_its_hosts_backends() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    let notes = ToolNotes::default();
+    fixture.app.set_tool_notes(notes.clone());
+    fixture.app.project_settings_changed(
+        remote,
+        Ok(proposal_settings(Some(&["remote"]), Some(&["remote/opus"]))),
+    );
+    let note =
+        "Backends you may suggest: remote. Models you may suggest on remote: opus.".to_owned();
+    assert_eq!(notes.note(&session), Some(note.clone()));
+    let start = fixture
+        .app
+        .proposal_start(&session, &proposed("api", "Do it", "Child"))
+        .unwrap();
+    assert_eq!(start.backend, backend_id("remote"));
+
+    lose_pc(&mut fixture.app);
+    assert_eq!(notes.note(&session), None);
+    let start = fixture
+        .app
+        .proposal_start(&session, &proposed("api", "Do it", "Child"))
+        .unwrap();
+    assert_eq!(start.backend, backend_id("remote"));
+
+    connect_pc(&mut fixture.app, &["remote"]);
+    assert_eq!(notes.note(&session), Some(note));
+}
+
+#[test]
+fn a_card_whose_host_is_not_connected_says_so() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    fixture
+        .app
+        .project_settings_changed(remote, Ok(proposal_settings(Some(&["remote"]), None)));
+    let proposal = waiting_on_the_card(&mut fixture, &session, two_children());
+    let children = as_they_are(&fixture, &session);
+
+    lose_pc(&mut fixture.app);
+
+    assert_not_connected(fixture.app.check_split(&session, &proposal, &children));
+}
+
+/// The sessions of the probes the app started, those the last session was made for left out.
+fn probes_in(fixture: &Fixture, folder: &MachinePath) -> Vec<(SessionId, BackendId)> {
+    fixture
+        .backend
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::NewSession {
+                session,
+                backend,
+                cwd,
+                ..
+            } if cwd == *folder => Some((session, backend)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_lost_host_takes_its_probes_with_it() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    let proposal = waiting_on_the_card(&mut fixture, &session, two_children());
+    let children = as_they_are(&fixture, &session);
+    fixture
+        .app
+        .check_split(&session, &proposal, &children)
+        .unwrap();
+    let api = on_pc("/w/api");
+    let started = probes_in(&fixture, &api);
+    let [(probe, backend)] = started.as_slice() else {
+        panic!("one probe: {started:?}");
+    };
+    assert_eq!(*backend, backend_id("remote"));
+    assert!(fixture.app.is_probe(probe));
+    let calls = fixture.backend.calls().len();
+
+    lose_pc(&mut fixture.app);
+
+    assert!(!fixture.app.is_probe(probe));
+    assert!(fixture.app.sessions.is_deleted(probe));
+    assert_eq!(fixture.backend.calls().len(), calls);
+
+    // The card still wants the models, so the host that is back is asked again.
+    connect_pc(&mut fixture.app, &["remote"]);
+    assert_eq!(probes_in(&fixture, &api).len(), 2);
+}
+
+#[test]
+fn a_command_of_a_remote_orchestrator_is_checked_on_its_host() {
+    let mut layer = SettingsLayer::default();
+    layer
+        .set(Level::Global, "command_check_model", "remote/haiku")
+        .unwrap();
+    let (mut fixture, remote) = remote_app_with(GlobalSettings {
+        layer,
+        ..GlobalSettings::default()
+    });
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    let calls = fixture.backend.calls().len();
+
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::PermissionRequested {
+            id: PermissionId(1),
+            tool_call_id: ToolCallId::new("call-1"),
+            title: "Run make".into(),
+            kind: ToolKind::Execute,
+            options: vec![PermissionOption {
+                id: PermissionOptionId::new("allow"),
+                name: "Allow".into(),
+                kind: PermissionKind::AllowOnce,
+            }],
+            name: None,
+            locations: Vec::new(),
+            partitur_tool: false,
+            command: Some("make".into()),
+        },
+    );
+
+    assert_eq!(fixture.backend.calls().len(), calls + 1);
+    assert_eq!(last_backend(&fixture), backend_id("remote"));
+    // Nothing answers the checker here: the end of the turn settles the request.
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+}
+
+#[test]
+fn a_backend_of_this_computer_is_named_by_no_remote_project() {
+    let (mut fixture, remote) = remote_app();
+    connect_pc(&mut fixture.app, &["claude"]);
+    let (_dir, local) = local_project(&mut fixture);
+    for project in [&remote, &local] {
+        fixture.app.project_settings_changed(
+            project.clone(),
+            Ok(proposal_settings(Some(&["claude"]), None)),
+        );
+    }
+    let name = fixture.app.project(&local).unwrap().name.clone();
+
+    assert_eq!(fixture.app.projects_naming(&backend_id("claude")), [name]);
+}

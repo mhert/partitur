@@ -120,11 +120,12 @@ impl ConfigureDraft {
             {
                 take_model(app, row, Some(model));
             }
+            let machine = app.machine_of(&row.child);
             let efforts = row
                 .settings
                 .model
                 .as_ref()
-                .and_then(|model| app.cached_efforts(&row.settings.backend, model));
+                .and_then(|model| app.cached_efforts(machine, &row.settings.backend, model));
             if !row.picked.effort
                 && let Some(effort) = chosen(efforts, row.suggested.effort.as_deref())
             {
@@ -197,9 +198,10 @@ fn take_fresh(row: &mut SettingsChoice, fresh: &ChildSettings) {
 /// Lets `row` run `model`, keeping its effort where the model's reported efforts offer it or
 /// are not known yet; the agent's default model keeps none.
 fn take_model(app: &App, row: &mut SettingsChoice, model: Option<ConfigValueId>) {
+    let machine = app.machine_of(&row.child);
     let efforts = model
         .as_ref()
-        .and_then(|model| app.cached_efforts(&row.settings.backend, model));
+        .and_then(|model| app.cached_efforts(machine, &row.settings.backend, model));
     let offered = |effort: &ConfigValueId| {
         model.is_some()
             && efforts.is_none_or(|efforts| efforts.iter().any(|choice| choice.id == *effort))

@@ -299,7 +299,7 @@ impl fmt::Display for BackendId {
 }
 
 /// A backend the configuration names, as the core and the UI know it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendInfo {
     /// The backend's id, which sessions record.
     pub id: BackendId,

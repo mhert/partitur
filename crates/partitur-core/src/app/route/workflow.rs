@@ -39,10 +39,11 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists, [`AppError::Archived`]
-    /// when it is archived, [`AppError::UnknownBackend`] when its backend is no longer configured,
-    /// [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoGate`] when no gate is open
-    /// and [`AppError::Backend`] when the backend cannot queue the command (nothing changes in
-    /// these cases, and the gate stays open).
+    /// when it is archived, [`AppError::NotConnected`] while its machine is a host that is not
+    /// connected, [`AppError::UnknownBackend`] when its backend is no longer configured,
+    /// [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoGate`] when no gate is
+    /// open and [`AppError::Backend`] when the backend cannot queue the command (nothing
+    /// changes in these cases, and the gate stays open).
     pub fn approve_gate(&mut self, session: SessionId) -> Result<(), AppError> {
         self.check_promptable(&session)?;
         let Some((module, kind)) = self.gate_open(&session) else {

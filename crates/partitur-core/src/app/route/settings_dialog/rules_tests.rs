@@ -5,7 +5,7 @@
     clippy::indexing_slicing
 )]
 
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::testing::at;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -15,8 +15,9 @@ use tempfile::TempDir;
 use crate::app::ChildChoice;
 use crate::app::settings_dialog::{BackendRow, ModelBlock, ModelRow, Shift};
 use crate::app::test_support::{
-    Fixture, attached_session, backend_id, choice, closed, fixture_on, project_dir, proposal_id,
-    proposal_settings, proposed, repository, send,
+    Fixture, attached_session, backend_id, choice, closed, connect_pc, fixture_on, lose_pc, on_pc,
+    project_dir, proposal_id, proposal_settings, proposed, remote_project, repository, send,
+    store_with,
 };
 use crate::backend::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
@@ -124,14 +125,19 @@ fn unread() -> Page {
         work_and_private(),
         work(),
     );
+    let dir = project_dir(&["api"]);
+    let project = fixture.open(&at(dir.path()));
+    page_of(fixture, project, dir)
+}
+
+/// The page of the project `project` of `fixture`, which `dir` keeps, its file not read yet.
+fn page_of(mut fixture: Fixture, project: ProjectId, dir: TempDir) -> Page {
     let port = ScriptedProjectSettingsFile::new();
     fixture
         .app
         .set_project_settings_file(Box::new(port.clone()));
     let config = ScriptedConfigFile::new();
     fixture.app.set_config_file(Box::new(config.clone()));
-    let dir = project_dir(&["api"]);
-    let project = fixture.open(&at(dir.path()));
     fixture.app.open_settings();
     Page {
         fixture,
@@ -140,6 +146,23 @@ fn unread() -> Page {
         project,
         _dir: dir,
     }
+}
+
+/// The page of a project on `pc`, which offers the `work` and `private` backends while this
+/// computer has only `job`, opened on a file whose `[project]` sets `backends` and `models`
+/// where given.
+fn opened_on_pc(backends: Option<&[&str]>, models: Option<&[&str]>) -> Page {
+    let project = remote_project();
+    let mut fixture = fixture_on(
+        store_with(&project, &[]),
+        configured(&["job"]),
+        backend_id("job"),
+    );
+    connect_pc(&mut fixture.app, &["work", "private"]);
+    let mut page = page_of(fixture, project.id, project_dir(&[]));
+    let read = snapshot(&page.project, 1, backends.map(list), models.map(list));
+    page.answer_read(read);
+    page
 }
 
 impl Page {
@@ -1058,7 +1081,7 @@ fn a_cached_backend_starts_no_probe() {
     page.fixture
         .app
         .probes
-        .remember(&work(), &model_options(&["opus"]), now);
+        .remember(&Machine::Local, &work(), &model_options(&["opus"]), now);
     let read = snapshot(&page.project, 1, Some(list(&["work"])), None);
 
     page.answer_read(read);
@@ -1192,7 +1215,7 @@ fn cached_models_show_while_a_probe_runs() {
     page.fixture
         .app
         .probes
-        .remember(&work(), &model_options(&["opus"]), now);
+        .remember(&Machine::Local, &work(), &model_options(&["opus"]), now);
 
     let block = &page.blocks()[0];
     assert!(block.cached);
@@ -1210,4 +1233,78 @@ fn an_unconfigured_block_is_never_loading() {
         .unwrap();
     assert!(!ghost.configured);
     assert!(!ghost.loading);
+}
+
+#[test]
+fn a_remote_projects_page_is_about_its_hosts_backends() {
+    let mut page = opened_on_pc(Some(&["work"]), Some(&["work/opus"]));
+
+    assert_eq!(page.problem(), None);
+    assert!(page.editable(&Scope::Project, ProjectKey::LinkOpener));
+    assert_eq!(
+        page.rows(),
+        vec![checked("work", "work"), unchecked("private")]
+    );
+    assert_eq!(block_backends(&page.blocks()), vec![work()]);
+
+    page.toggle("private");
+    page.answer_write();
+    page.shift("private", Shift::Up);
+
+    assert_eq!(
+        page.writes(),
+        vec![
+            rules(Some(&["work", "private"]), Some(&["work/opus"])),
+            rules(Some(&["private", "work"]), Some(&["work/opus"])),
+        ]
+    );
+}
+
+#[test]
+fn a_remote_projects_models_are_the_ones_its_host_reported() {
+    let mut page = opened_on_pc(Some(&["work"]), Some(&["work/opus"]));
+    let now = page.fixture.clock.now();
+    let mut on_the_host = model_options(&["opus-id"]);
+    on_the_host[0].choices[0].name = "Opus".into();
+    let pc = on_pc("/w").machine().clone();
+    let probes = &mut page.fixture.app.probes;
+    probes.remember(&Machine::Local, &work(), &model_options(&["here"]), now);
+    probes.remember(&pc, &work(), &on_the_host, now);
+
+    assert_eq!(page.blocks()[0].rows, vec![row("opus-id", "Opus", true)]);
+
+    // Only the host's list tells that the id names the model the entry does.
+    page.add_model(&work(), "opus-id");
+    assert!(page.writes().is_empty());
+    page.toggle_model(&work(), "opus-id");
+    assert_eq!(page.writes(), vec![rules(Some(&["work"]), None)]);
+}
+
+#[test]
+fn a_changed_config_file_leaves_a_remote_projects_page() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+    page.answer_config_read();
+    page.rename_work_to_job();
+
+    assert_eq!(page.problem(), None);
+    assert_eq!(
+        page.rows(),
+        vec![checked("work", "work"), unchecked("private")]
+    );
+}
+
+#[test]
+fn a_page_of_a_host_that_is_not_connected_has_no_configured_backend() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+
+    lose_pc(&mut page.fixture.app);
+
+    assert_eq!(
+        page.rows(),
+        vec![BackendRow {
+            configured: false,
+            ..checked("work", "work")
+        }]
+    );
+    assert!(page.blocks().is_empty());
 }

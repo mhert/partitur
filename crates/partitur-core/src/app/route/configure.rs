@@ -59,7 +59,10 @@ impl App {
             self.sessions.current(),
             &|orchestrator, proposal| self.undecided.has_settings(orchestrator, proposal),
             &|orchestrator| self.sessions.open_project_of(orchestrator).cloned(),
-            &|backend| self.is_configured(backend),
+            &|project, backend| {
+                self.settings
+                    .has_backend(self.sessions.machine_of(project), backend)
+            },
         )
     }
 
@@ -125,30 +128,31 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when the orchestrator or a row's child does not
-    /// exist, [`AppError::Archived`] when the orchestrator or a row's child is archived,
-    /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
-    /// undecided settings proposal `proposal`, [`AppError::InvalidChildren`] when `rows` is
-    /// empty ([`NO_CHILD_LEFT`](crate::app::NO_CHILD_LEFT)) or a row names a child the
-    /// proposal does not or one an earlier row names, and [`AppError::UnknownBackend`] when a
-    /// row moves its child to a backend that is not configured, as [`check_approval`] checks
-    /// them; nothing changes in these cases. Applying
-    /// returns [`AppError::Store`] when a child's history could not be read and
-    /// [`AppError::Backend`] when the backend cannot queue a command: the rows applied before
-    /// stay applied, and the proposal stays undecided.
+    /// Returns [`AppError::NotConnected`] while the orchestrator's machine is a host that is
+    /// not connected, [`AppError::UnknownSession`] when the orchestrator or a row's child does
+    /// not exist, [`AppError::Archived`] when the orchestrator or a row's child is archived,
+    /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no undecided
+    /// settings proposal `proposal`, [`AppError::InvalidChildren`] when `rows` is empty
+    /// ([`NO_CHILD_LEFT`](crate::app::NO_CHILD_LEFT)) or a row names a child the proposal does
+    /// not or one an earlier row names, and [`AppError::UnknownBackend`] when a row moves its
+    /// child to a backend that is not configured, as [`check_approval`] checks them; nothing
+    /// changes in these cases. Applying returns [`AppError::Store`] when a child's history
+    /// could not be read and [`AppError::Backend`] when the backend cannot queue a command: the
+    /// rows applied before stay applied, and the proposal stays undecided.
     pub fn approve_settings(
         &mut self,
         orchestrator: SessionId,
         proposal: ProposalId,
         rows: Vec<(SessionId, ChildSettings)>,
     ) -> Result<Vec<ConfiguredChild>, AppError> {
+        self.check_connected(&orchestrator)?;
         check_approval(
             &orchestrator,
             || self.is_archived(&orchestrator),
             || settings_proposal(self.transcript(&orchestrator), &proposal),
             &rows,
             |child| self.session(child),
-            |backend| self.is_configured(backend),
+            |backend| self.is_configured(&orchestrator, backend),
         )?;
         let mut configured = Vec::with_capacity(rows.len());
         for (child, settings) in rows {
@@ -232,10 +236,11 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `child` does not exist,
-    /// [`AppError::UnknownBackend`] when the new backend is not configured, [`AppError::Store`]
-    /// when the child's history could not be read and [`AppError::Backend`] when the backend
-    /// cannot queue a command. A start commit git cannot read is noted in the child's
-    /// transcript and is no error here.
+    /// [`AppError::NotConnected`] when the backend would change while the child's machine is a
+    /// host that is not connected, [`AppError::UnknownBackend`] when the new backend is not
+    /// configured, [`AppError::Store`] when the child's history could not be read and
+    /// [`AppError::Backend`] when the backend cannot queue a command. A start commit git cannot
+    /// read is noted in the child's transcript and is no error here.
     pub(in crate::app) fn apply_now(
         &mut self,
         child: &SessionId,
@@ -286,10 +291,10 @@ impl App {
 
     /// Applies the pending settings of every session onto its record, as
     /// [`apply_now`](Self::apply_now) does for a child without an agent: at load no agent is
-    /// attached, and the turn they waited for ended when Partitur closed. Each changed
-    /// session list is saved. Settings that cannot be applied, for a backend no longer
-    /// configured for instance, are dropped, and a notice in the session's transcript says
-    /// why ([`not_applied`]). Returns the app so changed.
+    /// attached, and the turn they waited for ended when Partitur closed. Each changed session
+    /// list is saved. Settings that cannot be applied, for a backend no longer configured or
+    /// one of a host that is not connected yet for instance, are dropped, and a notice in the
+    /// session's transcript says why ([`not_applied`]). Returns the app so changed.
     pub(in crate::app) fn apply_pending_at_load(mut self) -> Self {
         for (child, settings) in self.sessions.pending_settings() {
             if let Err(error) = self.apply_now(&child, settings) {
@@ -323,8 +328,11 @@ impl App {
             review,
         } = settings;
         let starting = has_agent(self.agents.is_attached(child), self.requests.any_for(child));
+        if self.session(child)?.backend != backend {
+            self.check_connected(child)?;
+        }
         let refusal = move_refusal(&self.session(child)?.backend, &backend, |wanted| {
-            self.is_configured(wanted)
+            self.is_configured(child, wanted)
         });
         if let Some(refusal) = refusal {
             return Err(refusal);

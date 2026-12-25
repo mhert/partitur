@@ -487,7 +487,6 @@ fn a_file_opener_is_written_and_emptied_like_a_link_opener() {
             .app
             .settings
             .global()
-            .layer
             .file_opener()
             .unwrap()
             .to_string(),
@@ -536,7 +535,6 @@ fn a_check_model_is_written_and_emptied_like_a_link_opener() {
             .app
             .settings
             .global()
-            .layer
             .command_check_model()
             .unwrap()
             .to_string(),
@@ -767,16 +765,7 @@ fn emptying_a_field_while_its_value_is_written_removes_it_again() {
     dialog.answer_written(snapshot(3, values()));
     assert_eq!(dialog.shown().draft(SettingField::LinkOpener), None);
     assert_eq!(dialog.shown().values().unwrap().link_opener, None::<String>);
-    assert!(
-        dialog
-            .fixture
-            .app
-            .settings
-            .global()
-            .layer
-            .link_opener()
-            .is_none()
-    );
+    assert!(dialog.fixture.app.settings.global().link_opener().is_none());
 }
 
 #[test]
@@ -1651,7 +1640,6 @@ fn a_closed_dialog_finishes_its_writes() {
             .app
             .settings
             .global()
-            .layer
             .link_opener()
             .unwrap()
             .to_string(),

@@ -75,7 +75,8 @@ fn context<'a>(
 ) -> Context<'a> {
     Context {
         sessions: &[],
-        global,
+        global: &global.layer,
+        home: &|_| None,
         busy,
         exists,
     }

@@ -376,6 +376,7 @@ fn the_cache_keeps_models_and_each_models_efforts() {
     let mut cache = ModelCache::default();
 
     cache.record(
+        &Machine::Local,
         &backend,
         &[
             reported(Model, "opus", &["opus", "sonnet"]),
@@ -385,19 +386,25 @@ fn the_cache_keeps_models_and_each_models_efforts() {
     );
 
     assert_eq!(
-        cache.models(&backend, 100),
+        cache.models(&Machine::Local, &backend, 100),
         Some(listing(&["opus", "sonnet"]).as_slice())
     );
     assert_eq!(
-        cache.efforts(&backend, &ConfigValueId::new("opus"), 100),
+        cache.efforts(&Machine::Local, &backend, &ConfigValueId::new("opus"), 100),
         Some(listing(&["low", "high"]).as_slice())
     );
     assert_eq!(
-        cache.efforts(&backend, &ConfigValueId::new("sonnet"), 100),
+        cache.efforts(
+            &Machine::Local,
+            &backend,
+            &ConfigValueId::new("sonnet"),
+            100
+        ),
         None
     );
 
     cache.record(
+        &Machine::Local,
         &backend,
         &[
             reported(Model, "sonnet", &["opus", "sonnet"]),
@@ -407,15 +414,20 @@ fn the_cache_keeps_models_and_each_models_efforts() {
     );
 
     assert_eq!(
-        cache.efforts(&backend, &ConfigValueId::new("opus"), 200),
+        cache.efforts(&Machine::Local, &backend, &ConfigValueId::new("opus"), 200),
         Some(listing(&["low", "high"]).as_slice())
     );
     assert_eq!(
-        cache.efforts(&backend, &ConfigValueId::new("sonnet"), 200),
+        cache.efforts(
+            &Machine::Local,
+            &backend,
+            &ConfigValueId::new("sonnet"),
+            200
+        ),
         Some(listing(&["medium"]).as_slice())
     );
     assert_eq!(
-        cache.models(&BackendId::trusted("other"), 200),
+        cache.models(&Machine::Local, &BackendId::trusted("other"), 200),
         None,
         "another backend has its own entries"
     );
@@ -428,6 +440,7 @@ fn the_cache_forgets_after_a_day() {
     let opus = ConfigValueId::new("opus");
     let mut cache = ModelCache::default();
     cache.record(
+        &Machine::Local,
         &backend,
         &[
             reported(Model, "opus", &["opus"]),
@@ -437,12 +450,24 @@ fn the_cache_forgets_after_a_day() {
     );
 
     assert_eq!(CACHE_TTL, 86_400);
-    assert!(cache.models(&backend, 100 + CACHE_TTL).is_some());
-    assert!(cache.efforts(&backend, &opus, 100 + CACHE_TTL).is_some());
-    assert!(cache.models(&backend, 100 + CACHE_TTL + 1).is_none());
     assert!(
         cache
-            .efforts(&backend, &opus, 100 + CACHE_TTL + 1)
+            .models(&Machine::Local, &backend, 100 + CACHE_TTL)
+            .is_some()
+    );
+    assert!(
+        cache
+            .efforts(&Machine::Local, &backend, &opus, 100 + CACHE_TTL)
+            .is_some()
+    );
+    assert!(
+        cache
+            .models(&Machine::Local, &backend, 100 + CACHE_TTL + 1)
+            .is_none()
+    );
+    assert!(
+        cache
+            .efforts(&Machine::Local, &backend, &opus, 100 + CACHE_TTL + 1)
             .is_none()
     );
 }
@@ -454,6 +479,7 @@ fn a_report_without_a_model_option_changes_nothing() {
     let mut cache = ModelCache::default();
 
     cache.record(
+        &Machine::Local,
         &backend,
         &[
             reported(Mode, "plan", &["plan"]),
@@ -462,9 +488,9 @@ fn a_report_without_a_model_option_changes_nothing() {
         100,
     );
 
-    assert_eq!(cache.models(&backend, 100), None);
+    assert_eq!(cache.models(&Machine::Local, &backend, 100), None);
     assert_eq!(
-        cache.efforts(&backend, &ConfigValueId::new("plan"), 100),
+        cache.efforts(&Machine::Local, &backend, &ConfigValueId::new("plan"), 100),
         None
     );
 }
@@ -475,10 +501,15 @@ fn a_model_without_efforts_has_an_empty_list() {
     let backend = BackendId::trusted("claude");
     let mut cache = ModelCache::default();
 
-    cache.record(&backend, &[reported(Model, "haiku", &["haiku"])], 100);
+    cache.record(
+        &Machine::Local,
+        &backend,
+        &[reported(Model, "haiku", &["haiku"])],
+        100,
+    );
 
     assert_eq!(
-        cache.efforts(&backend, &ConfigValueId::new("haiku"), 100),
+        cache.efforts(&Machine::Local, &backend, &ConfigValueId::new("haiku"), 100),
         Some(&[][..])
     );
 }

@@ -266,13 +266,14 @@ use crate::files::{Files, FilesError, ProjectListing};
 use crate::git::{Git, GitError};
 use crate::git_card::Boundary;
 use crate::history_marks::{HistoryMarks, UNREAD_HISTORY};
+use crate::host::NotConnected;
 use crate::ids::{
     BackendId, BackendInfo, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProjectId,
     ProposalId, RepositoryId, RequestId, SessionId,
 };
 use crate::instructions::SkippedInstruction;
 use crate::link_opener::LinkOpener;
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{PathDecision, role_of};
 use crate::project::Project;
@@ -423,6 +424,10 @@ pub enum AppError {
     /// configuration, or a switch named a backend that is not configured.
     #[error("backend {0} is no longer configured; pick another backend for this session")]
     UnknownBackend(BackendId),
+    /// The project's machine is a host that is not connected, so no agent can be started or
+    /// prompted there.
+    #[error(transparent)]
+    NotConnected(#[from] NotConnected),
     /// The session's loaded transcript has no undecided proposal with this id: it was
     /// decided already, or never made.
     #[error("no undecided proposal {0}")]
@@ -585,8 +590,9 @@ pub struct App {
     contexts: contexts::Contexts,
     /// Each session's proposals of children and of settings that the user has not decided yet.
     undecided: undecided::Undecided,
-    /// The global settings, the configured backends with the one new sessions run on, and
-    /// every project's `settings.toml`.
+    /// The global settings, what each machine offers (its configured backends with the one new
+    /// sessions run on, its home folder and its temporary folders), and every project's
+    /// `settings.toml`.
     settings: settings::Settings,
     /// Backend requests that have not been answered yet.
     requests: Requests,
@@ -834,15 +840,16 @@ impl App {
         self.transcripts.search_indexed()
     }
 
-    /// The configured backends, in the order [`load`](Self::load) received them (sorted by
-    /// id, as the binary passes them).
+    /// The backends configured on this computer, in the order [`load`](Self::load) received
+    /// them (sorted by id, as the binary passes them). [`backends_of`](Self::backends_of) gives
+    /// those of a project.
     pub fn backends(&self) -> &[BackendInfo] {
-        self.settings.backends()
+        self.settings.backends(&Machine::Local)
     }
 
-    /// The backend new sessions run on.
+    /// The backend new sessions of a project on this computer run on.
     pub fn default_backend(&self) -> &BackendId {
-        self.settings.default_backend()
+        self.settings.local_default()
     }
 
     /// Closes a project: stops its sessions' turns, takes it out of the tree, deselects its
@@ -1235,7 +1242,7 @@ impl App {
 
     /// Creates a session in `project`, asks the backend to start it and selects it.
     ///
-    /// The session runs on the [default backend](Self::default_backend), in the project
+    /// The session runs on the default backend of the machine the project is on, in the project
     /// root or in the repository's folder, starts
     /// [`Idle`](Status::Idle) and is titled "untitled". It has no backend id until the
     /// backend answers with [`BackendEvent::SessionCreated`]. A project session in a project
@@ -1243,11 +1250,13 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project` or
-    /// the scope's repository does not exist, [`AppError::Backend`] when the backend cannot queue
-    /// the command (no session is created then).
+    /// Returns [`AppError::NotConnected`] while the project's machine is a host that is not
+    /// connected, [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project`
+    /// or the scope's repository does not exist, [`AppError::Backend`] when the backend cannot
+    /// queue the command (no session is created then).
     pub fn new_session(&mut self, project: ProjectId, scope: Scope) -> Result<SessionId, AppError> {
-        let choices = SessionChoices::opened_on(self.settings.default_backend().clone());
+        let machine = self.sessions.machine_of(&project);
+        let choices = SessionChoices::opened_on(self.settings.facts(machine)?.default.clone());
         let id = self.create_session(
             project,
             scope,
@@ -1261,13 +1270,14 @@ impl App {
     }
 
     /// Creates a session in `project` with `parent`, `title` and `choices`, running on the
-    /// configured backend `choices.backend` and working in `workspace` (in a worktree's
-    /// folder for a worktree), and asks the backend to start it, as
-    /// [`new_session`](Self::new_session) describes, without selecting it.
+    /// configured backend `choices.backend` of the project's connected machine and working in
+    /// `workspace` (in a worktree's folder for a worktree), and asks the backend to start it,
+    /// as [`new_session`](Self::new_session) describes, without selecting it.
     ///
     /// # Errors
     ///
-    /// As [`new_session`](Self::new_session).
+    /// As [`new_session`](Self::new_session), without [`AppError::NotConnected`], which the
+    /// caller checks as it asks for the default backend.
     fn create_session(
         &mut self,
         project: ProjectId,
@@ -1450,7 +1460,8 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::NoCurrentSession`] when no session is selected, [`AppError::Archived`]
-    /// when the session is archived, [`AppError::UnknownBackend`] when the session's backend is no
+    /// when the session is archived, [`AppError::NotConnected`] while the session's machine is a
+    /// host that is not connected, [`AppError::UnknownBackend`] when the session's backend is no
     /// longer configured, [`AppError::TurnInProgress`] when the session is
     /// [`Running`](Status::Running) or a permission request of its turn waits for an answer (an
     /// orchestrator that waits for you only for the decision on its proposal takes the prompt) and
@@ -1618,7 +1629,8 @@ impl App {
         let refusal = prompt_refusal(
             session,
             self.agents.is_attached(id),
-            |backend| self.is_configured(backend),
+            || self.settings.connected(self.machine_of(id)),
+            |backend| self.is_configured(id, backend),
             || self.in_turn(id),
         );
         refusal.map_or(Ok(()), Err)
@@ -1915,7 +1927,7 @@ impl App {
         let session = self.session(session)?;
         let settings = self.project_settings(&session.project)?;
         let repository = session.scope.repository();
-        Ok(settings.link_opener(&self.settings.global().layer, repository))
+        Ok(settings.link_opener(self.settings.global(), repository))
     }
 
     /// The command a file or folder clicked in the session's transcript is opened with.
@@ -1931,7 +1943,7 @@ impl App {
         let session = self.session(session)?;
         let settings = self.project_settings(&session.project)?;
         let repository = session.scope.repository();
-        Ok(settings.file_opener(&self.settings.global().layer, repository))
+        Ok(settings.file_opener(self.settings.global(), repository))
     }
 
     /// The settings the app holds for `project`: read when it was loaded or opened, then
@@ -2012,7 +2024,8 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownBackend`] when `backend` is not configured,
+    /// Returns [`AppError::NotConnected`] while the session's machine is a host that is not
+    /// connected, [`AppError::UnknownBackend`] when `backend` is not configured on that machine,
     /// [`AppError::UnknownSession`] when no such session exists, [`AppError::TurnInProgress`] when
     /// the session is [`Running`](Status::Running) or a permission request of its turn waits for an
     /// answer (an orchestrator that waits for you only for the decision on its proposal can
@@ -2075,9 +2088,10 @@ impl App {
         session: SessionId,
         backend: BackendId,
     ) -> Result<(), AppError> {
+        self.check_connected(&session)?;
         let changes = switches(
             &backend,
-            |wanted| self.is_configured(wanted),
+            |wanted| self.is_configured(&session, wanted),
             || self.in_turn(&session),
             || self.session(&session),
         )?;
@@ -2114,7 +2128,7 @@ impl App {
             session,
             transcript,
             self.config_of(&session.id),
-            self.settings.backends(),
+            self.settings.backends(project.root.machine()),
         );
         Some(
             view.with(SessionViewParts {
@@ -2152,12 +2166,14 @@ impl App {
                 .map(|context| context.chain.clone()),
             transcript,
             self.config_of(&session.id),
-            self.settings.backends(),
+            self.settings.backends(project.root.machine()),
         );
         Some(model.with_git(transcript, self.env_live(&session.id), || {
+            let machine = project.root.machine();
             Boundary::of(
                 session,
-                self.settings.global(),
+                self.settings.home(machine),
+                self.settings.temp_dirs(machine),
                 self.store
                     .attachment_dir(session.project.clone(), session.id.clone())
                     .ok(),
@@ -2277,7 +2293,8 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists, [`AppError::Archived`]
-    /// when it is archived, [`AppError::UnknownBackend`] when its backend is no longer
+    /// when it is archived, [`AppError::NotConnected`] while its machine is a host that is not
+    /// connected, [`AppError::UnknownBackend`] when its backend is no longer
     /// configured, [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoReview`] when
     /// no review is open and [`AppError::Backend`] when the backend cannot queue the command
     /// (nothing changes in these cases, and the review stays open).
@@ -2761,9 +2778,9 @@ impl App {
             .ok_or_else(|| AppError::Store(StoreError::Unavailable(UNREAD_HISTORY.into())))
     }
 
-    /// Whether `backend` is one of the configured backends.
-    fn is_configured(&self, backend: &BackendId) -> bool {
-        self.settings.has_backend(backend)
+    /// Whether `backend` is one of the backends configured on the machine `session` runs on.
+    fn is_configured(&self, session: &SessionId, backend: &BackendId) -> bool {
+        self.settings.has_backend(self.machine_of(session), backend)
     }
 
     fn config_of(&self, session: &SessionId) -> &[ConfigOption] {
@@ -3495,41 +3512,52 @@ impl App {
         self.proposal_query().refused_children(proposer, children)
     }
 
-    /// The models `backend` reported while an agent of it ran, as long as that was less than a
-    /// day ago; `None` when none did, and the proposal's card then offers none.
+    /// The models `backend` of `machine` reported while an agent of it ran, as long as that was
+    /// less than a day ago; `None` when none did, and the proposal's card then offers none.
     #[must_use]
-    pub fn cached_models(&self, backend: &BackendId) -> Option<&[ConfigChoice]> {
-        self.probes.cached_models(backend, self.clock.now())
+    pub fn cached_models(&self, machine: &Machine, backend: &BackendId) -> Option<&[ConfigChoice]> {
+        self.probes
+            .cached_models(machine, backend, self.clock.now())
     }
 
-    /// The efforts `model` of `backend` reported, as long as that was less than a day ago.
+    /// The efforts `model` of `backend` of `machine` reported, as long as that was less than a
+    /// day ago.
     #[must_use]
     pub fn cached_efforts(
         &self,
+        machine: &Machine,
         backend: &BackendId,
         model: &ConfigValueId,
     ) -> Option<&[ConfigChoice]> {
-        self.probes.cached_efforts(backend, model, self.clock.now())
+        self.probes
+            .cached_efforts(machine, backend, model, self.clock.now())
     }
 
-    /// Adds the options a live `event` reports to the cache of the backend its session runs
-    /// on, the warm session of the new-session sheet and the probes included. Replayed history
-    /// does not come through here, so an old report never refreshes the cache.
+    /// Adds the options a live `event` reports to the cache of the backend its session runs on,
+    /// on the machine of its project, the warm session of the new-session sheet and the probes
+    /// included. Replayed history does not come through here, so an old report never refreshes
+    /// the cache.
     fn remember_reported_options(&mut self, event: &BackendEvent) {
         let Some(options) = reported_options(event) else {
             return;
         };
         let session = event_session(event);
-        let Some(backend) = reporting_backend(
-            || self.probe_backend_of(session),
-            || self.draft_backend_of(session),
-            || self.session(session).ok().map(|found| &found.backend),
-        )
-        .cloned() else {
+        let Some((machine, backend)) = reporting_backend(
+            || self.probe_backend_of(session).cloned(),
+            || {
+                let backend = self.draft_backend_of(session)?.clone();
+                let machine = self.sessions.machine_of(self.draft.project()?);
+                Some((machine.clone(), backend))
+            },
+            || {
+                let backend = self.session(session).ok()?.backend.clone();
+                Some((self.machine_of(session).clone(), backend))
+            },
+        ) else {
             return;
         };
         let now = self.clock.now();
-        self.probes.remember(&backend, options, now);
+        self.probes.remember(&machine, &backend, options, now);
     }
 }
 
@@ -3580,8 +3608,9 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist and
-    /// [`AppError::Backend`] when the backend cannot queue a command.
+    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist,
+    /// [`AppError::NotConnected`] while its machine is a host that is not connected (no child is
+    /// started then) and [`AppError::Backend`] when the backend cannot queue a command.
     fn start_children(&mut self, approving: Approving) -> Result<Vec<SessionId>, AppError> {
         let Approving {
             session,
@@ -3625,6 +3654,12 @@ impl App {
         created: &mut usize,
     ) -> Result<(Approved, Vec<ApprovedChild>), AppError> {
         let project = self.session(session)?.project.clone();
+        // Git may have worked for a while: the host may be lost since the approval.
+        let default = self
+            .settings
+            .facts(self.machine_of(session))?
+            .default
+            .clone();
         let start = approved_as(self.session(session)?);
         let mut approved = Vec::new();
         for ((child, title_source), planned) in children.iter().zip(titles).zip(plans) {
@@ -3632,8 +3667,8 @@ impl App {
             let choices = child_choices(
                 child,
                 *title_source,
-                self.is_configured(&child.backend),
-                self.settings.default_backend(),
+                self.is_configured(session, &child.backend),
+                &default,
             );
             let id = self.create_session(
                 project.clone(),

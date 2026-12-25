@@ -30,10 +30,11 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists, [`AppError::Archived`]
-    /// when it is archived, [`AppError::UnknownBackend`] when its backend is no longer configured,
-    /// [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoQuestion`] when no question
-    /// is open and [`AppError::Backend`] when the backend cannot queue the prompt (nothing changes
-    /// in these cases, and the question stays open).
+    /// when it is archived, [`AppError::NotConnected`] while its machine is a host that is not
+    /// connected, [`AppError::UnknownBackend`] when its backend is no longer configured,
+    /// [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoQuestion`] when no
+    /// question is open and [`AppError::Backend`] when the backend cannot queue the prompt
+    /// (nothing changes in these cases, and the question stays open).
     pub fn answer_question(&mut self, session: SessionId, answer: &str) -> Result<(), AppError> {
         self.check_promptable(&session)?;
         if !self.question_open(&session) {

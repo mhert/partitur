@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
+use crate::host::NotConnected;
 use crate::ids::{
     BackendId, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
     RepositoryId, RequestId, SessionId, ToolCallId,
@@ -631,6 +632,9 @@ pub enum BackendError {
     /// The session's folder is on another machine than the backend runs agents on.
     #[error(transparent)]
     WrongMachine(#[from] WrongMachine),
+    /// The session runs on a host that is not connected.
+    #[error(transparent)]
+    NotConnected(#[from] NotConnected),
     /// The command names a session the backend does not know.
     #[error("unknown session {0}")]
     UnknownSession(SessionId),

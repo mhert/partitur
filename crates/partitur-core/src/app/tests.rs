@@ -9897,13 +9897,14 @@ fn git_card_exists(fixture: &Fixture) -> bool {
 fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<MachinePath>) {
     let kept = &fixture.app.settings;
     let global = GlobalSettings {
+        layer: kept.global().clone(),
+        home: kept.home(&Machine::Local).cloned(),
         temp_dirs,
-        ..kept.global().clone()
     };
     let mut settings = settings::Settings::new(
         global,
-        kept.backends().to_vec(),
-        kept.default_backend().clone(),
+        kept.backends(&Machine::Local).to_vec(),
+        kept.local_default().clone(),
     );
     for project in fixture.app.sessions.projects() {
         if let Some(read) = kept.project(&project.id) {
@@ -9993,7 +9994,12 @@ fn live_config_options_fill_the_cache() {
     let mut fixture = fixture();
     let project = fixture.open(&at(dir.path()));
     let claude = backend_id("claude");
-    assert!(fixture.app.cached_models(&claude).is_none());
+    assert!(
+        fixture
+            .app
+            .cached_models(&Machine::Local, &claude)
+            .is_none()
+    );
 
     let session = created_session(
         &mut fixture,
@@ -10002,13 +10008,13 @@ fn live_config_options_fill_the_cache() {
         agent_options("opus"),
     );
 
-    let models = fixture.app.cached_models(&claude).unwrap();
+    let models = fixture.app.cached_models(&Machine::Local, &claude).unwrap();
     assert_eq!(
         models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
         ["sonnet", "opus", "haiku"]
     );
     let efforts = |app: &App, model: &str| {
-        app.cached_efforts(&claude, &ConfigValueId::new(model))
+        app.cached_efforts(&Machine::Local, &claude, &ConfigValueId::new(model))
             .map(|list| list.iter().map(|c| c.id.to_string()).collect::<Vec<_>>())
     };
     assert_eq!(
@@ -10032,7 +10038,12 @@ fn live_config_options_fill_the_cache() {
     fixture
         .clock
         .advance(crate::proposal_settings::CACHE_TTL + 1);
-    assert!(fixture.app.cached_models(&claude).is_none());
+    assert!(
+        fixture
+            .app
+            .cached_models(&Machine::Local, &claude)
+            .is_none()
+    );
     assert_eq!(efforts(&fixture.app, "sonnet"), None);
 }
 
@@ -10064,7 +10075,12 @@ fn a_loaded_session_fills_the_cache() {
         })
         .unwrap();
 
-    assert!(fixture.app.cached_models(&backend_id("claude")).is_some());
+    assert!(
+        fixture
+            .app
+            .cached_models(&Machine::Local, &backend_id("claude"))
+            .is_some()
+    );
 }
 
 #[test]
@@ -10088,7 +10104,10 @@ fn the_sheets_warm_session_fills_the_cache() {
         })
         .unwrap();
 
-    let models = fixture.app.cached_models(&backend_id("claude")).unwrap();
+    let models = fixture
+        .app
+        .cached_models(&Machine::Local, &backend_id("claude"))
+        .unwrap();
     assert_eq!(models.len(), 3);
 }
 
@@ -10119,7 +10138,12 @@ fn replayed_history_does_not_fill_the_cache() {
 
     // The history is loaded: this reads it, and does not wait on the queue.
     let _ = fixture.app.loaded(&old.id);
-    assert!(fixture.app.cached_models(&backend_id("claude")).is_none());
+    assert!(
+        fixture
+            .app
+            .cached_models(&Machine::Local, &backend_id("claude"))
+            .is_none()
+    );
 }
 
 #[test]
@@ -10837,7 +10861,7 @@ mod inline_rules {
             cwd: at(dir.path()),
             title: "untitled".into(),
             backend_session: None,
-            backend: fixture.app.settings.default_backend().clone(),
+            backend: fixture.app.default_backend().clone(),
             model: None,
             effort: None,
             status: Status::Idle,
@@ -11135,13 +11159,14 @@ mod inline_rules {
             .unwrap();
         let kept = &fixture.app.settings;
         let global = GlobalSettings {
+            layer: kept.global().clone(),
             home: Some(at("/home/u")),
-            ..kept.global().clone()
+            temp_dirs: kept.temp_dirs(&Machine::Local).to_vec(),
         };
         let mut settings = settings::Settings::new(
             global,
-            kept.backends().to_vec(),
-            kept.default_backend().clone(),
+            kept.backends(&Machine::Local).to_vec(),
+            kept.local_default().clone(),
         );
         for project in fixture.app.sessions.projects() {
             if let Some(read) = kept.project(&project.id) {

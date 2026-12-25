@@ -7,6 +7,7 @@ mod draft;
 mod env_cards;
 mod files;
 mod git;
+mod hosts;
 mod notices;
 mod peers;
 mod permissions;

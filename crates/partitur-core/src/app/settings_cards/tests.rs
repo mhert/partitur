@@ -63,7 +63,7 @@ fn wants(row: &SettingsChoice, project: &ProjectId) -> ModelDemand {
 /// The demand of `cards` with every card undecided, every orchestrator in project 1, every
 /// backend configured and `selected` selected.
 fn demand_of(cards: &SettingsCards, selected: Option<&SessionId>) -> Vec<ModelDemand> {
-    cards.demand(selected, &|_, _| true, &|_| Some(project(1)), &|_| true)
+    cards.demand(selected, &|_, _| true, &|_| Some(project(1)), &|_, _| true)
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn a_card_whose_proposal_is_no_longer_undecided_wants_nothing() {
         None,
         &|orchestrator, asked| !(*orchestrator == session(1) && *asked == proposal(1)),
         &|_| Some(project(1)),
-        &|_| true,
+        &|_, _| true,
     );
 
     assert_eq!(demand, vec![wants(&web, &project(1))]);
@@ -154,7 +154,7 @@ fn a_card_whose_orchestrator_is_gone_wants_nothing() {
         None,
         &|_, _| true,
         &|orchestrator| (*orchestrator == session(2)).then(|| project(2)),
-        &|_| true,
+        &|_, _| true,
     );
 
     assert_eq!(demand, vec![wants(&web, &project(2))]);
@@ -173,7 +173,7 @@ fn the_orchestrator_is_not_looked_up_for_a_card_no_longer_undecided() {
             looked_up.set(true);
             Some(project(1))
         },
-        &|_| true,
+        &|_, _| true,
     );
 
     assert!(demand.is_empty());
@@ -190,7 +190,7 @@ fn a_row_on_a_backend_that_is_not_configured_wants_nothing() {
         vec![row("web", "gone", None), api.clone()],
     );
 
-    let demand = cards.demand(None, &|_, _| true, &|_| Some(project(1)), &|backend| {
+    let demand = cards.demand(None, &|_, _| true, &|_| Some(project(1)), &|_, backend| {
         *backend == backend_id("a")
     });
 
@@ -245,7 +245,7 @@ fn every_row_of_a_card_wants_its_backend_repository_and_model_in_the_cards_proje
     let web = row("web", "b", None);
     cards.shown(proposal(1), session(1), vec![api.clone(), web.clone()]);
 
-    let demand = cards.demand(None, &|_, _| true, &|_| Some(project(7)), &|_| true);
+    let demand = cards.demand(None, &|_, _| true, &|_| Some(project(7)), &|_, _| true);
 
     assert_eq!(
         demand,

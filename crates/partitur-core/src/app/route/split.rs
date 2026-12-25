@@ -197,7 +197,8 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists,
     /// [`AppError::UnknownProposal`] when its loaded transcript has no undecided proposal
-    /// `proposal`, [`AppError::Store`] when the project's settings cannot be read and
+    /// `proposal`, [`AppError::Store`] when the project's settings cannot be read,
+    /// [`AppError::NotConnected`] while the project's machine is a host that is not connected and
     /// [`AppError::ProjectRules`] with the reason when its `backends` or `models` setting cannot
     /// be used; nothing is read then.
     pub fn check_split(
@@ -249,6 +250,7 @@ impl App {
         self.check_proposed(session, proposal)?;
         let project = self.project(&self.session(session)?.project)?.clone();
         let settings = self.project_settings(&project.id)?.clone();
+        self.settings.connected(project.root.machine())?;
         self.proposal_rules(&project.id)
             .map_err(AppError::ProjectRules)?;
         let busy = |repository: &MachinePath| self.git_queue.is_busy(repository);

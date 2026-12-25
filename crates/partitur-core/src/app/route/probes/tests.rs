@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::testing::at;
 use tempfile::TempDir;
 
@@ -174,6 +174,7 @@ fn options(models: &[&str], model: &str, efforts: &[&str]) -> Vec<ConfigOption> 
 fn cache(fixture: &mut Fixture, models: &[&str], model: &str, efforts: &[&str]) {
     let now = fixture.clock.now();
     fixture.app.probes.remember(
+        &Machine::Local,
         &backend_id("claude-main"),
         &options(models, model, efforts),
         now,
@@ -328,13 +329,13 @@ fn the_probes_lists_fill_the_cache() {
 
     let main = backend_id("claude-main");
     assert_eq!(
-        ids(fixture.app.cached_models(&main)),
+        ids(fixture.app.cached_models(&Machine::Local, &main)),
         Some(vec!["opus".to_owned(), "sonnet".to_owned()])
     );
     assert_eq!(
         ids(fixture
             .app
-            .cached_efforts(&main, &ConfigValueId::new("opus"))),
+            .cached_efforts(&Machine::Local, &main, &ConfigValueId::new("opus"))),
         Some(vec!["low".to_owned(), "high".to_owned()])
     );
     assert!(!models_loading(&fixture, &session));
@@ -368,9 +369,11 @@ fn a_wanted_models_efforts_are_asked_once() {
     );
 
     assert_eq!(
-        ids(fixture
-            .app
-            .cached_efforts(&backend_id("claude-main"), &ConfigValueId::new("sonnet"))),
+        ids(fixture.app.cached_efforts(
+            &Machine::Local,
+            &backend_id("claude-main"),
+            &ConfigValueId::new("sonnet")
+        )),
         Some(vec!["medium".to_owned()])
     );
     assert!(!efforts_loading(&fixture, &session, "sonnet"));

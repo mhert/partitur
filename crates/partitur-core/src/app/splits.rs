@@ -635,7 +635,8 @@ impl Splits {
     /// What the rows of the checked cards want, as [`demand`](Self::demand) orders and skips
     /// them: the session shown is the current one of `sessions`, the order of its proposals is
     /// the [pending order](pending_order) of its transcript in `transcripts`, `project_of` is
-    /// [`Sessions::open_project_of`] and a backend is configured when `settings` has it.
+    /// [`Sessions::open_project_of`] and a backend is configured when `settings` has it on the
+    /// machine the card's project is on.
     pub(super) fn card_demand(
         &self,
         sessions: &Sessions,
@@ -648,7 +649,7 @@ impl Splits {
             shown,
             &order,
             &|session| sessions.open_project_of(session).cloned(),
-            &|backend| settings.has_backend(backend),
+            &|project, backend| settings.has_backend(sessions.machine_of(project), backend),
         )
     }
 
@@ -656,13 +657,14 @@ impl Splits {
     /// [`probes`](super::probes) module describes: the cards of `shown`, the session shown, in
     /// `order`, its undecided proposals, first, then the others by session and proposal.
     /// `project_of` gives the project of a proposer that exists in an open project; the cards
-    /// of the others want nothing, nor do the rows on a backend that is not `configured`.
+    /// of the others want nothing, nor do the rows on a backend that is not `configured` for their
+    /// card's project.
     fn demand(
         &self,
         shown: Option<&SessionId>,
         order: &[&ProposalId],
         project_of: &dyn Fn(&SessionId) -> Option<ProjectId>,
-        configured: &dyn Fn(&BackendId) -> bool,
+        configured: &dyn Fn(&ProjectId, &BackendId) -> bool,
     ) -> Vec<ModelDemand> {
         let mut cards: Vec<(&ProposalId, &Card, ProjectId)> = self
             .cards
@@ -685,13 +687,14 @@ impl Splits {
             .flat_map(|(_, card, project)| {
                 card.rows
                     .iter()
-                    .filter(|row| configured(&row.backend))
-                    .map(move |row| ModelDemand {
+                    .filter(|row| configured(&project, &row.backend))
+                    .map(|row| ModelDemand {
                         backend: row.backend.clone(),
                         project: project.clone(),
                         repository: row.repository.clone(),
                         model: row.model.clone(),
                     })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }

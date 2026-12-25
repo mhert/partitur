@@ -11,6 +11,7 @@
 
 use thiserror::Error;
 
+use crate::host::NotConnected;
 use crate::ids::GitRequestId;
 use crate::machine_path::{MachinePath, WrongMachine};
 
@@ -370,6 +371,9 @@ pub enum GitError {
     /// Git was not run, because a path is on another machine than the port's git.
     #[error(transparent)]
     WrongMachine(#[from] WrongMachine),
+    /// Git was not run, because a path is on a host that is not connected.
+    #[error(transparent)]
+    NotConnected(#[from] NotConnected),
     /// Git was not run, because the installed git is older than the commands need.
     #[error("git {found} is too old: Partitur needs git {minimum} or newer")]
     TooOld {

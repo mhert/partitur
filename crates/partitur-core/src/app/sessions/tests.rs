@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use super::*;
-use crate::app::test_support::{project_dir, stored_session};
+use crate::app::test_support::{project_dir, remote_project, stored_session};
 use crate::backend::{StopReason, ToolKind, ToolStatus};
 use crate::drawing::{ShownMark, ToShow};
 use crate::ids::ToolCallId;
@@ -1051,5 +1051,33 @@ fn the_pending_settings_are_listed_in_the_order_of_the_session_list() {
     assert_eq!(
         sessions.pending_settings(),
         [(first.id, settings("a")), (last.id, settings("b"))]
+    );
+}
+
+#[test]
+fn a_session_runs_on_the_machine_its_projects_root_is_on() {
+    let (local, remote) = (a_project(), remote_project());
+    let (here, there) = (plain(&local, "here"), plain(&remote, "there"));
+    let mut sessions = holding(&[here.clone(), there.clone()]);
+    sessions.load_projects(vec![local.clone(), remote.clone()]);
+    let pc = remote.root.machine();
+
+    assert_eq!(sessions.machine_of(&local.id), &Machine::Local);
+    assert_eq!(sessions.machine_of(&remote.id), pc);
+    assert_eq!(sessions.machine_of_session(&here.id), &Machine::Local);
+    assert_eq!(sessions.machine_of_session(&there.id), pc);
+
+    sessions.update_project(&remote.id, |closed| closed.closed = true);
+    assert_eq!(sessions.machine_of(&remote.id), pc);
+}
+
+#[test]
+fn an_unknown_project_or_session_counts_as_this_computers() {
+    let sessions = Sessions::default();
+
+    assert_eq!(sessions.machine_of(&ProjectId::new()), &Machine::Local);
+    assert_eq!(
+        sessions.machine_of_session(&SessionId::new()),
+        &Machine::Local
     );
 }

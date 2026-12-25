@@ -2,11 +2,12 @@
 //! did not pass, hands it and the checkers' events to [`Checkers`] with the time, performs the
 //! effects it returns on the backend, and decides the waiting request on the verdict.
 //!
-//! A command to check names the backend and model of the `command_check_model` setting. When no
-//! configured backend has that name, or the project's `backends` setting does not allow it, the
-//! check is unavailable: the request is asked of the user, and the orchestrator is told so once
-//! until the error changes, a check goes ahead or it is closed. A command that could break out of
-//! the checker's prompt is asked of the user without a check. Any other command waits, as a request
+//! A command to check names the backend and model of the `command_check_model` setting, a backend
+//! of the machine the orchestrator runs on, where its checker runs too. When no backend configured
+//! there has that name, or the project's `backends` setting does not allow it, the check is
+//! unavailable: the request is asked of the user, and the orchestrator is told so once until the
+//! error changes, a check goes ahead or it is closed. A command that could break out of the
+//! checker's prompt is asked of the user without a check. Any other command waits, as a request
 //! whose paths are resolved does: nothing grants it until the verdict, but it may be rejected or
 //! cancelled, and a turn's end settles it as any other request. The checker is told the command,
 //! the orchestrator's folder, the folders that must not change (that folder, the project's
@@ -66,9 +67,11 @@ impl App {
         model: &CheckModel,
     ) -> Result<(), AppError> {
         let found = self.session(session)?;
-        let usable = match configured_backend(self.settings.backends(), &model.backend) {
+        let machine = self.sessions.machine_of(&found.project);
+        let configured = self.settings.backends(machine);
+        let usable = match configured_backend(configured, &model.backend) {
             None => Err(no_backend_error(&model.backend)),
-            Some(info) if !self.settings.project_allows(&found.project, info) => {
+            Some(info) if !self.settings.project_allows(&found.project, machine, info) => {
                 Err(disallowed_backend_error(&model.backend))
             }
             Some(info) => Ok(info.id.clone()),

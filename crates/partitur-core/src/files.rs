@@ -22,6 +22,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::host::NotConnected;
 use crate::ids::ProjectId;
 use crate::machine_path::{MachinePath, WrongMachine};
 use crate::settings::ProjectSettings;
@@ -163,6 +164,9 @@ pub enum FilesError {
     /// A path of the query is on another machine than the port reads.
     #[error(transparent)]
     WrongMachine(#[from] WrongMachine),
+    /// A path of the query is on a host that is not connected.
+    #[error(transparent)]
+    NotConnected(#[from] NotConnected),
     /// The project's settings could not be read or are invalid; the text says why.
     #[error("{0}")]
     Settings(String),

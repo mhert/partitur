@@ -1,23 +1,23 @@
 //! The projects, the sessions of every project, the one selected and the ones deleted in this
 //! process.
 //!
-//! The projects and the sessions are held in the order they were added, which is the order they
-//! are saved and shown in; a removed session is taken out and the rest keep their order. A
-//! project or a session is looked up by its id through an index, never by a scan. When the store
-//! held one id twice, both entries are kept, so the list is saved as it was loaded. A lookup or
-//! a change by that id through the index ([`Sessions::get`], [`Sessions::update`],
-//! [`Sessions::archive`], [`Sessions::project`], [`Sessions::update_project`],
-//! [`Sessions::open_project`], [`Sessions::reopen`], [`Sessions::deselect_in`],
-//! [`Sessions::heal_marks`], [`Sessions::recorded`], [`Sessions::parent_of`] and
-//! [`Sessions::parent_title`]) reaches the first entry only and leaves the later copies as
-//! loaded. [`Sessions::all`], [`Sessions::all_without`], [`Sessions::of`],
+//! The projects and the sessions are held in the order they were added, which is the order they are
+//! saved and shown in; a removed session is taken out and the rest keep their order. A project or a
+//! session is looked up by its id through an index, never by a scan. When the store held one id
+//! twice, both entries are kept, so the list is saved as it was loaded. A lookup or a change by
+//! that id through the index ([`Sessions::get`], [`Sessions::update`], [`Sessions::archive`],
+//! [`Sessions::project`], [`Sessions::update_project`], [`Sessions::open_project`],
+//! [`Sessions::machine_of`], [`Sessions::machine_of_session`], [`Sessions::reopen`],
+//! [`Sessions::deselect_in`], [`Sessions::heal_marks`], [`Sessions::recorded`],
+//! [`Sessions::parent_of`] and [`Sessions::parent_title`]) reaches the first entry only and leaves
+//! the later copies as loaded. [`Sessions::all`], [`Sessions::all_without`], [`Sessions::of`],
 //! [`Sessions::of_without`], [`Sessions::live`], [`Sessions::children`], [`Sessions::family`],
 //! [`Sessions::pending_settings`] and [`Sessions::projects`] still list every copy, and
 //! [`Sessions::forget`] removes every copy of an id. [`Sessions::shows_any`] and
-//! [`Sessions::is_current`] look up no entry, only the selected id. No project or session
-//! leaves here to be changed: a change goes through [`Sessions::update_project`] or
-//! [`Sessions::update`], the latter naming the project of the changed session so the caller
-//! can save its list. The repository does not save.
+//! [`Sessions::is_current`] look up no entry, only the selected id. No project or session leaves
+//! here to be changed: a change goes through [`Sessions::update_project`] or [`Sessions::update`],
+//! the latter naming the project of the changed session so the caller can save its list. The
+//! repository does not save.
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
@@ -44,7 +44,7 @@ use crate::drawing::ShownMark;
 use crate::files::ProjectListing;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{ProjectId, SessionId};
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::project::{Project, rescan};
 use crate::record::TranscriptRecord;
 use crate::session::{Session, Workspace};
@@ -81,6 +81,20 @@ impl Sessions {
     /// The project `id` when it is open, `None` when there is none or it is closed.
     pub(super) fn open_project(&self, id: &ProjectId) -> Option<&Project> {
         self.project(id).filter(|open| !open.closed)
+    }
+
+    /// The machine the project `id` is on, which runs its agents: the one of its root, closed or
+    /// not. This computer for an unknown project, which the caller reports as such.
+    pub(super) fn machine_of(&self, id: &ProjectId) -> &Machine {
+        self.project(id)
+            .map_or(&Machine::Local, |project| project.root.machine())
+    }
+
+    /// The machine the session `id` runs on, that of its project; this computer for an unknown
+    /// session, which the caller reports as such.
+    pub(super) fn machine_of_session(&self, id: &SessionId) -> &Machine {
+        self.get(id)
+            .map_or(&Machine::Local, |session| self.machine_of(&session.project))
     }
 
     /// Rescans the project `id` with `listing` and opens it again; returns whether it is known.

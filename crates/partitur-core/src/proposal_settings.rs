@@ -19,6 +19,7 @@ use thiserror::Error;
 
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption};
 use crate::ids::{BackendId, BackendInfo, ConfigValueId};
+use crate::machine_path::Machine;
 use crate::project_settings_file::ProjectKey;
 use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder};
@@ -30,15 +31,16 @@ mod tests;
 /// How long, in seconds, a reported list of models or efforts is offered after it was heard.
 pub(crate) const CACHE_TTL: u64 = 24 * 60 * 60;
 
-/// The models and efforts agents reported, by backend, each with the time it was heard. What
-/// an agent reports while it runs is all that tells which models a backend offers and which
-/// efforts each model supports; this keeps the latest for [`CACHE_TTL`].
+/// The models and efforts agents reported, by the machine they ran on and backend, each with the
+/// time it was heard. What an agent reports while it runs is all that tells which models a
+/// backend offers and which efforts each model supports; this keeps the latest for
+/// [`CACHE_TTL`]. Backends of the same name on two machines have nothing to do with each other.
 #[derive(Debug, Default)]
 pub(crate) struct ModelCache {
     /// The models of each backend and when they were reported.
-    models: HashMap<BackendId, (Vec<ConfigChoice>, u64)>,
+    models: HashMap<(Machine, BackendId), (Vec<ConfigChoice>, u64)>,
     /// The efforts of each model of each backend and when they were reported.
-    efforts: HashMap<(BackendId, ConfigValueId), (Vec<ConfigChoice>, u64)>,
+    efforts: HashMap<(Machine, BackendId, ConfigValueId), (Vec<ConfigChoice>, u64)>,
 }
 
 /// The entry's list while it is no older than [`CACHE_TTL`] at `now`.
@@ -49,10 +51,16 @@ fn fresh(entry: Option<&(Vec<ConfigChoice>, u64)>, now: u64) -> Option<&[ConfigC
 }
 
 impl ModelCache {
-    /// Remembers the models `options` list and the efforts it lists for the model in use, as
-    /// heard at `now`; a model with no effort option has no efforts. A report without a model
-    /// option changes nothing.
-    pub(crate) fn record(&mut self, backend: &BackendId, options: &[ConfigOption], now: u64) {
+    /// Remembers the models `options` of an agent of `backend` on `machine` list and the
+    /// efforts it lists for the model in use, as heard at `now`; a model with no effort option
+    /// has no efforts. A report without a model option changes nothing.
+    pub(crate) fn record(
+        &mut self,
+        machine: &Machine,
+        backend: &BackendId,
+        options: &[ConfigOption],
+        now: u64,
+    ) {
         let Some(model) = options
             .iter()
             .find(|option| option.category == ConfigCategory::Model)
@@ -64,25 +72,37 @@ impl ModelCache {
             .find(|option| option.category == ConfigCategory::Effort)
             .map(|option| option.choices.clone())
             .unwrap_or_default();
-        self.models
-            .insert(backend.clone(), (model.choices.clone(), now));
-        self.efforts
-            .insert((backend.clone(), model.current.clone()), (efforts, now));
+        self.models.insert(
+            (machine.clone(), backend.clone()),
+            (model.choices.clone(), now),
+        );
+        self.efforts.insert(
+            (machine.clone(), backend.clone(), model.current.clone()),
+            (efforts, now),
+        );
     }
 
-    /// The models `backend` reported, unless that is more than a day ago at `now`.
-    pub(crate) fn models(&self, backend: &BackendId, now: u64) -> Option<&[ConfigChoice]> {
-        fresh(self.models.get(backend), now)
+    /// The models `backend` on `machine` reported, unless that is more than a day ago at `now`.
+    pub(crate) fn models(
+        &self,
+        machine: &Machine,
+        backend: &BackendId,
+        now: u64,
+    ) -> Option<&[ConfigChoice]> {
+        fresh(self.models.get(&(machine.clone(), backend.clone())), now)
     }
 
-    /// The efforts `model` of `backend` reported, unless that is more than a day ago at `now`.
+    /// The efforts `model` of `backend` on `machine` reported, unless that is more than a day
+    /// ago at `now`.
     pub(crate) fn efforts(
         &self,
+        machine: &Machine,
         backend: &BackendId,
         model: &ConfigValueId,
         now: u64,
     ) -> Option<&[ConfigChoice]> {
-        fresh(self.efforts.get(&(backend.clone(), model.clone())), now)
+        let key = (machine.clone(), backend.clone(), model.clone());
+        fresh(self.efforts.get(&key), now)
     }
 }
 

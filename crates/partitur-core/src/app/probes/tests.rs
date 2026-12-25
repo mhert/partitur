@@ -3,7 +3,10 @@
 use super::*;
 use crate::backend::{ConfigChoice, SessionFailure};
 use crate::ids::{BackendSessionId, ProjectId, RequestId};
-use crate::testing::at;
+use crate::testing::{at, at_host};
+
+/// This computer.
+const LOCAL: Machine = Machine::Local;
 
 /// The backend called `name`.
 fn backend(name: &str) -> BackendId {
@@ -20,6 +23,7 @@ fn wanted(backend_name: &str, model: Option<&str>, folder: Option<&str>) -> Want
             repository: RepositoryId::try_from("repo").unwrap(),
             model: model.map(ConfigValueId::new),
         },
+        machine: LOCAL,
         folder: folder.map(at),
     }
 }
@@ -105,7 +109,7 @@ fn a_wanted_backend_gets_one_probe() {
             folder: at("/repo"),
         }]
     );
-    assert!(probes.finds_models(&backend("b")));
+    assert!(probes.finds_models(&LOCAL, &backend("b")));
     assert!(probes.sync(&want, &mut ids, 0).is_empty());
 }
 
@@ -118,7 +122,7 @@ fn a_probe_without_a_folder_is_not_started_and_is_tried_again() {
             .sync(&[wanted("b", None, None)], &mut ids, 0)
             .is_empty()
     );
-    assert!(!probes.finds_models(&backend("b")));
+    assert!(!probes.finds_models(&LOCAL, &backend("b")));
     assert_eq!(
         probes
             .sync(&[wanted("b", None, Some("/repo"))], &mut ids, 0)
@@ -146,8 +150,8 @@ fn a_refused_start_fails_the_probe_closed() {
 
     probes.refused(&effects[0]);
 
-    assert!(!probes.finds_models(&backend("b")));
-    assert!(!probes.finds_efforts(&backend("b"), &ConfigValueId::new("m1")));
+    assert!(!probes.finds_models(&LOCAL, &backend("b")));
+    assert!(!probes.finds_efforts(&LOCAL, &backend("b"), &ConfigValueId::new("m1")));
     assert!(probes.sync(&want, &mut ids, 0).is_empty());
     assert_eq!(
         probes.sync(&[], &mut ids, 0),
@@ -171,7 +175,7 @@ fn a_ready_probe_asks_for_one_wanted_model_at_a_time() {
     };
 
     assert_eq!(probes.sync(&want, &mut ids, 0), [ask("m1")]);
-    assert!(probes.finds_efforts(&backend("b"), &ConfigValueId::new("m1")));
+    assert!(probes.finds_efforts(&LOCAL, &backend("b"), &ConfigValueId::new("m1")));
     assert!(probes.sync(&want, &mut ids, 0).is_empty());
 
     let answer = BackendEvent::Update {
@@ -179,7 +183,7 @@ fn a_ready_probe_asks_for_one_wanted_model_at_a_time() {
         update: AgentUpdate::ConfigOptions(options(&["m0", "m1", "m2"], "m1")),
     };
     assert_eq!(probes.event(answer, 0).unwrap(), []);
-    assert!(!probes.finds_efforts(&backend("b"), &ConfigValueId::new("m1")));
+    assert!(!probes.finds_efforts(&LOCAL, &backend("b"), &ConfigValueId::new("m1")));
     assert_eq!(probes.sync(&want, &mut ids, 0), [ask("m2")]);
 }
 
@@ -193,8 +197,8 @@ fn a_refused_model_does_not_count_as_asked_and_leaves_the_probe_open() {
 
     probes.refused(&effects[0]);
 
-    assert!(!probes.finds_efforts(&backend("b"), &ConfigValueId::new("m1")));
-    assert!(!probes.finds_models(&backend("b")));
+    assert!(!probes.finds_efforts(&LOCAL, &backend("b"), &ConfigValueId::new("m1")));
+    assert!(!probes.finds_models(&LOCAL, &backend("b")));
     assert_eq!(
         probes.sync(&[], &mut ids, 0),
         [
@@ -238,7 +242,7 @@ fn a_created_session_without_a_model_option_is_closed() {
             session: session.clone()
         }]
     );
-    assert!(!probes.finds_models(&backend("b")));
+    assert!(!probes.finds_models(&LOCAL, &backend("b")));
     assert_eq!(
         probes.sync(&[], &mut ids, 0),
         [ProbeEffect::Dropped { session }]
@@ -278,7 +282,12 @@ fn a_stale_probe_whose_lists_are_cached_is_kept() {
     let mut probes = Probes::new();
     let mut ids = Ids::new();
     ready(&mut probes, &mut ids, &[None]);
-    probes.remember(&backend("b"), &options(&["m0"], "m0"), CACHE_TTL + 1);
+    probes.remember(
+        &LOCAL,
+        &backend("b"),
+        &options(&["m0"], "m0"),
+        CACHE_TTL + 1,
+    );
 
     assert!(
         probes
@@ -291,19 +300,21 @@ fn a_stale_probe_whose_lists_are_cached_is_kept() {
 fn the_cache_keeps_what_it_was_told_for_a_day() {
     let mut probes = Probes::new();
     let b = backend("b");
-    probes.remember(&b, &options(&["m0", "m1"], "m0"), 10);
+    probes.remember(&LOCAL, &b, &options(&["m0", "m1"], "m0"), 10);
 
     assert_eq!(
-        probes.cached_models(&b, 10 + CACHE_TTL).map(<[_]>::len),
+        probes
+            .cached_models(&LOCAL, &b, 10 + CACHE_TTL)
+            .map(<[_]>::len),
         Some(2)
     );
     assert_eq!(
         probes
-            .cached_efforts(&b, &ConfigValueId::new("m0"), 10 + CACHE_TTL)
+            .cached_efforts(&LOCAL, &b, &ConfigValueId::new("m0"), 10 + CACHE_TTL)
             .map(<[_]>::len),
         Some(1)
     );
-    assert!(probes.cached_models(&b, 11 + CACHE_TTL).is_none());
+    assert!(probes.cached_models(&LOCAL, &b, 11 + CACHE_TTL).is_none());
 }
 
 #[test]
@@ -313,7 +324,7 @@ fn a_probes_session_names_its_backend() {
     let session = started(&probes.sync(&[wanted("b", None, Some("/repo"))], &mut ids, 0));
 
     assert!(probes.is_probe(&session));
-    assert_eq!(probes.backend_of(&session), Some(&backend("b")));
+    assert_eq!(probes.backend_of(&session), Some(&(LOCAL, backend("b"))));
     assert_eq!(probes.backend_of(&SessionId::new()), None);
 }
 
@@ -422,5 +433,88 @@ fn the_options_a_session_reports_go_to_the_backend_its_record_holds() {
 
 #[test]
 fn the_options_of_a_session_nothing_knows_go_nowhere() {
-    assert_eq!(reporting_backend(|| None, || None, || None), None);
+    assert_eq!(
+        reporting_backend::<&BackendId>(|| None, || None, || None),
+        None
+    );
+}
+
+/// The machine `pc`.
+fn pc() -> Machine {
+    Machine::Host(HostId::new("pc"))
+}
+
+/// [`wanted`] on `pc`.
+fn wanted_on_pc(backend_name: &str) -> Wanted {
+    Wanted {
+        machine: pc(),
+        folder: Some(at_host("pc", "/repo")),
+        ..wanted(backend_name, None, None)
+    }
+}
+
+#[test]
+fn a_backend_of_the_same_name_gets_a_probe_on_each_machine() {
+    let mut probes = Probes::new();
+    let mut ids = Ids::new();
+    let want = [wanted("b", None, Some("/repo")), wanted_on_pc("b")];
+
+    let effects = probes.sync(&want, &mut ids, 0);
+
+    let [
+        ProbeEffect::Start {
+            session: here,
+            folder: here_in,
+            ..
+        },
+        ProbeEffect::Start {
+            session: there,
+            folder: there_in,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("two starts: {effects:?}");
+    };
+    assert_eq!(*here_in, at("/repo"));
+    assert_eq!(*there_in, at_host("pc", "/repo"));
+    assert_eq!(probes.backend_of(here), Some(&(LOCAL, backend("b"))));
+    assert_eq!(probes.backend_of(there), Some(&(pc(), backend("b"))));
+
+    // No longer wanted on this computer alone: the other one stays.
+    let effects = probes.sync(&[wanted_on_pc("b")], &mut ids, 0);
+    assert_eq!(
+        effects,
+        [
+            ProbeEffect::Close {
+                session: here.clone()
+            },
+            ProbeEffect::Dropped {
+                session: here.clone()
+            }
+        ]
+    );
+    assert!(probes.finds_models(&pc(), &backend("b")));
+}
+
+#[test]
+fn a_lost_host_drops_its_probes_and_closes_none() {
+    let mut probes = Probes::new();
+    let mut ids = Ids::new();
+    let want = [wanted("b", None, Some("/repo")), wanted_on_pc("b")];
+    let effects = probes.sync(&want, &mut ids, 0);
+    let ProbeEffect::Start { session, .. } = &effects[1] else {
+        panic!("a start: {effects:?}");
+    };
+
+    assert_eq!(
+        probes.host_lost(&HostId::new("pc")),
+        [ProbeEffect::Dropped {
+            session: session.clone()
+        }]
+    );
+
+    assert!(!probes.is_probe(session));
+    assert!(probes.finds_models(&LOCAL, &backend("b")));
+    assert_eq!(probes.host_lost(&HostId::new("pc")), []);
 }

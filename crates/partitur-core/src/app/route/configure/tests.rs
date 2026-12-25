@@ -5,17 +5,18 @@
     clippy::indexing_slicing
 )]
 
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::testing::at;
 use std::sync::Arc;
 
 use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
-    backend_id, call_propose, call_send_to_child, call_tool, decision, deferred, end_with,
-    ended_at_checkpoint, finish, fixture_on, last_prompt, orchestrate, project_dir, prompts,
-    proposal_id, proposal_settings, proposed, reach_checkpoint, read_request, repository, saved,
-    select, send, status, two_children, unattached_child,
+    backend_id, call_propose, call_send_to_child, call_tool, connect_pc, decision, deferred,
+    end_with, ended_at_checkpoint, finish, fixture_on, last_prompt, lose_pc, orchestrate,
+    project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint, read_request,
+    remote_app, remote_project, repository, saved, select, send, status, store_with,
+    stored_session, two_children, unattached_child,
 };
 use crate::app::tests::agent_options;
 use crate::app::{App, AppError};
@@ -36,7 +37,9 @@ use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::session::{Scope, Status};
 use crate::store::Store as _;
-use crate::testing::{Call, GitCall, MemoryStore, RecordingBackend, RecordingReply, settle};
+use crate::testing::{
+    Call, GitCall, MemoryStore, RecordingBackend, RecordingReply, settle, single_claude,
+};
 use crate::tool_call::{PartiturTool, ToolCall, ToolRole};
 use crate::tools::REVIEWS_OFF;
 use crate::transcript::Entry;
@@ -1060,11 +1063,12 @@ fn a_row_on_another_backend_does_not_keep_the_childs_effort_the_model_offers() {
     let mut family = with_options();
     let (parent, child) = (family.parent.clone(), family.child.clone());
     let now = family.fixture.clock.now();
-    family
-        .fixture
-        .app
-        .probes
-        .remember(&backend_id("work"), &agent_options("opus"), now);
+    family.fixture.app.probes.remember(
+        &Machine::Local,
+        &backend_id("work"),
+        &agent_options("opus"),
+        now,
+    );
     let id = propose(
         &mut family,
         vec![(&child, wish(Some("work"), Some("opus"), None))],
@@ -2237,7 +2241,13 @@ fn what_a_dropped_probe_still_reports_is_refused_as_that_of_a_deleted_session() 
 
     assert_eq!(family.fixture.backend.calls().len(), calls);
     let work = crate::app::test_support::backend_id(&backend);
-    assert!(family.fixture.app.cached_models(&work).is_none());
+    assert!(
+        family
+            .fixture
+            .app
+            .cached_models(&Machine::Local, &work)
+            .is_none()
+    );
 }
 
 #[test]
@@ -3927,11 +3937,12 @@ fn folder_of_the_probe_the_cards_start(
     shown: Option<&SessionId>,
 ) -> MachinePath {
     let now = family.fixture.clock.now();
-    family
-        .fixture
-        .app
-        .probes
-        .remember(&backend_id("work"), &agent_options("sonnet"), now);
+    family.fixture.app.probes.remember(
+        &Machine::Local,
+        &backend_id("work"),
+        &agent_options("sonnet"),
+        now,
+    );
     for (orchestrator, proposal, rows) in cards {
         family
             .fixture
@@ -4634,4 +4645,84 @@ fn pending_settings_apply_at_load_in_the_order_of_the_session_list() {
         *appended.lock().unwrap(),
         [sessions[0].id.clone(), sessions[1].id.clone()]
     );
+}
+
+/// A family on the host `pc`, which offers the backends `remote` and `other`, while this
+/// computer has only `claude`.
+fn remote_family() -> Family {
+    let (mut fixture, project) = remote_app();
+    connect_pc(&mut fixture.app, &["remote", "other"]);
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
+    Family {
+        dir: project_dir(&[]),
+        fixture,
+        project,
+        parent,
+        child,
+    }
+}
+
+#[test]
+fn a_remote_childs_settings_are_about_its_hosts_backends() {
+    let mut family = remote_family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("other"), None, None))]);
+    let app = &mut family.fixture.app;
+
+    let rows = app.settings_start(&parent, &id).unwrap();
+    assert_eq!(rows[0].settings.backend, backend_id("other"));
+    app.sync_settings_rows(&parent, &id, &rows).unwrap();
+    let probe = family.fixture.backend.calls().pop();
+    assert!(
+        matches!(&probe, Some(Call::NewSession { backend, .. }) if *backend == backend_id("other")),
+        "{probe:?}"
+    );
+
+    lose_pc(&mut family.fixture.app);
+    let choices = vec![(child.clone(), settings("other", None, None))];
+    let refused = family
+        .fixture
+        .app
+        .approve_settings(parent.clone(), id.clone(), choices.clone());
+    assert!(matches!(refused, Err(AppError::NotConnected(_))));
+    assert_eq!(settings_decision(&family, &id), None);
+
+    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    family
+        .fixture
+        .app
+        .approve_settings(parent, id, choices)
+        .unwrap();
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&child).unwrap().backend, backend_id("other"));
+}
+
+#[test]
+fn pending_settings_of_a_host_not_connected_at_load_move_no_child_to_another_backend() {
+    let project = remote_project();
+    let waiting = |title: &str, backend: &str| {
+        let mut session = stored_session(&project, title, 1);
+        session.pending_settings = Some(settings(backend, Some("opus"), None));
+        session
+    };
+    let (stays, leaves) = (waiting("stays", "claude"), waiting("leaves", "other"));
+    let (backends, default) = single_claude();
+
+    let fixture = fixture_on(
+        store_with(&project, &[stays.clone(), leaves.clone()]),
+        backends,
+        default,
+    );
+
+    let kept = fixture.app.session(&stays.id).unwrap();
+    assert_eq!(kept.pending_settings, None);
+    assert_eq!(kept.model, Some(value("opus")));
+    let left = fixture.app.session(&leaves.id).unwrap();
+    assert_eq!(left.pending_settings, None);
+    assert_eq!(left.backend, backend_id("claude"));
+    let records = fixture.store.load_records(project.id, leaves.id).unwrap();
+    assert!(records.contains(&TranscriptRecord::Notice(
+        "settings not applied: pc is not connected".into()
+    )));
 }

@@ -18,7 +18,6 @@ use crate::backend::SentAttachment;
 use crate::git::Head;
 use crate::machine_path::MachinePath;
 use crate::session::{Session, Workspace};
-use crate::settings::GlobalSettings;
 use crate::transcript::{Entry, Transcript};
 
 /// How many characters of a detached commit are shown.
@@ -106,12 +105,13 @@ pub(crate) struct Boundary {
 
 impl Boundary {
     /// Where `session` works: inside its folder as it is recorded and as a reading of git
-    /// resolved it, ignoring the temporary folders of `global` (both forms) and the session's
-    /// `attachment_dir` when the store named one, and with the home folder of `global`. Nothing
-    /// is resolved here, so the view never waits on the file system.
+    /// resolved it, ignoring the `temp_dirs` of its machine (both forms) and the session's
+    /// `attachment_dir` when the store named one, and with the `home` folder of its machine.
+    /// Nothing is resolved here, so the view never waits on the file system.
     pub(crate) fn of(
         session: &Session,
-        global: &GlobalSettings,
+        home: Option<&MachinePath>,
+        temp_dirs: &[MachinePath],
         attachment_dir: Option<PathBuf>,
     ) -> Self {
         #[expect(
@@ -119,7 +119,7 @@ impl Boundary {
             reason = "Partitur keeps the attachments of every session on this computer"
         )]
         let attachments = attachment_dir.map(MachinePath::local);
-        let mut ignored = global.temp_dirs.clone();
+        let mut ignored = temp_dirs.to_vec();
         ignored.extend(attachments);
         let inside = std::iter::once(session.cwd.clone())
             .chain(session.resolved_cwd.clone())
@@ -127,7 +127,7 @@ impl Boundary {
         Self {
             inside,
             ignored,
-            home: global.home.clone(),
+            home: home.cloned(),
         }
     }
 
@@ -253,8 +253,14 @@ mod tests {
         let mut session = stored_session(&project, "api", 1);
         session.cwd = at("/p/api");
         session.resolved_cwd = Some(at("/var/p/api"));
+        let global = global();
 
-        let boundary = Boundary::of(&session, &global(), Some(PathBuf::from("/store/att")));
+        let boundary = Boundary::of(
+            &session,
+            global.home.as_ref(),
+            &global.temp_dirs,
+            Some(PathBuf::from("/store/att")),
+        );
 
         assert_eq!(
             boundary,
@@ -273,7 +279,7 @@ mod tests {
         session.cwd = at("/p/api");
         let global = GlobalSettings::default();
 
-        let boundary = Boundary::of(&session, &global, None);
+        let boundary = Boundary::of(&session, global.home.as_ref(), &global.temp_dirs, None);
 
         assert_eq!(
             boundary,

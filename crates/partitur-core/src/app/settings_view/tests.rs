@@ -18,6 +18,7 @@ use crate::config_file::Fingerprint;
 use crate::file_opener::FileOpener;
 use crate::ids::{BackendId, BackendInfo, ConfigId, ConfigValueId, ProjectId};
 use crate::link_opener::LinkOpener;
+use crate::machine_path::Machine;
 use crate::project::{Project, Repository};
 use crate::project_settings_file::{
     LayerValues, ProjectSettingsEvent, ProjectSnapshot, ProjectValues,
@@ -158,6 +159,7 @@ fn probing(backends: &[BackendId]) -> Probes {
                 repository: repository("api"),
                 model: None,
             },
+            machine: Machine::Local,
             folder: Some(at("/work/shop/api")),
         })
         .collect();
@@ -180,7 +182,7 @@ fn cache(probes: &mut Probes, backend: &BackendId, choices: &[(&str, &str)]) {
             })
             .collect(),
     };
-    probes.remember(backend, &[option], NOW);
+    probes.remember(&Machine::Local, backend, &[option], NOW);
 }
 
 fn row(model: &str, label: &str, checked: bool) -> ModelRow {
@@ -202,7 +204,14 @@ fn blocks_of(values: ProjectValues, probes: &Probes) -> Vec<ModelBlock> {
     let project = shop();
     let settings = settings_with(&[]);
     let editor = opened(&project, &settings, values);
-    project_model_blocks(&editor, &settings, probes, NOW, &project.id)
+    project_model_blocks(
+        &editor,
+        &settings,
+        std::slice::from_ref(&project),
+        probes,
+        NOW,
+        &project.id,
+    )
 }
 
 /// The fallback of `field` in `scope`'s section of `shop`'s page read with `values`, over a
@@ -470,6 +479,7 @@ fn without_a_page_every_configured_backend_has_a_block() {
         block_backends(&project_model_blocks(
             &editor,
             &settings,
+            std::slice::from_ref(&project),
             &Probes::new(),
             NOW,
             &project.id

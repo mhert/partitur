@@ -1,5 +1,8 @@
 //! The backends and models a project lets proposals suggest, as its page edits them.
 //!
+//! The configured backends are those of the machine the project is on: `config.toml` here is the
+//! one of that machine, and while it is a host that is not connected no backend is configured.
+//!
 //! The backend checklist lists the checked backends first, in the order `backends` gives
 //! them, then the configured backends it leaves out, in `config.toml`'s order; a name the
 //! file has but `config.toml` does not shows checked and warns. Each backend the project
@@ -29,7 +32,9 @@ use crate::proposal_settings::{ProposalRules, configured_backend, find_choice};
 use crate::session::Scope;
 use crate::settings::{Level, ProjectSettings, SettingsLayer};
 
-use super::project::{ProjectPage, ProjectWaiting, editable_in, problem_in, shown_page};
+use super::project::{
+    ProjectPage, ProjectWaiting, configured_for, editable_in, problem_in, shown_page,
+};
 use super::{ConfigEffect, NOT_SAVED, SettingsEditor};
 
 /// One row of a project's backend checklist.
@@ -97,14 +102,15 @@ impl SettingsEditor {
         ids: &mut Ids,
     ) -> Vec<ConfigEffect> {
         let mut backends = self.page_backends(project).unwrap_or_default();
-        let key = backend_key(settings.backends(), entry);
+        let configured = configured_for(projects, settings, project);
+        let key = backend_key(configured, entry);
         let before = backends.len();
-        backends.retain(|each| backend_key(settings.backends(), each) != key);
+        backends.retain(|each| backend_key(configured, each) != key);
         let mut models = self.page_models(project).unwrap_or_default();
         if backends.len() == before {
             backends.push(entry.to_owned());
         } else {
-            models.retain(|each| backend_key(settings.backends(), split_entry(each).0) != key);
+            models.retain(|each| backend_key(configured, split_entry(each).0) != key);
         }
         self.queue_rules(project, backends, models, projects, settings, ids)
     }
@@ -121,10 +127,11 @@ impl SettingsEditor {
         ids: &mut Ids,
     ) -> Vec<ConfigEffect> {
         let mut backends = self.page_backends(project).unwrap_or_default();
-        let key = backend_key(settings.backends(), entry);
+        let configured = configured_for(projects, settings, project);
+        let key = backend_key(configured, entry);
         let Some(at) = backends
             .iter()
-            .position(|each| backend_key(settings.backends(), each) == key)
+            .position(|each| backend_key(configured, each) == key)
         else {
             return Vec::new();
         };
@@ -156,10 +163,11 @@ impl SettingsEditor {
         settings: &Settings,
         ids: &mut Ids,
     ) -> Vec<ConfigEffect> {
+        let configured = configured_for(projects, settings, project);
         let models = self.page_models(project).unwrap_or_default();
         let (named, mut rest): (Vec<String>, Vec<String>) = models
             .into_iter()
-            .partition(|entry| names_model(settings.backends(), cached, entry, backend, model));
+            .partition(|entry| names_model(configured, cached, entry, backend, model));
         if named.is_empty() {
             rest.push(format!("{backend}/{model}"));
         }
@@ -183,12 +191,13 @@ impl SettingsEditor {
         settings: &Settings,
         ids: &mut Ids,
     ) -> Vec<ConfigEffect> {
+        let configured = configured_for(projects, settings, project);
         let model = model.trim();
         let mut models = self.page_models(project).unwrap_or_default();
         if model.is_empty()
             || models
                 .iter()
-                .any(|entry| names_model(settings.backends(), cached, entry, backend, model))
+                .any(|entry| names_model(configured, cached, entry, backend, model))
         {
             return Vec::new();
         }
@@ -219,7 +228,7 @@ impl SettingsEditor {
         settings: &Settings,
         ids: &mut Ids,
     ) -> Vec<ConfigEffect> {
-        let configured = settings.backends();
+        let configured = configured_for(projects, settings, project);
         let backends = (!backends.is_empty()).then_some(backends);
         let models: Vec<String> = models
             .into_iter()

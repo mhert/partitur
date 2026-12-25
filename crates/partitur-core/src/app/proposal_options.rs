@@ -22,6 +22,10 @@
 //! cannot be read restricts nothing here: its cards cannot be approved until the settings are
 //! fixed.
 //!
+//! All of these are the backends of the machine the proposer's project is on. While that is a
+//! host that is not connected there are none, so a row stays on the proposer's own backend and
+//! offers no other.
+//!
 //! A proposal may not suggest what the rules of its project refuse, as
 //! [`ProposalRules::refusal`] tells, a model matched through the models its backend reported
 //! within the last day ([`ProposalQuery::refused_suggestion`]); of a call's children the first
@@ -42,7 +46,8 @@ use crate::app::tools::suggestion_backend;
 use crate::app::{AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
 use crate::child_settings::{ChildSettings, ProposedSettings};
-use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
+use crate::ids::{BackendId, BackendInfo, ConfigValueId, ProjectId, SessionId};
+use crate::machine_path::Machine;
 use crate::proposal_settings::{
     Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
     find_choice,
@@ -75,17 +80,18 @@ pub(super) fn tool_notes(
 ) -> HashMap<SessionId, String> {
     let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
     let mut notes = HashMap::new();
-    let sessions = sessions
+    let everyone = sessions
         .all()
         .iter()
         .map(|session| (&session.id, &session.project))
         .chain(draft);
-    for (session, project) in sessions {
+    for (session, project) in everyone {
         let note = by_project.entry(project).or_insert_with(|| {
+            let machine = sessions.machine_of(project);
             settings
-                .proposal_rules(project)
+                .proposal_rules(project, machine)
                 .ok()
-                .map(|rules| rules.note(settings.backends()))
+                .map(|rules| rules.note(settings.backends(machine)))
         });
         if let Some(note) = note {
             notes.insert(session.clone(), note.clone());
@@ -131,35 +137,52 @@ impl<'a> ProposalQuery<'a> {
             .ok_or_else(|| AppError::UnknownSession(id.clone()))
     }
 
+    /// The machine `session` runs on, whose backends its rows offer.
+    fn machine_of(&self, session: &SessionId) -> &'a Machine {
+        self.sessions.machine_of_session(session)
+    }
+
+    /// The backends configured on the machine `session` runs on.
+    fn backends(&self, session: &SessionId) -> &'a [BackendInfo] {
+        self.settings.backends(self.machine_of(session))
+    }
+
     /// The backend the children of the orchestrator `session` run on, and the one a session
     /// `session` proposes runs on unless it suggests another: its own when it is configured,
-    /// else the default.
+    /// else its machine's default, else, as that machine is not connected, still its own.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists.
     fn child_backend(&self, session: &SessionId) -> Result<BackendId, AppError> {
         let backend = &self.session(session)?.backend;
-        if self.settings.has_backend(backend) {
-            Ok(backend.clone())
-        } else {
-            Ok(self.settings.default_backend().clone())
+        let machine = self.machine_of(session);
+        if self.settings.has_backend(machine, backend) {
+            return Ok(backend.clone());
         }
+        Ok(self
+            .settings
+            .default_backend(machine)
+            .unwrap_or(backend)
+            .clone())
     }
 
-    /// The models `backend` reported, unless that was more than a day before the query's time.
-    fn cached_models(&self, backend: &BackendId) -> Option<&'a [ConfigChoice]> {
-        self.probes.cached_models(backend, self.now)
-    }
-
-    /// The efforts `model` of `backend` reported, unless that was more than a day before the
+    /// The models `backend` on `machine` reported, unless that was more than a day before the
     /// query's time.
+    fn cached_models(&self, machine: &Machine, backend: &BackendId) -> Option<&'a [ConfigChoice]> {
+        self.probes.cached_models(machine, backend, self.now)
+    }
+
+    /// The efforts `model` of `backend` on `machine` reported, unless that was more than a day
+    /// before the query's time.
     fn cached_efforts(
         &self,
+        machine: &Machine,
         backend: &BackendId,
         model: &ConfigValueId,
     ) -> Option<&'a [ConfigChoice]> {
-        self.probes.cached_efforts(backend, model, self.now)
+        self.probes
+            .cached_efforts(machine, backend, model, self.now)
     }
 
     /// The settings the row of `child`, proposed by `session`, starts from, as the module
@@ -177,7 +200,7 @@ impl<'a> ProposalQuery<'a> {
         let suggested = &child.suggested;
         let backend = self.row_backend(session, suggested)?;
         let model = self.row_model(session, &backend, suggested, Some(proposer))?;
-        let effort = self.row_effort(&backend, model.as_ref(), suggested, Some(proposer));
+        let effort = self.row_effort(session, &backend, model.as_ref(), suggested, Some(proposer));
         let review = suggested.review.unwrap_or(proposer.review);
         Ok(StartSettings {
             backend,
@@ -201,7 +224,7 @@ impl<'a> ProposalQuery<'a> {
     ) -> Result<ProposalOptions, AppError> {
         let rules = self.rules_of(session)?;
         let backends = rules
-            .allowed_backends(self.settings.backends())
+            .allowed_backends(self.backends(session))
             .into_iter()
             .cloned()
             .collect();
@@ -210,7 +233,8 @@ impl<'a> ProposalQuery<'a> {
             .model
             .as_ref()
             .filter(|_| proposer.backend == *backend);
-        let cached = self.cached_models(backend);
+        let machine = self.machine_of(session);
+        let cached = self.cached_models(machine, backend);
         let (models, agent_default) = match rules.allowed_models(backend) {
             Some(allowed) => {
                 let named = allowed
@@ -235,11 +259,11 @@ impl<'a> ProposalQuery<'a> {
             None => (cached.map(<[ConfigChoice]>::to_vec), true),
         };
         let efforts = model
-            .and_then(|model| self.cached_efforts(backend, model))
+            .and_then(|model| self.cached_efforts(machine, backend, model))
             .map(<[ConfigChoice]>::to_vec);
-        let models_loading = models.is_none() && self.probes.finds_models(backend);
+        let models_loading = models.is_none() && self.probes.finds_models(machine, backend);
         let efforts_loading = efforts.is_none()
-            && model.is_some_and(|model| self.probes.finds_efforts(backend, model));
+            && model.is_some_and(|model| self.probes.finds_efforts(machine, backend, model));
         Ok(ProposalOptions {
             backends,
             models,
@@ -262,7 +286,7 @@ impl<'a> ProposalQuery<'a> {
         let mut notes = Vec::new();
         let wanted = &child.suggested;
         if let Some(name) = wanted.backend.as_deref().filter(|_| !child.picked.backend) {
-            let same = configured_backend(self.settings.backends(), name)
+            let same = configured_backend(self.backends(session), name)
                 .is_some_and(|info| info.id == child.backend);
             if !same {
                 notes.push(format!("asked for backend \"{name}\""));
@@ -330,7 +354,7 @@ impl<'a> ProposalQuery<'a> {
         Ok(suggested
             .backend
             .as_deref()
-            .and_then(|name| configured_backend(self.settings.backends(), name))
+            .and_then(|name| configured_backend(self.backends(child), name))
             .filter(|info| rules.allows_backend(&info.id))
             .map_or_else(|| current.backend.clone(), |info| info.id.clone()))
     }
@@ -363,7 +387,7 @@ impl<'a> ProposalQuery<'a> {
         let model = self.row_model(child, backend, suggested, Some(&running))?;
         let efforts = model
             .as_ref()
-            .and_then(|model| self.cached_efforts(backend, model));
+            .and_then(|model| self.cached_efforts(self.machine_of(child), backend, model));
         if let Some(effort) = chosen(efforts, suggested.effort.as_deref()) {
             return Ok((model, Some(effort)));
         }
@@ -383,7 +407,10 @@ impl<'a> ProposalQuery<'a> {
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
     pub(super) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
         let project = &self.session(session)?.project;
-        Ok(self.settings.proposal_rules(project).unwrap_or_default())
+        Ok(self
+            .settings
+            .proposal_rules(project, self.machine_of(session))
+            .unwrap_or_default())
     }
 
     /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
@@ -396,9 +423,11 @@ impl<'a> ProposalQuery<'a> {
         default: &BackendId,
         suggested: &Suggested,
     ) -> Option<String> {
-        let rules = self.settings.proposal_rules(project).ok()?;
-        rules.refusal(self.settings.backends(), default, suggested, |backend| {
-            self.cached_models(backend)
+        let machine = self.sessions.machine_of(project);
+        let rules = self.settings.proposal_rules(project, machine).ok()?;
+        let configured = self.settings.backends(machine);
+        rules.refusal(configured, default, suggested, |backend| {
+            self.cached_models(machine, backend)
         })
     }
 
@@ -457,7 +486,7 @@ impl<'a> ProposalQuery<'a> {
         let wanted = suggested
             .backend
             .as_deref()
-            .and_then(|name| configured_backend(self.settings.backends(), name))
+            .and_then(|name| configured_backend(self.backends(session), name))
             .filter(|info| rules.allows_backend(&info.id));
         if let Some(info) = wanted {
             return Ok(info.id.clone());
@@ -482,7 +511,7 @@ impl<'a> ProposalQuery<'a> {
             return Ok(default);
         }
         Ok(rules
-            .allowed_backends(self.settings.backends())
+            .allowed_backends(self.backends(session))
             .first()
             .map_or(default, |info| info.id.clone()))
     }
@@ -524,18 +553,19 @@ impl<'a> ProposalQuery<'a> {
             .map(|choice| choice.id.clone()))
     }
 
-    /// The effort a row on `backend` running `model` that suggests `suggested` runs at,
-    /// following the `proposer`'s effort where given; the agent's default when the model is
-    /// reported to offer no efforts.
+    /// The effort a row of a card of `session` on `backend` running `model` that suggests
+    /// `suggested` runs at, following the `proposer`'s effort where given; the agent's default
+    /// when the model is reported to offer no efforts.
     pub(super) fn row_effort(
         &self,
+        session: &SessionId,
         backend: &BackendId,
         model: Option<&ConfigValueId>,
         suggested: &Suggested,
         proposer: Option<&Session>,
     ) -> Option<ConfigValueId> {
         let model = model?;
-        let efforts = self.cached_efforts(backend, model);
+        let efforts = self.cached_efforts(self.machine_of(session), backend, model);
         if let Some(effort) = chosen(efforts, suggested.effort.as_deref()) {
             return Some(effort);
         }

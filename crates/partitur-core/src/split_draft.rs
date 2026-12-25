@@ -104,7 +104,7 @@ impl SplitDraft {
         let model = app
             .row_model(session, &backend, wanted, None)
             .unwrap_or_default();
-        let effort = app.row_effort(&backend, model.as_ref(), wanted, None);
+        let effort = app.row_effort(session, &backend, model.as_ref(), wanted, None);
         child.backend = backend;
         child.model = model;
         child.effort = effort;
@@ -157,10 +157,9 @@ impl SplitDraft {
             {
                 take_model(app, session, child, Some(model));
             }
-            let efforts = child
-                .model
-                .as_ref()
-                .and_then(|model| app.cached_efforts(&child.backend, model));
+            let efforts = child.model.as_ref().and_then(|model| {
+                app.cached_efforts(app.machine_of(session), &child.backend, model)
+            });
             if !child.picked.effort
                 && let Some(effort) = chosen(efforts, child.suggested.effort.as_deref())
             {

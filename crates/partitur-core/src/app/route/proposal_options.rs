@@ -90,9 +90,11 @@ impl App {
         self.proposal_query().inherited(session, child)
     }
 
-    /// [`Settings::proposal_rules`](crate::app::settings::Settings::proposal_rules).
+    /// [`Settings::proposal_rules`](crate::app::settings::Settings::proposal_rules) of `project`
+    /// on the machine it is on.
     pub(crate) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
-        self.settings.proposal_rules(project)
+        self.settings
+            .proposal_rules(project, self.sessions.machine_of(project))
     }
 
     /// [`ProposalQuery::settings_row`].
@@ -122,12 +124,13 @@ impl App {
     /// [`ProposalQuery::row_effort`].
     pub(crate) fn row_effort(
         &self,
+        session: &SessionId,
         backend: &BackendId,
         model: Option<&ConfigValueId>,
         suggested: &Suggested,
         proposer: Option<&Session>,
     ) -> Option<ConfigValueId> {
         self.proposal_query()
-            .row_effort(backend, model, suggested, proposer)
+            .row_effort(session, backend, model, suggested, proposer)
     }
 }

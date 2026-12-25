@@ -1,23 +1,25 @@
 //! The settings dialog's reads: what its sidebar and project pages show, derived from the
 //! dialog the [`SettingsEditor`] keeps, the [`Settings`] the app runs with, the open projects
-//! and the model lists the [`Probes`] found. Each is a pure function over shared references;
+//! and the model lists the [`Probes`] found. The backends of a project's page are those of the
+//! machine the project is on. Each is a pure function over shared references;
 //! the time a cached model list is checked against arrives as a value.
 
 use crate::app::probes::{ModelDemand, Probes};
 use crate::app::settings::Settings;
 use crate::app::settings_dialog::{
     BackendRow, Fallback, FallbackFrom, ModelBlock, NotifyChoice, ProjectPage, SettingField,
-    SettingsEditor, SettingsGroup, backend_key, default_text, editable_in, entries_of, model_rows,
-    notify_choice, problem_in, text_of, unconfigured_blocks,
+    SettingsEditor, SettingsGroup, backend_key, configured_for, default_text, editable_in,
+    entries_of, machine_in, model_rows, notify_choice, problem_in, text_of, unconfigured_blocks,
 };
 use crate::ids::{BackendId, ProjectId};
+use crate::machine_path::Machine;
 use crate::project::Project;
 use crate::project_settings_file::{ProjectKey, ProjectProblem};
 use crate::proposal_settings::configured_backend;
 use crate::session::Scope;
 
-/// The names of the `projects` whose settings, as `settings` keeps them, name the backend `id`
-/// in `backends`, or as `<id>/…` in `models`, in the order of `projects`.
+/// The names of the `projects` on this computer whose settings, as `settings` keeps them, name
+/// its backend `id` in `backends`, or as `<id>/…` in `models`, in the order of `projects`.
 pub(super) fn projects_naming(
     settings: &Settings,
     projects: &[Project],
@@ -25,6 +27,7 @@ pub(super) fn projects_naming(
 ) -> Vec<String> {
     projects
         .iter()
+        .filter(|project| *project.root.machine() == Machine::Local)
         .filter(|project| {
             settings
                 .project(&project.id)
@@ -72,7 +75,7 @@ pub(super) fn project_problem(
 ) -> Option<ProjectProblem> {
     problem_in(
         projects,
-        settings.backends(),
+        configured_for(projects, settings, project),
         project,
         editor.project_page(project)?,
     )
@@ -88,9 +91,10 @@ pub(super) fn project_editable(
     scope: &Scope,
     key: ProjectKey,
 ) -> bool {
+    let configured = configured_for(projects, settings, project);
     editor
         .project_page(project)
-        .is_some_and(|page| editable_in(projects, settings.backends(), project, page, scope, key))
+        .is_some_and(|page| editable_in(projects, configured, project, page, scope, key))
 }
 
 /// What `field` of `scope`'s section of `project`'s page falls back to while it is unset: on a
@@ -119,7 +123,7 @@ pub(super) fn project_fallback(
             from: FallbackFrom::Project,
         };
     }
-    let global = &settings.global().layer;
+    let global = settings.global();
     let configured = match field {
         SettingField::WorktreePath => global
             .worktree_path()
@@ -152,14 +156,15 @@ pub(super) fn project_notify(
 }
 
 /// The backend checklist of `project`'s page, the waiting edits included: the checked backends
-/// in the `backends` order, each once, then the unchecked ones `settings` configures, in their
-/// order.
+/// in the `backends` order, each once, then the unchecked ones configured on its machine, as
+/// `settings` has them for that of `projects`, in their order.
 pub(super) fn project_backend_rows(
     editor: &SettingsEditor,
     settings: &Settings,
+    projects: &[Project],
     project: &ProjectId,
 ) -> Vec<BackendRow> {
-    let configured = settings.backends();
+    let configured = configured_for(projects, settings, project);
     let listed = editor.page_backends(project).unwrap_or_default();
     let mut keys: Vec<String> = Vec::new();
     let mut rows = Vec::new();
@@ -191,15 +196,16 @@ pub(super) fn project_backend_rows(
     rows
 }
 
-/// The model blocks of `project`'s page, the waiting edits included: one per backend
-/// `settings` configures that the project allows, every one while `backends` is unset, in the
-/// order of the backend rows; then one per backend `models` names that is not configured, in
-/// the order `models` first names them, so its entries can be unchecked. A configured block
-/// offers the models `probes` cached for its backend as of `now`, and is loading while it has
-/// none and its probe is finding them.
+/// The model blocks of `project`'s page, the waiting edits included: one per backend configured
+/// on the machine `projects` has it on that the project allows, every one while `backends` is
+/// unset, in the order of the backend rows; then one per backend `models` names that is not
+/// configured, in the order `models` first names them, so its entries can be unchecked. A
+/// configured block offers the models `probes` cached for its backend as of `now`, and is
+/// loading while it has none and its probe is finding them.
 pub(super) fn project_model_blocks(
     editor: &SettingsEditor,
     settings: &Settings,
+    projects: &[Project],
     probes: &Probes,
     now: u64,
     project: &ProjectId,
@@ -209,8 +215,25 @@ pub(super) fn project_model_blocks(
         .project_page(project)
         .and_then(ProjectPage::models)
         .unwrap_or_default();
-    let mut blocks = configured_blocks(editor, settings, probes, now, project, restricted, &models);
-    blocks.extend(unconfigured_blocks(settings.backends(), &models));
+    let configured = configured_for(projects, settings, project);
+    let machine = machine_in(projects, project);
+    let mut blocks: Vec<ModelBlock> = project_backend_rows(editor, settings, projects, project)
+        .iter()
+        .filter(|row| row.checked || !restricted)
+        .filter_map(|row| configured_backend(configured, &row.entry))
+        .map(|info| {
+            let cached = probes.cached_models(machine, &info.id, now);
+            ModelBlock {
+                backend: info.id.clone(),
+                name: info.name.clone(),
+                rows: model_rows(cached, &entries_of(configured, &models, &info.id)),
+                cached: cached.is_some(),
+                configured: true,
+                loading: cached.is_none() && probes.finds_models(machine, &info.id),
+            }
+        })
+        .collect();
+    blocks.extend(unconfigured_blocks(configured, &models));
     blocks
 }
 
@@ -239,7 +262,7 @@ pub(super) fn settings_demand(
         })
         .filter_map(|group| Some((group.repositories.first()?.clone(), group.project)))
         .flat_map(|(repository, project)| {
-            project_model_blocks(editor, settings, probes, now, &project)
+            project_model_blocks(editor, settings, projects, probes, now, &project)
                 .into_iter()
                 .filter(|block| block.configured)
                 .map(|block| ModelDemand {
@@ -249,36 +272,6 @@ pub(super) fn settings_demand(
                     model: None,
                 })
                 .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// The model blocks of the configured backends `project` allows, as [`project_model_blocks`]
-/// describes; `restricted` says whether its page lists `backends`, and `models` are the
-/// entries its page lists.
-fn configured_blocks(
-    editor: &SettingsEditor,
-    settings: &Settings,
-    probes: &Probes,
-    now: u64,
-    project: &ProjectId,
-    restricted: bool,
-    models: &[String],
-) -> Vec<ModelBlock> {
-    project_backend_rows(editor, settings, project)
-        .iter()
-        .filter(|row| row.checked || !restricted)
-        .filter_map(|row| configured_backend(settings.backends(), &row.entry))
-        .map(|info| {
-            let cached = probes.cached_models(&info.id, now);
-            ModelBlock {
-                backend: info.id.clone(),
-                name: info.name.clone(),
-                rows: model_rows(cached, &entries_of(settings.backends(), models, &info.id)),
-                cached: cached.is_some(),
-                configured: true,
-                loading: cached.is_none() && probes.finds_models(&info.id),
-            }
         })
         .collect()
 }

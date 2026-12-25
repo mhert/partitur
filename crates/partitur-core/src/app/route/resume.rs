@@ -28,6 +28,7 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] for an unknown session, and the errors of
     /// [`submit_prompt`](Self::submit_prompt) when the prompt cannot go out, such as
+    /// [`AppError::NotConnected`] while its machine is a host that is not connected and
     /// [`AppError::UnknownBackend`] for a session whose backend is no longer configured.
     pub fn resume(&mut self, session: &SessionId) -> Result<(), AppError> {
         self.session(session)?;

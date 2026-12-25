@@ -107,12 +107,13 @@ struct World {
 
 impl World {
     fn refresh(&self, branching: &mut Branching) -> BranchView {
-        let global = GlobalSettings::default();
+        let global = SettingsLayer::default();
         let busy = |_: &MachinePath| self.busy;
         let exists = |folder: &MachinePath| self.exists.iter().any(|known| known == folder);
         branching.refresh(&Context {
             sessions: &self.sessions,
             global: &global,
+            home: &|_| None,
             busy: &busy,
             exists: &exists,
         });
@@ -739,10 +740,11 @@ fn check_child(picked: &BranchChoice) -> CheckedChild {
         title: "Child".into(),
     }];
     let reads = HashMap::from([(repository.path.clone(), RepoState::Ready(info()))]);
-    let global = GlobalSettings::default();
+    let global = SettingsLayer::default();
     let context = Context {
         sessions: &[],
         global: &global,
+        home: &|_| None,
         busy: &|_| false,
         exists: &|_| false,
     };
@@ -759,9 +761,17 @@ fn check_child(picked: &BranchChoice) -> CheckedChild {
 
 #[test]
 fn a_split_child_plans_existing_work() {
+    let global = SettingsLayer::default();
+    let context = Context {
+        sessions: &[],
+        global: &global,
+        home: &|_| None,
+        busy: &|_| false,
+        exists: &|_| false,
+    };
     let added = worktree_at(
         &ProjectSettings::default(),
-        &GlobalSettings::default(),
+        &context,
         &project(),
         &api(),
         "b",

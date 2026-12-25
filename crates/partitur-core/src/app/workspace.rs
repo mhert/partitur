@@ -54,11 +54,11 @@ use crate::git::{
     GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo, WorktreeInfo, is_valid_branch_name,
 };
 use crate::ids::{GitRequestId, RepositoryId};
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::orchestrator::orchestrated_repositories;
 use crate::project::{Project, Repository};
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder, Scope, Session, Workspace};
-use crate::settings::{GlobalSettings, ProjectSettings};
+use crate::settings::{ProjectSettings, SettingsLayer};
 use crate::view_model::{BranchView, ChildCheck, ExistingOption};
 use crate::worktree_path::PatternValues;
 
@@ -729,8 +729,11 @@ pub(super) struct Branching {
 pub(super) struct Context<'a> {
     /// Every session, to find another live session in a checkout.
     pub(super) sessions: &'a [Session],
-    /// The global settings layer and home folder.
-    pub(super) global: &'a GlobalSettings,
+    /// The global settings layer.
+    pub(super) global: &'a SettingsLayer,
+    /// The home folder on a machine, that of a repository a worktree is made for; `None` where
+    /// it is not known.
+    pub(super) home: &'a dyn Fn(&Machine) -> Option<MachinePath>,
     /// Whether a changing git request is in flight for a repository.
     pub(super) busy: &'a dyn Fn(&MachinePath) -> bool,
     /// Whether a folder a worktree would go to is known to exist.
@@ -1018,7 +1021,7 @@ impl Branching {
             blocker: None,
         };
         let resolved = repository.map_or(Ok(None), |repository| {
-            self.worktree(&view, repository, context.global)
+            self.worktree(&view, repository, context)
         });
         let unresolved = match resolved {
             Ok(worktree) => {
@@ -1049,7 +1052,7 @@ impl Branching {
         &self,
         view: &BranchView,
         repository: &Repository,
-        global: &GlobalSettings,
+        context: &Context<'_>,
     ) -> Result<Option<MachinePath>, String> {
         let branch = match view.mode {
             BranchMode::Worktree => view.branch.trim(),
@@ -1066,7 +1069,7 @@ impl Branching {
         let Ok(settings) = self.settings.as_ref() else {
             return Ok(None);
         };
-        worktree_at(settings, global, &self.project, repository, branch)
+        worktree_at(settings, context, &self.project, repository, branch)
     }
 
     /// Why Create cannot be pressed with `view`, the first reason that applies.
@@ -1153,14 +1156,15 @@ fn invalid_name(name: &str) -> Option<String> {
 }
 
 /// Where the worktree of `repository` in `project` goes for the new branch `branch`, by the
-/// most specific layer of `settings` over `global` that sets it; `None` without a name.
+/// most specific layer of `settings` over the global layer of `context` that sets it, a leading
+/// `~` standing for the home folder on the repository's machine; `None` without a name.
 ///
 /// # Errors
 ///
 /// Returns why the pattern cannot be resolved, as for a leading `~` without a home folder.
 pub(super) fn worktree_at(
     settings: &ProjectSettings,
-    global: &GlobalSettings,
+    context: &Context<'_>,
     project: &Project,
     repository: &Repository,
     branch: &str,
@@ -1175,8 +1179,8 @@ pub(super) fn worktree_at(
         branch,
     };
     settings
-        .worktree_path(&global.layer, &repository.id)
-        .resolve(&values, global.home.as_ref())
+        .worktree_path(context.global, &repository.id)
+        .resolve(&values, (context.home)(repository.path.machine()).as_ref())
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -1373,7 +1377,7 @@ pub(super) fn check_children(
 ) -> Vec<CheckedChild> {
     let resolved: Vec<(Result<Option<MachinePath>, String>, bool)> = children
         .iter()
-        .map(|child| child_worktree(project, settings, reads, context.global, child))
+        .map(|child| child_worktree(project, settings, reads, context, child))
         .collect();
     let places: Vec<Place> = children
         .iter()
@@ -1415,7 +1419,7 @@ fn child_worktree(
     project: &Project,
     settings: &ProjectSettings,
     reads: &HashMap<MachinePath, RepoState>,
-    global: &GlobalSettings,
+    context: &Context<'_>,
     child: &SplitChild<'_>,
 ) -> (Result<Option<MachinePath>, String>, bool) {
     let Some(repository) = child.repository else {
@@ -1437,7 +1441,7 @@ fn child_worktree(
         }
     };
     (
-        worktree_at(settings, global, project, repository, branch),
+        worktree_at(settings, context, project, repository, branch),
         false,
     )
 }

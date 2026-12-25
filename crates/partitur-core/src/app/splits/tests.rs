@@ -104,7 +104,8 @@ fn checks(
     let global = GlobalSettings::default();
     let context = Context {
         sessions: &[],
-        global: &global,
+        global: &global.layer,
+        home: &|_| None,
         busy: &never,
         exists: &never,
     };
@@ -428,7 +429,7 @@ fn demand_of(
         shown,
         order,
         &|_: &SessionId| project.clone(),
-        &|_: &BackendId| true,
+        &|_: &ProjectId, _: &BackendId| true,
     )
 }
 
@@ -524,7 +525,7 @@ fn demand_skips_rows_on_an_unconfigured_backend_and_cards_whose_proposer_is_gone
         None,
         &[],
         &|session: &SessionId| (*session == proposer).then(|| project.clone()),
-        &|backend: &BackendId| *backend == backend_id("a"),
+        &|_: &ProjectId, backend: &BackendId| *backend == backend_id("a"),
     );
 
     assert_eq!(repositories(&demand), ["api"]);
@@ -711,7 +712,8 @@ impl Card {
         let global = GlobalSettings::default();
         let context = Context {
             sessions: &[],
-            global: &global,
+            global: &global.layer,
+            home: &|_| None,
             busy: &never,
             exists: &never,
         };
@@ -773,7 +775,8 @@ impl Card {
         let global = GlobalSettings::default();
         let context = Context {
             sessions: &[],
-            global: &global,
+            global: &global.layer,
+            home: &|_| None,
             busy: &never,
             exists: &never,
         };

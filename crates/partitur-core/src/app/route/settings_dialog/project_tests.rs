@@ -153,8 +153,8 @@ fn every_name() -> Vec<String> {
 fn set_global_layer(app: &mut App, layer: SettingsLayer) {
     let applied = AppliedConfig {
         global: layer,
-        backends: app.settings.backends().to_vec(),
-        default: app.settings.default_backend().clone(),
+        backends: app.backends().to_vec(),
+        default: app.default_backend().clone(),
         update_check: true,
     };
     app.settings.apply(applied);

@@ -126,7 +126,8 @@ impl World {
                 choices: choices(efforts),
             },
         ];
-        self.probes.remember(&backend_id(backend), &options, at);
+        self.probes
+            .remember(&Machine::Local, &backend_id(backend), &options, at);
     }
 
     /// Starts a probe of `backend`, which then finds its models and every model's efforts.
@@ -138,6 +139,7 @@ impl World {
                 repository: RepositoryId::try_from("repo").unwrap(),
                 model: None,
             },
+            machine: Machine::Local,
             folder: Some(at("/repo")),
         };
         assert!(!self.probes.sync(&[wanted], &mut Ids::new(), NOW).is_empty());
@@ -412,6 +414,7 @@ fn a_row_on_the_agents_default_model_runs_the_default_effort() {
     let proposer = world.proposer();
     let own = world.session(&proposer);
     let effort = world.query().row_effort(
+        &proposer,
         &backend_id("claude"),
         None,
         &wish(None, None, Some("high")),
@@ -427,6 +430,7 @@ fn a_row_runs_the_suggested_effort_when_the_model_offers_it() {
     let proposer = world.proposer();
     let own = world.session(&proposer);
     let effort = world.query().row_effort(
+        &proposer,
         &backend_id("claude"),
         Some(&value("opus")),
         &wish(None, None, Some("max")),
@@ -442,6 +446,7 @@ fn a_row_on_a_model_reported_without_efforts_runs_the_default_effort() {
     let proposer = world.proposer();
     let own = world.session(&proposer);
     let effort = world.query().row_effort(
+        &proposer,
         &backend_id("claude"),
         Some(&value("opus")),
         &Suggested::default(),
@@ -456,6 +461,7 @@ fn a_row_on_the_proposers_backend_and_model_runs_its_effort() {
     let proposer = world.proposer();
     let own = world.session(&proposer);
     let effort = world.query().row_effort(
+        &proposer,
         &backend_id("claude"),
         Some(&value("opus")),
         &wish(None, None, Some("max")),
@@ -473,11 +479,18 @@ fn a_row_on_another_model_or_without_a_proposer_runs_the_default_effort() {
     let none = Suggested::default();
     let claude = backend_id("claude");
     assert_eq!(
-        query.row_effort(&claude, Some(&value("sonnet")), &none, Some(&own)),
+        query.row_effort(
+            &proposer,
+            &claude,
+            Some(&value("sonnet")),
+            &none,
+            Some(&own)
+        ),
         None
     );
     assert_eq!(
         query.row_effort(
+            &proposer,
             &backend_id("codex"),
             Some(&value("opus")),
             &none,
@@ -486,7 +499,7 @@ fn a_row_on_another_model_or_without_a_proposer_runs_the_default_effort() {
         None
     );
     assert_eq!(
-        query.row_effort(&claude, Some(&value("opus")), &none, None),
+        query.row_effort(&proposer, &claude, Some(&value("opus")), &none, None),
         None
     );
 }

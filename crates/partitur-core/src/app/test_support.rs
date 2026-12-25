@@ -16,7 +16,7 @@
 )]
 
 use crate::machine_path::MachinePath;
-use crate::testing::at;
+use crate::testing::{at, at_host};
 use std::fs;
 use std::path::PathBuf;
 
@@ -32,9 +32,11 @@ use crate::backend::{
     OrchestratorTool, PermissionKind, PermissionOption, PromptContent, ProposedChild, StopReason,
     TitleProposal, ToolKind, TurnOrigin,
 };
+use crate::host::{HostEvent, HostFacts};
 use crate::ids::{
-    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
-    PermissionOptionId, ProjectId, ProposalId, RepositoryId, RequestId, SessionId, ToolCallId,
+    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, HostId,
+    PermissionId, PermissionOptionId, ProjectId, ProposalId, RepositoryId, RequestId, SessionId,
+    ToolCallId,
 };
 use crate::orchestrator::{child_result_prompt, title_proposal_prompt};
 use crate::project::Project;
@@ -492,6 +494,77 @@ pub(crate) fn project_at(root: &str, name: &str) -> Project {
         closed: false,
         fold: crate::session::Fold::Open,
     }
+}
+
+/// `path` on the host `pc`, absolute there on every platform: a bare `/w` has no drive on
+/// Windows.
+pub(crate) fn on_pc(path: &str) -> MachinePath {
+    let drive = if cfg!(windows) { "C:" } else { "" };
+    at_host("pc", format!("{drive}{path}"))
+}
+
+/// An open project on `pc` at `/w` with the repositories `api` and `web`.
+pub(crate) fn remote_project() -> Project {
+    let root = on_pc("/w");
+    let repositories = ["api", "web"]
+        .into_iter()
+        .map(|name| crate::project::Repository {
+            id: repository(name),
+            path: root.join(name),
+            name: name.into(),
+            instruction_files: Vec::new(),
+            is_root: false,
+        })
+        .collect();
+    Project {
+        root,
+        repositories,
+        ..project_at("/w", "w")
+    }
+}
+
+/// Lets `pc` connect, offering `backends`, the first of them its default, with the home folder
+/// `/home/pc` and the temporary folder `/scratch`.
+pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
+    app.apply_host_event(HostEvent::Connected {
+        host: HostId::new("pc"),
+        facts: HostFacts {
+            home: Some(on_pc("/home/pc")),
+            temp_dirs: vec![on_pc("/scratch")],
+            backends: backends
+                .iter()
+                .map(|name| BackendInfo {
+                    id: backend_id(name),
+                    name: (*name).into(),
+                    command: format!("pc-{name}"),
+                })
+                .collect(),
+            default: backend_id(backends[0]),
+        },
+    });
+}
+
+/// Lets the connection to `pc` go.
+pub(crate) fn lose_pc(app: &mut App) {
+    app.apply_host_event(HostEvent::Lost {
+        host: HostId::new("pc"),
+        reason: "the connection to pc was lost".into(),
+    });
+}
+
+/// An app with the one local backend `claude` and one project, [`remote_project`], whose host
+/// `pc` is connected and offers the backend `remote`; the project's id.
+pub(crate) fn remote_app() -> (Fixture, ProjectId) {
+    remote_app_with(GlobalSettings::default())
+}
+
+/// [`remote_app`] with the `global` settings of this computer.
+pub(crate) fn remote_app_with(global: GlobalSettings) -> (Fixture, ProjectId) {
+    let project = remote_project();
+    let (backends, default) = single_claude();
+    let mut fixture = fixture_global(store_with(&project, &[]), backends, default, global);
+    connect_pc(&mut fixture.app, &["remote"]);
+    (fixture, project.id)
 }
 
 /// An idle project session of `project` titled `title`, as the store holds it, on the

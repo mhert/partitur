@@ -24,9 +24,9 @@ use partitur_core::testing::{
 };
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BackendSessionId,
-    BranchChoice, ChildChoice, GlobalSettings, MachinePath, ModuleEvent, PartiturTool, ProposalId,
-    ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason, SuperpowersV7Event,
-    ToolCall, TranscriptRecord,
+    BranchChoice, ChildChoice, GlobalSettings, HostEvent, HostFacts, Machine, MachinePath,
+    ModuleEvent, PartiturTool, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope,
+    SessionId, StopReason, SuperpowersV7Event, ToolCall, TranscriptRecord,
 };
 use partitur_widget_host::WidgetHostEvent;
 use partitur_widget_host::testing::RecordingWidgetHost;
@@ -671,7 +671,8 @@ pub(crate) fn plain_in(repositories: &[&str]) -> Plain {
     )
 }
 
-/// A [`plain`] session whose project is on the host `pc`.
+/// A [`plain`] session whose project is on the host `pc`, which is connected and offers the same
+/// backends as this computer.
 pub(crate) fn plain_on_another_machine() -> Plain {
     plain_of(
         MemoryStore::new(),
@@ -711,8 +712,20 @@ fn plain_of(
     let mut state = booted(app);
     let host = RecordingWidgetHost::new();
     state.widget_host = Box::new(host.clone());
-    let project =
-        partitur_core::testing::open_project(&mut state.app, &files, on(dir.path())).unwrap();
+    let folder = on(dir.path());
+    if let Machine::Host(host) = folder.machine() {
+        let facts = HostFacts {
+            home: None,
+            temp_dirs: Vec::new(),
+            backends: state.app.backends().to_vec(),
+            default: state.app.default_backend().clone(),
+        };
+        let host = host.clone();
+        state
+            .app
+            .apply_host_event(HostEvent::Connected { host, facts });
+    }
+    let project = partitur_core::testing::open_project(&mut state.app, &files, folder).unwrap();
     let session = state.app.new_session(project, Scope::Project).unwrap();
     attach(&mut state, &backend, &session, "b-plain");
     state.app.submit_prompt("Build it").unwrap();

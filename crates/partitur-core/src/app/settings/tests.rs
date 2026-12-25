@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use crate::testing::at;
+use crate::testing::{at, at_host};
 use std::collections::BTreeMap;
 
 use super::*;
@@ -50,17 +50,15 @@ fn applied(update_check: bool) -> AppliedConfig {
 fn apply_replaces_layer_backends_and_default_and_keeps_home_and_temp_dirs() {
     let mut settings = settings();
     settings.apply(applied(true));
+    assert_eq!(settings.global(), &layer("xdg-open"));
+    assert_eq!(settings.home(&Machine::Local), Some(&at("/home/me")));
+    assert_eq!(settings.temp_dirs(&Machine::Local), [at("/tmp")]);
     assert_eq!(
-        settings.global(),
-        &GlobalSettings {
-            layer: layer("xdg-open"),
-            home: Some(at("/home/me")),
-            temp_dirs: vec![at("/tmp")],
-        }
+        settings.backends(&Machine::Local),
+        &[backend("codex"), backend("gemini")]
     );
-    assert_eq!(settings.backends(), &[backend("codex"), backend("gemini")]);
     assert_eq!(
-        settings.default_backend(),
+        settings.local_default(),
         &BackendId::try_from("gemini").unwrap()
     );
 }
@@ -89,11 +87,11 @@ fn a_backend_is_listed_only_when_one_of_the_backends_has_its_id() {
 #[test]
 fn has_backend_knows_only_configured_backends() {
     let mut settings = settings();
-    assert!(settings.has_backend(&BackendId::try_from("claude").unwrap()));
-    assert!(!settings.has_backend(&BackendId::try_from("codex").unwrap()));
+    assert!(settings.has_backend(&Machine::Local, &BackendId::try_from("claude").unwrap()));
+    assert!(!settings.has_backend(&Machine::Local, &BackendId::try_from("codex").unwrap()));
     settings.apply(applied(true));
-    assert!(!settings.has_backend(&BackendId::try_from("claude").unwrap()));
-    assert!(settings.has_backend(&BackendId::try_from("codex").unwrap()));
+    assert!(!settings.has_backend(&Machine::Local, &BackendId::try_from("claude").unwrap()));
+    assert!(settings.has_backend(&Machine::Local, &BackendId::try_from("codex").unwrap()));
 }
 
 #[test]
@@ -126,21 +124,24 @@ fn proposal_rules_say_why_they_cannot_be_read() {
     let project = ProjectId::new();
     let other = ProjectId::new();
     assert_eq!(
-        settings.proposal_rules(&other),
+        settings.proposal_rules(&other, &Machine::Local),
         Err(format!("{other} has no settings read"))
     );
     settings.set_project(project.clone(), Err("broken".into()));
-    assert_eq!(settings.proposal_rules(&project), Err("broken".into()));
+    assert_eq!(
+        settings.proposal_rules(&project, &Machine::Local),
+        Err("broken".into())
+    );
     settings.set_project(
         project.clone(),
         Ok(proposal_settings(Some(&["gemini"]), None)),
     );
-    assert!(settings.proposal_rules(&project).is_err());
+    assert!(settings.proposal_rules(&project, &Machine::Local).is_err());
     settings.set_project(
         project.clone(),
         Ok(proposal_settings(Some(&["codex"]), None)),
     );
-    let rules = settings.proposal_rules(&project).unwrap();
+    let rules = settings.proposal_rules(&project, &Machine::Local).unwrap();
     assert!(rules.allows_backend(&BackendId::try_from("codex").unwrap()));
     assert!(!rules.allows_backend(&BackendId::try_from("claude").unwrap()));
 }
@@ -327,4 +328,109 @@ fn the_check_model_is_the_projects_else_the_global_one() {
     assert_eq!(backend(&bare), Some("g".into()));
     assert_eq!(backend(&broken), Some("g".into()));
     assert_eq!(backend(&unread), Some("g".into()));
+}
+
+/// The machine `pc`.
+fn pc() -> Machine {
+    Machine::Host(HostId::new("pc"))
+}
+
+/// What `pc` offers: the backend `remote`, its home and its temporary folder.
+fn pc_facts() -> HostFacts {
+    HostFacts {
+        home: Some(at_host("pc", "/home/pc")),
+        temp_dirs: vec![at_host("pc", "/scratch")],
+        backends: vec![backend("remote")],
+        default: BackendId::trusted("remote"),
+    }
+}
+
+#[test]
+fn each_machine_has_its_own_facts() {
+    let mut settings = settings();
+    settings.host_connected(HostId::new("pc"), pc_facts());
+
+    assert_eq!(settings.backends(&Machine::Local), &[backend("claude")]);
+    assert_eq!(settings.backends(&pc()), &[backend("remote")]);
+    assert_eq!(
+        settings.default_backend(&Machine::Local),
+        Some(settings.local_default())
+    );
+    assert_eq!(settings.local_default(), &BackendId::trusted("claude"));
+    assert_eq!(
+        settings.default_backend(&pc()),
+        Some(&BackendId::trusted("remote"))
+    );
+    assert_eq!(settings.home(&Machine::Local), Some(&at("/home/me")));
+    assert_eq!(settings.home(&pc()), Some(&at_host("pc", "/home/pc")));
+    assert_eq!(settings.temp_dirs(&Machine::Local), &[at("/tmp")]);
+    assert_eq!(settings.temp_dirs(&pc()), &[at_host("pc", "/scratch")]);
+    let remote = BackendId::trusted("remote");
+    assert!(settings.has_backend(&pc(), &remote));
+    assert!(!settings.has_backend(&Machine::Local, &remote));
+}
+
+#[test]
+fn a_host_offers_nothing_while_it_is_not_connected() {
+    let mut settings = settings();
+    let mac = Machine::Host(HostId::new("mac"));
+    let nothing = |settings: &Settings, machine: &Machine| {
+        assert!(settings.backends(machine).is_empty());
+        assert_eq!(settings.default_backend(machine), None);
+        assert_eq!(settings.home(machine), None);
+        assert!(settings.temp_dirs(machine).is_empty());
+    };
+    nothing(&settings, &pc());
+    assert_eq!(
+        settings.connected(&pc()),
+        Err(NotConnected(HostId::new("pc")))
+    );
+
+    settings.host_connected(HostId::new("pc"), pc_facts());
+    assert_eq!(settings.connected(&pc()), Ok(()));
+    nothing(&settings, &mac);
+    assert_eq!(
+        settings.connected(&mac),
+        Err(NotConnected(HostId::new("mac")))
+    );
+
+    settings.host_lost(&HostId::new("pc"));
+    nothing(&settings, &pc());
+    assert_eq!(
+        settings.connected(&pc()),
+        Err(NotConnected(HostId::new("pc")))
+    );
+    assert_eq!(settings.connected(&Machine::Local), Ok(()));
+}
+
+#[test]
+fn a_changed_config_file_leaves_the_hosts_backends() {
+    let mut settings = settings();
+    settings.host_connected(HostId::new("pc"), pc_facts());
+
+    settings.apply(applied(true));
+
+    assert_eq!(
+        settings.backends(&Machine::Local),
+        &[backend("codex"), backend("gemini")]
+    );
+    assert_eq!(settings.local_default(), &BackendId::trusted("gemini"));
+    assert_eq!(settings.facts(&pc()), Ok(&pc_facts()));
+}
+
+#[test]
+fn the_rules_of_a_project_are_read_with_its_machines_backends() {
+    let mut settings = settings();
+    settings.host_connected(HostId::new("pc"), pc_facts());
+    let project = ProjectId::new();
+    settings.set_project(
+        project.clone(),
+        Ok(proposal_settings(Some(&["remote"]), None)),
+    );
+
+    let rules = settings.proposal_rules(&project, &pc()).unwrap();
+    assert!(rules.allows_backend(&BackendId::trusted("remote")));
+    assert!(settings.proposal_rules(&project, &Machine::Local).is_err());
+    assert!(settings.project_allows(&project, &pc(), &backend("remote")));
+    assert!(!settings.project_allows(&project, &Machine::Local, &backend("remote")));
 }

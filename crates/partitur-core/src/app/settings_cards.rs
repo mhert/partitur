@@ -67,13 +67,13 @@ impl SettingsCards {
     /// orchestrator and then `project_of` gives the orchestrator's project, `None` for one that
     /// does not exist or whose project is closed. The cards of the `selected` session come
     /// first, then by orchestrator and proposal as text; a row on a backend that is not
-    /// `configured` wants nothing.
+    /// `configured` for the orchestrator's project wants nothing.
     pub(super) fn demand(
         &self,
         selected: Option<&SessionId>,
         open: &dyn Fn(&SessionId, &ProposalId) -> bool,
         project_of: &dyn Fn(&SessionId) -> Option<ProjectId>,
-        configured: &dyn Fn(&BackendId) -> bool,
+        configured: &dyn Fn(&ProjectId, &BackendId) -> bool,
     ) -> Vec<ModelDemand> {
         let mut cards: Vec<(&ProposalId, &SettingsCard, ProjectId)> = self
             .cards
@@ -93,13 +93,14 @@ impl SettingsCards {
             .flat_map(|(_, card, project)| {
                 card.rows
                     .iter()
-                    .filter(|row| configured(&row.settings.backend))
-                    .map(move |row| ModelDemand {
+                    .filter(|row| configured(&project, &row.settings.backend))
+                    .map(|row| ModelDemand {
                         backend: row.settings.backend.clone(),
                         project: project.clone(),
                         repository: row.repository.clone(),
                         model: row.settings.model.clone(),
                     })
+                    .collect::<Vec<_>>()
             })
             .collect()
     }

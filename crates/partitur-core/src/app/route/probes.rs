@@ -4,10 +4,10 @@
 //!
 //! [`Probes`]: crate::app::probes::Probes
 
-use crate::app::probes::{ModelDemand, ProbeEffect, Wanted};
+use crate::app::probes::{MachineBackend, ModelDemand, ProbeEffect, Wanted};
 use crate::app::{App, AppError};
 use crate::backend::{BackendEvent, SessionSetup};
-use crate::ids::{BackendId, SessionId};
+use crate::ids::SessionId;
 use crate::session::Scope;
 use crate::tool_call::ToolRole;
 
@@ -21,7 +21,11 @@ impl App {
             .map(|demand| {
                 let scope = Scope::Repository(demand.repository.clone());
                 let folder = self.working_directory(&demand.project, &scope).ok();
-                Wanted { demand, folder }
+                Wanted {
+                    machine: self.sessions.machine_of(&demand.project).clone(),
+                    demand,
+                    folder,
+                }
             })
             .collect();
         let now = self.clock.now();
@@ -42,8 +46,8 @@ impl App {
         self.probes.is_probe(session)
     }
 
-    /// The backend the probe `session` runs on, `None` when it is no probe's.
-    pub(in crate::app) fn probe_backend_of(&self, session: &SessionId) -> Option<&BackendId> {
+    /// The backend the probe `session` runs on and its machine, `None` when it is no probe's.
+    pub(in crate::app) fn probe_backend_of(&self, session: &SessionId) -> Option<&MachineBackend> {
         self.probes.backend_of(session)
     }
 
@@ -63,7 +67,7 @@ impl App {
     /// the plain session's tools, a model switch, a close, and a probe gone for good is
     /// remembered as deleted. A create or a switch the backend refuses is handed back to the
     /// probes; a refused close is ignored.
-    fn perform_probes(&mut self, effects: Vec<ProbeEffect>) {
+    pub(in crate::app) fn perform_probes(&mut self, effects: Vec<ProbeEffect>) {
         for effect in effects {
             let queued = match &effect {
                 ProbeEffect::Start {

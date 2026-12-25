@@ -24,6 +24,7 @@
 use super::{AppError, QueuedPrompt};
 use crate::backend::{PromptContent, SentAttachment, SessionSetup};
 use crate::context::SessionContext;
+use crate::host::NotConnected;
 use crate::ids::BackendId;
 use crate::instructions::{SkippedInstruction, inject};
 use crate::orchestrator::{child_block, preamble};
@@ -197,20 +198,26 @@ pub(super) fn setup_of(session: &Session, parent_title: Option<&str>) -> Session
 
 /// Why `session` takes no user prompt now, `None` when it takes one. The checks run in this
 /// order and the first that fails answers: an archived session is refused
-/// ([`AppError::Archived`]); a session whose agent is not `attached` and whose backend is not
+/// ([`AppError::Archived`]); a session whose machine is not `connected` is refused with the error
+/// that gives ([`AppError::NotConnected`]), whether its agent was attached or not, since nothing
+/// reaches it there; a session whose agent is not `attached` and whose backend is not
 /// `configured` is refused ([`AppError::UnknownBackend`]), since an attached agent keeps the
 /// configuration it started with; a session `in_turn` is refused
 /// ([`AppError::TurnInProgress`]), and the error `in_turn` returns is answered as it is.
-/// `configured` is called only for a live session whose agent is not attached, `in_turn` only
-/// when the checks before it pass.
+/// `connected` is called only for a live session, `configured` only for one on a connected
+/// machine whose agent is not attached, `in_turn` only when the checks before it pass.
 pub(super) fn prompt_refusal(
     session: &Session,
     attached: bool,
+    connected: impl FnOnce() -> Result<(), NotConnected>,
     configured: impl FnOnce(&BackendId) -> bool,
     in_turn: impl FnOnce() -> Result<bool, AppError>,
 ) -> Option<AppError> {
     if session.archived.is_some() {
         return Some(AppError::Archived(session.id.clone()));
+    }
+    if let Err(lost) = connected() {
+        return Some(lost.into());
     }
     if !attached && !configured(&session.backend) {
         return Some(AppError::UnknownBackend(session.backend.clone()));

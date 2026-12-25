@@ -1,13 +1,13 @@
 //! Routes the new-session sheet's warm session, settings, branch box and Create: looks up what
-//! [`Draft`] reads (the project, the newest session, the configured backends, and for the
-//! branch box the sessions, the global settings, the busy repositories and the folders known
-//! to exist), places a scope by asking git to read its repositories, starts and closes the
-//! warm sessions it hands out at the backend, forgets the old ones, and shows the folder the
-//! branch box's worktree would go to and asks whether it exists. For a Create it reads the
-//! clock, queues the fresh reading and the git work the component hands out at the git port,
-//! tells the queue which repositories they keep busy, holds and releases the repository while
-//! the fresh reading waits for the folder answer, and launches or undoes what the component
-//! hands out once git has run.
+//! [`Draft`] reads (the project, the newest session, the backends configured on the project's
+//! machine, and for the branch box the sessions, the global settings, the home folder on that
+//! machine, the busy repositories and the folders known to exist), places a scope by asking git to
+//! read its repositories, starts and closes the warm sessions it hands out at the backend, forgets
+//! the old ones, and shows the folder the branch box's worktree would go to and asks whether it
+//! exists. For a Create it reads the clock, queues the fresh reading and the git work the component
+//! hands out at the git port, tells the queue which repositories they keep busy, holds and releases
+//! the repository while the fresh reading waits for the folder answer, and launches or undoes what
+//! the component hands out once git has run.
 //!
 //! [`Draft`]: crate::app::draft::Draft
 
@@ -26,7 +26,7 @@ use crate::backend::{BackendEvent, SessionSetup};
 use crate::files::FilesRequestId;
 use crate::git::GitQuery;
 use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::orchestrator::is_orchestrator;
 use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder, Scope, Session};
@@ -44,17 +44,21 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project`
-    /// or the scope's repository does not exist; nothing changes then.
+    /// or the scope's repository does not exist and [`AppError::NotConnected`] while the
+    /// project's machine is a host that is not connected; nothing changes then.
     pub fn prepare_session(&mut self, project: ProjectId, scope: Scope) -> Result<(), AppError> {
         let choice = seed_branch(newest(self.sessions.all(), &project));
-        let orchestrator = is_orchestrator(self.project(&project)?, &scope);
+        let target = self.project(&project)?;
+        let machine = target.root.machine().clone();
+        let default = self.settings.facts(&machine)?.default.clone();
+        let orchestrator = is_orchestrator(target, &scope);
         let place = self.place(&project, &scope, orchestrator, choice)?;
         // The open draft is gone even when its close cannot be queued; only the outcome of
         // the new warm-up is reported, in the draft.
         drop(self.discard_draft());
         let newest = newest(self.sessions.all(), &project);
-        let seed = Seed::of(self.settings.default_backend(), newest, |backend| {
-            self.is_configured(backend)
+        let seed = Seed::of(&default, newest, |backend| {
+            self.settings.has_backend(&machine, backend)
         });
         let warm = self.draft.open(project, scope, place, &seed, &mut self.ids);
         self.warm_up(&warm);
@@ -64,7 +68,8 @@ impl App {
     /// The session being prepared, or `None` when the sheet is closed.
     pub fn draft(&self) -> Option<DraftView> {
         let project = self.project(self.draft.project()?).ok()?;
-        self.draft.view(project, self.settings.backends())
+        self.draft
+            .view(project, self.settings.backends(project.root.machine()))
     }
 
     /// Moves the session being prepared to the configured backend `backend`: the warm
@@ -75,11 +80,13 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::NoDraft`] when no session is being prepared,
+    /// [`AppError::NotConnected`] while its project's machine is a host that is not connected,
     /// [`AppError::Workspace`] while it is being created, [`AppError::UnknownBackend`] when
-    /// `backend` is not configured and [`AppError::Backend`] when the warm session cannot be
-    /// closed; nothing changes then.
+    /// `backend` is not configured on that machine and [`AppError::Backend`] when the warm
+    /// session cannot be closed; nothing changes then.
     pub fn draft_backend(&mut self, backend: BackendId) -> Result<(), AppError> {
-        let configured = self.is_configured(&backend);
+        let machine = self.connected_draft_machine()?;
+        let configured = self.settings.has_backend(machine, &backend);
         let Some(warm) = self.draft.backend_change(&backend, configured)? else {
             return Ok(());
         };
@@ -345,7 +352,8 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared, [`AppError::Workspace`]
+    /// Returns [`AppError::NoDraft`] when no session is being prepared, [`AppError::NotConnected`]
+    /// while its project's machine is a host that is not connected, [`AppError::Workspace`]
     /// while it is being created or with the reason the branch box blocks Create,
     /// [`AppError::DraftFailed`] when its agent could not start and [`AppError::Git`] when the git
     /// port cannot queue the work (in each of these cases the session is not created and the draft
@@ -359,6 +367,7 @@ impl App {
     /// [`Workspace::ExistingBranch`]: crate::session::Workspace::ExistingBranch
     /// [`Workspace::WorktreeOnExisting`]: crate::session::Workspace::WorktreeOnExisting
     pub fn create_from_draft(&mut self) -> Result<Created, AppError> {
+        self.connected_draft_machine()?;
         let now = self.clock.now();
         let pressed = branch_context(
             self.sessions.all(),
@@ -617,6 +626,19 @@ impl App {
         self.draft.is_warm(session)
     }
 
+    /// The machine the session being prepared will run on, once it is known to be connected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::NotConnected`] while the machine is a host that is not connected.
+    fn connected_draft_machine(&self) -> Result<&Machine, AppError> {
+        let project = self.draft.project().ok_or(AppError::NoDraft)?;
+        let machine = self.sessions.machine_of(project);
+        self.settings.connected(machine)?;
+        Ok(machine)
+    }
+
     /// The backend the warm session `session` runs on, `None` when it is not the warm session.
     pub(in crate::app) fn draft_backend_of(&self, session: &SessionId) -> Option<&BackendId> {
         self.draft.backend_of(session)
@@ -675,8 +697,9 @@ impl App {
 }
 
 /// Runs `read` with what the branch box of the sheet reads: `sessions`, the global layer of
-/// `settings`, the repositories `git_queue` keeps busy and the folders `folders` knows to
-/// exist. It takes the fields apart, so the caller may hold the draft mutably meanwhile.
+/// `settings` and the home folder on each machine, the repositories `git_queue` keeps busy and
+/// the folders `folders` knows to exist. It takes the fields apart, so the caller may hold the
+/// draft mutably meanwhile.
 pub(super) fn branch_context<R>(
     sessions: &[Session],
     settings: &Settings,
@@ -686,9 +709,11 @@ pub(super) fn branch_context<R>(
 ) -> R {
     let busy = |repository: &MachinePath| git_queue.is_busy(repository);
     let exists = |folder: &MachinePath| folders.exists(folder);
+    let home = |machine: &Machine| settings.home(machine).cloned();
     read(&Context {
         sessions,
         global: settings.global(),
+        home: &home,
         busy: &busy,
         exists: &exists,
     })

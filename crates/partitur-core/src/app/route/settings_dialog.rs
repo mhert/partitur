@@ -217,7 +217,12 @@ impl App {
     /// `config.toml`'s order.
     #[must_use]
     pub fn project_backend_rows(&self, project: &ProjectId) -> Vec<BackendRow> {
-        settings_view::project_backend_rows(&self.settings_editor, &self.settings, project)
+        settings_view::project_backend_rows(
+            &self.settings_editor,
+            &self.settings,
+            self.sessions.projects(),
+            project,
+        )
     }
 
     /// The model blocks of `project`'s page, the waiting edits included: one per configured
@@ -229,6 +234,7 @@ impl App {
         settings_view::project_model_blocks(
             &self.settings_editor,
             &self.settings,
+            self.sessions.projects(),
             &self.probes,
             self.clock.now(),
             project,
@@ -393,7 +399,8 @@ impl App {
             project,
             backend,
             model,
-            self.probes.cached_models(backend, now),
+            self.probes
+                .cached_models(self.sessions.machine_of(project), backend, now),
             self.sessions.projects(),
             &self.settings,
             &mut self.ids,
@@ -409,7 +416,8 @@ impl App {
             project,
             backend,
             model,
-            self.probes.cached_models(backend, now),
+            self.probes
+                .cached_models(self.sessions.machine_of(project), backend, now),
             self.sessions.projects(),
             &self.settings,
             &mut self.ids,
