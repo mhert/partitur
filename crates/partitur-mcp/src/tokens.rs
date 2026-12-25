@@ -30,6 +30,15 @@ impl Tokens {
             .clone()
     }
 
+    /// The token of `session`, `None` when none was made yet or it was forgotten.
+    pub(crate) fn known_token(&self, session: &SessionId) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session)
+            .cloned()
+    }
+
     /// Forgets the token of `session`, if it has one.
     pub(crate) fn forget(&self, session: &SessionId) {
         self.0

@@ -24,7 +24,8 @@
 //! proposal to suggest, when it has one. A call of a tool the
 //! URL does not list is an unknown tool, a JSON-RPC error. The server holds no tool of its own: every listed
 //! schema is core's `ToolName::input_schema` and every call is read by core's `tools::parse` or
-//! `workflow::parse`. A call whose answer depends on it alone
+//! `workflow::parse`, once the session's token is taken out of its arguments, so that a token an
+//! agent writes into a call goes no further. A call whose answer depends on it alone
 //! ([`PartiturTool::fixed_answer`]: a workflow report and `ask_user`) is answered here: one that
 //! is accepted is sent on as a [`BackendEvent::ToolReported`] first, on the channel of the
 //! backend's events, so it arrives before the end of its turn, and a refused one is only
@@ -55,7 +56,7 @@ use partitur_core::tools as catalog;
 use partitur_core::workflow;
 use partitur_core::{
     BackendEvent, MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolAnswer, ToolCall,
-    ToolName, ToolNotes, ToolRole,
+    ToolEndpoint, ToolName, ToolNotes, ToolRole,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -440,8 +441,11 @@ fn tools(role: ToolRole, html: bool, note: Option<&str>) -> Value {
 }
 
 /// Runs the tool `name` for `session` and returns the result text and whether it is an
-/// error. A call that parses is either [answered here](answer_here) or sent on to wait for its
-/// answer.
+/// error. The session's token is taken out of `arguments` before they are parsed. A call that
+/// parses is either [answered here](answer_here) or sent on to wait for its answer.
+///
+/// A session that was closed after the guard let its request in has no token any more that could
+/// be looked for, and nobody to answer its call: it is an error result and is not sent on.
 ///
 /// # Errors
 ///
@@ -453,6 +457,15 @@ async fn call_tool(
     role: ToolRole,
     server: &Server,
 ) -> Result<(String, bool), RpcError> {
+    let Some(token) = server.tokens.known_token(&session) else {
+        tracing::warn!("a session called a tool while it was closed");
+        return Ok((ANSWER_TIMED_OUT.to_owned(), true));
+    };
+    let endpoint = ToolEndpoint {
+        token,
+        ..ToolEndpoint::default()
+    };
+    let arguments = without_token(arguments, &endpoint);
     let tool = match parse_tool(name, arguments, role, server.html.enabled()) {
         Ok(tool) => tool,
         Err(Refused::Unknown) => return Err(RpcError::UnknownTool(name.to_owned())),
@@ -479,6 +492,24 @@ async fn call_tool(
             Ok(Err(_)) | Err(_) => (ANSWER_TIMED_OUT.to_owned(), true),
         },
     )
+}
+
+/// `arguments` with the token of `endpoint` taken out of every string in them, so that a call an
+/// agent writes its own token into does not pass it on. The keys of an object are the arguments'
+/// names and stay as they are.
+fn without_token(arguments: Value, endpoint: &ToolEndpoint) -> Value {
+    match arguments {
+        Value::String(text) => Value::String(endpoint.redacted(&text)),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| without_token(item, endpoint))
+            .collect(),
+        Value::Object(fields) => fields
+            .into_iter()
+            .map(|(key, value)| (key, without_token(value, endpoint)))
+            .collect(),
+        plain @ (Value::Null | Value::Bool(_) | Value::Number(_)) => plain,
+    }
 }
 
 /// Answers a call of `tool`, whose answer is `answer` whatever the core knows: one that is

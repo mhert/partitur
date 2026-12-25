@@ -16,7 +16,7 @@ use http_body_util::BodyExt;
 use partitur_core::{
     BackendEvent, Drawing, DrawingKind, GateDecision, ModuleEvent, OrchestratorTool, PeerTool,
     ProposedChild, Question, QuestionOption, RepositoryId, SessionId, SessionTool,
-    SuperpowersV7Event, TOO_LARGE, TitleSource, ToolNotes,
+    SuperpowersV7Event, TOO_LARGE, TitleSource, ToolEndpoint, ToolNotes,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1032,6 +1032,86 @@ async fn an_ask_user_call_reaches_the_core_as_a_question() {
             false
         )
     );
+}
+
+#[tokio::test]
+async fn a_sessions_token_is_taken_out_of_the_calls_it_makes() {
+    let mut harness = harness();
+    let token = harness.token.clone();
+
+    post_plain(
+        &harness,
+        &call(
+            "ask_user",
+            &json!({"question": format!("Is {token} mine?"), "options": [
+                {"label": "A"},
+                {"label": "B", "description": format!("Bearer {token}")},
+            ]}),
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        sent_report(&mut harness),
+        PartiturTool::AskUser(Question {
+            text: "Is <token> mine?".into(),
+            options: vec![
+                QuestionOption {
+                    label: "A".into(),
+                    description: None,
+                },
+                QuestionOption {
+                    label: "B".into(),
+                    description: Some("Bearer <token>".into()),
+                },
+            ],
+        })
+    );
+}
+
+#[test]
+fn only_the_strings_of_a_calls_arguments_lose_the_token() {
+    let token = "0123456789abcdef0123456789abcdef";
+    let endpoint = ToolEndpoint {
+        url: String::new(),
+        token: token.into(),
+    };
+    let without = json!({"n": 2, "on": true, "none": null, "list": ["a", {"b": "c"}]});
+
+    assert_eq!(without_token(without.clone(), &endpoint), without);
+    assert_eq!(
+        without_token(json!({ token: [1, { "deep": token }] }), &endpoint),
+        json!({ token: [1, { "deep": "<token>" }] })
+    );
+}
+
+/// The guard admits a request before its body was read, and the session may be closed until
+/// then. Its token is not known any more, so nothing could take it out of the call.
+#[tokio::test]
+async fn a_call_of_a_session_closed_meanwhile_is_not_sent_on() {
+    let (reports, mut reported) = unbounded();
+    let (calls, mut called) = unbounded();
+    let server = Server {
+        reports,
+        calls,
+        answer_timeout: Duration::from_millis(200),
+        html: HtmlOffer::default(),
+        notes: ToolNotes::default(),
+        tokens: Tokens::default(),
+        host: HOST.to_owned(),
+    };
+
+    for (name, arguments) in [
+        ("superpowers_v7_start_brainstorming", json!({})),
+        ("list_sessions", json!({})),
+    ] {
+        let session = SessionId::new();
+        let answer = call_tool(session, name, arguments, ToolRole::Plain, &server).await;
+
+        assert_eq!(answer, Ok((ANSWER_TIMED_OUT.to_owned(), true)));
+    }
+    assert!(reported.try_recv().is_err(), "a report was sent on");
+    assert!(called.try_recv().is_err(), "a call was sent on");
 }
 
 #[tokio::test]
