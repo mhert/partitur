@@ -260,10 +260,9 @@ impl HostState {
                 None
             }
             SessionReport::Call { call, tool } => {
+                // One whose number waits already is dropped.
                 let new = opening.waiting.insert(call);
-                if !new {
-                    tracing::warn!(%host, session = %lane, "dropped a call whose number waits already");
-                }
+                tracing::debug!(%host, session = %lane, new, "a call came");
                 new.then_some(Taken::Call { call, tool })
             }
             SessionReport::Event(event) => {

@@ -30,8 +30,7 @@ pub(super) async fn run_lane(
     write(&mut send, &encode(&lane, MAX_MESSAGE)?).await?;
     // Neither half is dropped inside a message unless the other failed, which ends the
     // connection.
-    tokio::try_join!(write_frames(send, frames), read_reports(recv, session, to))?;
-    Ok(())
+    tokio::try_join!(write_frames(send, frames), read_reports(recv, session, to)).map(drop)
 }
 
 /// Writes `frames` in order until no more can come. The stream ends then, which only the end of

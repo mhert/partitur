@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::net::{SocketAddr, UdpSocket};
+use std::ops::Deref;
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -21,9 +22,46 @@ use crate::test_support::{Side, Stream, accepted, facts, pair, ports, until, wit
 
 const VERSION: &str = "0.9.0";
 
+/// What a test uses and whose drop waits for a thread to end. A test that is done with it does
+/// not wait for that, so a drop that hangs fails only the tests that are about it, which use
+/// [`dropped`](Self::dropped).
+struct Held<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Held<T> {
+    fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+
+    /// Drops the value and waits until that is done.
+    async fn dropped(mut self) {
+        let value = self.0.take();
+        let (done, wait) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            drop(value);
+            done.send(()).unwrap();
+        });
+        within(wait).await.unwrap();
+    }
+}
+
+impl<T: Send + 'static> Deref for Held<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl<T: Send + 'static> Drop for Held<T> {
+    fn drop(&mut self) {
+        let value = self.0.take();
+        std::thread::spawn(move || drop(value));
+    }
+}
+
 /// The app's end: a connection to the host `pc`, and what it feeds into the app's channels.
 struct Window {
-    remote: RemoteHost,
+    remote: Held<RemoteHost>,
     notes: ToolNotes,
     html: HtmlOffer,
     backend: UnboundedReceiver<BackendEvent>,
@@ -77,7 +115,7 @@ impl Setup {
         let remote =
             RemoteHost::connect_within(to, version, notes, html, sinks, self.limit).unwrap();
         Window {
-            remote,
+            remote: Held::new(remote),
             notes: self.notes,
             html: self.html,
             backend,
@@ -135,12 +173,12 @@ impl Window {
 
     fn head(&self, request: u64) -> Result<(), GitError> {
         let queries = vec![GitQuery::Head(at_host("pc", "/w"))];
-        Git::query(&self.remote, GitRequestId(request), queries)
+        Git::query(&*self.remote, GitRequestId(request), queries)
     }
 
     fn read(&self, request: u64) {
         let queries = vec![FilesQuery::Read(at_host("pc", "/w/a"))];
-        Files::query(&self.remote, FilesRequestId(request), queries);
+        Files::query(&*self.remote, FilesRequestId(request), queries);
     }
 }
 
@@ -186,7 +224,7 @@ fn not_connected(error: &impl ToString) -> bool {
 
 /// A host with in-memory ports.
 struct TestHost {
-    server: Server,
+    server: Held<Server>,
     identity: ServerIdentity,
     sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
 }
@@ -203,7 +241,7 @@ impl TestHost {
         let listen = "127.0.0.1:0".parse().unwrap();
         let version = VERSION.parse().unwrap();
         Self {
-            server: Server::start(listen, &identity, version, make).unwrap(),
+            server: Held::new(Server::start(listen, &identity, version, make).unwrap()),
             identity,
             sides,
         }
@@ -364,12 +402,25 @@ async fn a_host_that_stops_answering_is_lost_too() {
             ..Setup::default()
         });
 
-        let (_connection, mut control) = host.accept().await;
-        if hello {
-            greeted(&mut control).await;
-        }
+        // On a busy machine the laptop may give up before the host gets as far.
+        let version = VERSION.parse().unwrap();
+        let stops_answering = async {
+            if let Some(incoming) = host.endpoint.accept().await
+                && let Ok(connection) = incoming.await
+                && let Ok((mut send, mut recv)) = connection.accept_bi().await
+            {
+                if hello {
+                    let _ = greet(&mut send, &mut recv, &version).await;
+                }
+                std::future::pending::<()>().await;
+            }
+            std::future::pending::<String>().await
+        };
 
-        let reason = window.lost().await;
+        let reason = tokio::select! {
+            reason = window.lost() => reason,
+            reason = stops_answering => reason,
+        };
         assert_eq!(reason, format!("pc does not answer at {address}"));
     }
 }
@@ -519,7 +570,7 @@ async fn every_command_reaches_the_hosts_backend() {
 
     let (option, value) = (ConfigId::new("model"), ConfigValueId::new("fast"));
     let (permission, choice) = (PermissionId(5), Some(PermissionOptionId::new("allow")));
-    let remote = &window.remote;
+    let remote = &*window.remote;
     remote.prompt(session.clone(), go()).unwrap();
     remote.cancel(session.clone()).unwrap();
     remote.set_config(session.clone(), &option, &value).unwrap();
@@ -721,7 +772,7 @@ async fn an_answer_has_as_many_parts_as_its_request() {
     let (mut window, connection, _control) = host.connected(Setup::default()).await;
     let folder = at_host("pc", "/w");
     let queries = vec![GitQuery::Head(folder.clone()), GitQuery::Changes(folder)];
-    Git::query(&window.remote, GitRequestId(1), queries).unwrap();
+    Git::query(&*window.remote, GitRequestId(1), queries).unwrap();
 
     let answer = Answer::Git(GitEvent::Answered {
         request: GitRequestId(1),
@@ -749,9 +800,9 @@ async fn git_and_file_answers_are_on_the_hosts_paths() {
     side.files.add_folder("/w");
 
     let queries = vec![GitQuery::Toplevel(at_host("pc", "/w/a"))];
-    Git::query(&window.remote, GitRequestId(1), queries).unwrap();
+    Git::query(&*window.remote, GitRequestId(1), queries).unwrap();
     let queries = vec![FilesQuery::Scan(at_host("pc", "/w"))];
-    Files::query(&window.remote, FilesRequestId(2), queries);
+    Files::query(&*window.remote, FilesRequestId(2), queries);
     until(|| side.git.waiting() == 1 && side.files.waiting() == 1).await;
     for event in side.git.answer() {
         side.git_events.unbounded_send(event).unwrap();
@@ -816,7 +867,7 @@ async fn another_machines_path_is_refused() {
     let setup = || SessionSetup::for_role(ToolRole::Plain);
     let (here, there) = (at("/w"), at_host("pc", "/w"));
 
-    let remote = &window.remote;
+    let remote = &*window.remote;
     for (foreign, paths) in [
         (&here, [&here, &there]),
         (&here, [&there, &here]),
@@ -890,7 +941,7 @@ async fn what_the_laptop_keeps_is_not_asked_of_a_host() {
         },
     ] {
         let queries = vec![FilesQuery::ReadImage(source.clone()), query];
-        Files::query(&window.remote, FilesRequestId(1), queries);
+        Files::query(&*window.remote, FilesRequestId(1), queries);
 
         let FilesEvent::Answered { request, answers } = window.files.try_recv().unwrap();
         assert_eq!((request, answers.len()), (FilesRequestId(1), 2));
@@ -921,14 +972,14 @@ async fn a_lost_connection_answers_everything_open() {
     window.new_session(&opening, 3).unwrap();
     let folder = at_host("pc", "/w");
     let queries = vec![GitQuery::Head(folder.clone()), GitQuery::Changes(folder)];
-    Git::query(&window.remote, GitRequestId(4), queries).unwrap();
+    Git::query(&*window.remote, GitRequestId(4), queries).unwrap();
     window.remote.run(GitRequestId(5), Vec::new()).unwrap();
     let file = FilesQuery::Read(at_host("pc", "/w/a"));
-    Files::query(&window.remote, FilesRequestId(6), vec![file.clone(), file]);
+    Files::query(&*window.remote, FilesRequestId(6), vec![file.clone(), file]);
     until(|| side.git.waiting() == 2 && side.files.waiting() == 1).await;
     assert!(calls.iter().any(|call| call.reply.is_waiting()));
 
-    drop(host.server);
+    host.server.dropped().await;
 
     // A reason may be missing or not, whatever ended the connection.
     let reason = window.lost().await;
@@ -981,7 +1032,7 @@ async fn a_lost_connection_answers_everything_open() {
 /// Every command says that the host is not connected.
 fn assert_all_refused(window: &mut Window, session: &SessionId) {
     let session = || session.clone();
-    let remote = &window.remote;
+    let remote = &*window.remote;
     let commands = [
         window.new_session(&session(), 7),
         window.load_session(&session(), 8),
@@ -1003,16 +1054,6 @@ fn assert_all_refused(window: &mut Window, session: &SessionId) {
     assert!(not_connected(answers[0].as_ref().unwrap_err()));
 }
 
-/// Drops `remote` on a thread of its own, so that a drop that hangs fails the test.
-async fn dropped(remote: RemoteHost) {
-    let (done, wait) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        drop(remote);
-        done.send(()).unwrap();
-    });
-    within(wait).await.unwrap();
-}
-
 #[tokio::test]
 async fn dropping_the_host_ends_the_connection_while_a_call_waits() {
     let mut host = TestHost::start();
@@ -1028,7 +1069,7 @@ async fn dropping_the_host_ends_the_connection_while_a_call_waits() {
     window.remote.cancel(session).unwrap();
     until(|| side.backend.calls().len() == 2).await;
 
-    dropped(window.remote).await;
+    window.remote.dropped().await;
 
     // The thread has ended: all it had to tell is told.
     assert!(matches!(
@@ -1049,7 +1090,7 @@ async fn a_dropped_host_closes_its_connection() {
     let host = ScriptedHost::listen();
     let (window, connection, _control) = host.connected(Setup::default()).await;
 
-    dropped(window.remote).await;
+    window.remote.dropped().await;
 
     let closed = within(connection.closed()).await;
     assert!(
@@ -1072,7 +1113,7 @@ async fn a_host_can_be_dropped_while_it_is_connecting() {
     window.notes.replace([].into());
     window.html.enable();
 
-    dropped(window.remote).await;
+    window.remote.dropped().await;
 
     assert!(matches!(
         window.hosts.try_recv(),
@@ -1139,6 +1180,23 @@ async fn the_html_offer_reaches_a_host_connected_before_and_after_it() {
     assert!(is_query(first.next().await));
     assert_eq!(second.next::<ToHost>().await, ToHost::HtmlOffered);
     assert!(is_query(second.next().await));
+}
+
+#[tokio::test]
+async fn what_changes_while_connecting_is_told_afterwards() {
+    let host = ScriptedHost::listen();
+    let mut window = host.connect(Setup::default());
+    window
+        .notes
+        .replace([(SessionId::new(), "elsewhere".into())].into());
+    window.html.enable();
+
+    let (_connection, mut control) = host.accept().await;
+    greeted(&mut control).await;
+    control.send(&Facts(facts())).await;
+
+    window.connected().await;
+    assert_eq!(control.next::<ToHost>().await, ToHost::HtmlOffered);
 }
 
 /// What ends the connection when a host does it.
@@ -1238,7 +1296,7 @@ async fn a_request_with_a_path_that_is_not_text_fails() {
     );
 
     let queries = vec![GitQuery::Head(path.clone())];
-    Git::query(&window.remote, GitRequestId(2), queries).unwrap();
+    Git::query(&*window.remote, GitRequestId(2), queries).unwrap();
     assert_eq!(
         next(&mut window.git).await,
         GitEvent::Answered {
@@ -1248,7 +1306,7 @@ async fn a_request_with_a_path_that_is_not_text_fails() {
     );
 
     Files::query(
-        &window.remote,
+        &*window.remote,
         FilesRequestId(3),
         vec![FilesQuery::Read(path)],
     );

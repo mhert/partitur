@@ -71,9 +71,10 @@ mod tests {
         assert!(read.lock().unwrap().is_empty());
 
         offer.clone().enable();
+        assert_eq!(*read.lock().unwrap(), [true]);
+
         // Nothing changes any more.
         offer.enable();
-
         assert_eq!(*read.lock().unwrap(), [true]);
     }
 }
