@@ -11,8 +11,8 @@ use partitur_core::{
     AgentUpdate, BackendError, BackendId, BackendSessionId, ConfigId, ConfigValueId, Diff,
     DiffLine, FileDiff, FileStatus, FilesAnswer, FilesError, FilesQuery, FilesRequestId, GitAnswer,
     GitError, GitQuery, GitRequestId, GitStep, Hunk, LineKind, MachinePath, PartiturTool, PeerTool,
-    PermissionId, PermissionOptionId, ProjectId, PromptContent, RequestId, SessionId, SessionSetup,
-    StopReason, ToolCallId, ToolContent, ToolKind, ToolRole,
+    PermissionId, PermissionOptionId, ProjectId, PromptContent, RequestId, SessionFailure,
+    SessionId, SessionSetup, StopReason, ToolCallId, ToolContent, ToolKind, ToolRole,
 };
 use quinn::ConnectionError;
 use thiserror::Error;
@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::hello::HelloError;
-use crate::message::{OpeningId, SessionCommand, SessionReport};
+use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{Pair, Stream, TestLaptop, accepted, pair, until, within};
 
 const VERSION: &str = "0.9.0";
@@ -267,6 +267,17 @@ fn new(opening: u64) -> SessionCommand {
     }
 }
 
+fn load(opening: u64) -> SessionCommand {
+    SessionCommand::Load {
+        opening: OpeningId(opening),
+        request: RequestId(8),
+        backend: BackendId::try_from("claude").unwrap(),
+        backend_session: BackendSessionId::new("b-1"),
+        cwd: at("/w"),
+        setup: SessionSetup::for_role(ToolRole::Plain),
+    }
+}
+
 fn text(session: &SessionId, text: &str) -> BackendEvent {
     BackendEvent::Update {
         session: session.clone(),
@@ -342,6 +353,58 @@ async fn a_session_runs_over_its_lane() {
         lane.next::<SessionReport>().await,
         SessionReport::Event(text(&session, "again"))
     );
+}
+
+/// An opening's mark is all that tells the laptop which opening a report belongs to. The step
+/// that runs a command is called here directly, since the task that serves a connection may take
+/// what waits in the channels before the commands or after them.
+#[tokio::test]
+async fn a_closed_sessions_last_reports_come_before_its_next_opening() {
+    for again in [new(2), load(2)] {
+        let Pair { host, laptop } = pair().await;
+        let (reports, _commands) = host.open_bi().await.unwrap();
+        let (ports, side) = ports();
+        let mut served = Served::new(host, ports, MAX_MESSAGE);
+        let session = SessionId::new();
+        let command = |command| Received::Command {
+            session: session.clone(),
+            command,
+        };
+        let opened = Received::Opened {
+            session: session.clone(),
+            reports,
+        };
+        served.take(opened).unwrap();
+        served.take(command(new(1))).unwrap();
+
+        let ended = BackendEvent::SessionClosed {
+            session: session.clone(),
+            error: SessionFailure::AgentExited,
+        };
+        side.report(text(&session, "last words"));
+        side.report(ended.clone());
+        let _reply = side.call(&session);
+        served.take(command(SessionCommand::Close)).unwrap();
+        served.take(command(again)).unwrap();
+        served.report(text(&session, "hello again"));
+
+        let (_send, mut recv) = accepted(&laptop).await;
+        for report in [
+            SessionReport::Opening(OpeningId(1)),
+            SessionReport::Event(text(&session, "last words")),
+            SessionReport::Event(ended),
+            SessionReport::Call {
+                call: CallId(0),
+                tool: list_sessions(),
+            },
+            SessionReport::Opening(OpeningId(2)),
+            SessionReport::Event(text(&session, "hello again")),
+        ] {
+            let read = within(next::<SessionReport>(&mut recv)).await.unwrap();
+            assert_eq!(read, report);
+        }
+        assert_eq!(side.backend.calls().len(), 3);
+    }
 }
 
 #[tokio::test]

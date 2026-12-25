@@ -9,7 +9,8 @@
 //! One task per connection runs the commands and hands on what the adapters report. It never
 //! waits for the laptop: each stream is read by a task of its own, which passes on whole
 //! messages, and written by another. A session's stream goes before the answers, so a permission
-//! request passes a large diff.
+//! request passes a large diff. Before a session is opened, all that waits of the adapters'
+//! events and calls is handed on, so none of it is taken for a part of the new opening.
 //!
 //! When the connection ends, for whatever reason, its tasks are ended first and then its
 //! adapters are dropped, which ends the agents. Nothing is kept for a laptop that comes back.
@@ -363,6 +364,12 @@ impl Served {
                 }
             },
             Received::Command { session, command } => {
+                if matches!(
+                    command,
+                    SessionCommand::New { .. } | SessionCommand::Load { .. }
+                ) {
+                    self.pass_on_waiting();
+                }
                 if let Some(hosted) = self.sessions.get_mut(&session) {
                     hosted.run(command, self.ports.backend.as_ref());
                 }
@@ -390,6 +397,18 @@ impl Served {
                 Some(refused) => self.answer(refused),
                 None => self.ports.files.query(request, queries),
             },
+        }
+    }
+
+    /// Passes on every event and tool call that waits already. Done before a session is opened,
+    /// since the laptop takes all that follows the mark of an opening for a part of it: what an
+    /// earlier opening of the session left behind has to go out before.
+    fn pass_on_waiting(&mut self) {
+        while let Ok(event) = self.ports.backend_events.try_recv() {
+            self.report(event);
+        }
+        while let Ok(call) = self.ports.tool_calls.try_recv() {
+            self.call(call);
         }
     }
 
