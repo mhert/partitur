@@ -26,14 +26,11 @@ use super::ended::{Ended, lost};
 use super::session::{LaneReply, run_lane, write_frames};
 use super::state::{Ending, Taken};
 use super::{Order, SharedState, Sinks, locked};
-use crate::endpoint::SERVER_NAME;
+use crate::endpoint::{CLOSING_LIMIT, SERVER_NAME};
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
 use crate::message::{Answer, Facts, SessionCommand, SessionReport, ToHost};
 use crate::reason::reason;
-
-/// How long the host has to hear that the connection is closed.
-const CLOSING_LIMIT: Duration = Duration::from_secs(2);
 
 /// How many messages of the host may wait to be taken in before its streams are read no further.
 const UNREAD_MESSAGES: usize = 64;

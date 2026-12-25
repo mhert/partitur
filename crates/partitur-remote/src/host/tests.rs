@@ -15,10 +15,11 @@ use quinn::ConnectionError;
 use thiserror::Error;
 
 use super::*;
+use crate::endpoint::{SERVER_NAME, client_endpoint};
 use crate::hello::HelloError;
 use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{
-    Pair, Side, Stream, TestLaptop, accepted, facts, pair, ports, until, within,
+    Pair, Side, Stream, TestLaptop, accepted, dropping, facts, pair, ports, until, within,
 };
 
 const VERSION: &str = "0.9.0";
@@ -1026,6 +1027,59 @@ async fn a_server_that_is_dropped_has_ended_its_connections() {
     // The drop has waited for the ports.
     assert!(side.dropped.try_recv().is_ok());
     assert_eq!(laptop.closed().await, "the host stopped");
+}
+
+/// quinn keeps a connection whose first packet closes it until the idle limit, and closing the
+/// endpoint does not end it earlier.
+#[tokio::test]
+async fn a_server_that_is_dropped_does_not_wait_for_a_laptop_that_gave_up_at_once() {
+    let mut host = TestHost::start();
+    let address = host.server.address();
+    let laptop = client_endpoint(address.try_into().unwrap(), host.identity.certificate()).unwrap();
+    // Dropped before anything was sent, so all that the host hears is that it is closed.
+    drop(laptop.connect(address, SERVER_NAME).unwrap());
+    // The host has heard it when it serves the next laptop.
+    let _greeted = host.greeted().await;
+
+    within(dropping(host.server)).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_server_that_is_dropped_does_not_wait_for_a_hello() {
+    let host = TestHost::with_limits(Limits {
+        hello: Duration::from_secs(3600),
+        ..Limits::default()
+    });
+    let laptop = host.connect().await;
+
+    within(dropping(host.server)).await.unwrap();
+
+    assert_eq!(laptop.closed().await, "the host stopped");
+}
+
+/// Only the wait for the laptops has a limit.
+#[tokio::test]
+async fn a_server_that_is_dropped_waits_for_its_ports_however_long_they_take() {
+    let (asked, mut making) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, gone) = std::sync::mpsc::channel::<()>();
+    let gone = Mutex::new(gone);
+    let make = move || {
+        asked.send(()).unwrap();
+        gone.lock().unwrap().recv().unwrap();
+        Ok::<_, NoAgents>(ports().0)
+    };
+    let identity = ServerIdentity::generate().unwrap();
+    let server = serving(&identity, make, Limits::default());
+    let laptop = connect(&server, &identity).await;
+    let _control = laptop.greet(VERSION).await.unwrap();
+    within(making.recv()).await.unwrap();
+
+    let mut dropped = dropping(server);
+
+    let longer = CLOSING_LIMIT + Duration::from_millis(500);
+    assert!(timeout(longer, &mut dropped).await.is_err());
+    go_on.send(()).unwrap();
+    within(dropped).await.unwrap();
 }
 
 #[test]

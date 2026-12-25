@@ -18,7 +18,7 @@ use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
 use crate::hello::greet;
 use crate::host::{HostPorts, Server};
 use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
-use crate::test_support::{Side, Stream, accepted, facts, pair, ports, until, within};
+use crate::test_support::{Side, Stream, accepted, dropping, facts, pair, ports, until, within};
 
 const VERSION: &str = "0.9.0";
 
@@ -34,13 +34,7 @@ impl<T: Send + 'static> Held<T> {
 
     /// Drops the value and waits until that is done.
     async fn dropped(mut self) {
-        let value = self.0.take();
-        let (done, wait) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            drop(value);
-            done.send(()).unwrap();
-        });
-        within(wait).await.unwrap();
+        within(dropping(self.0.take())).await.unwrap();
     }
 }
 

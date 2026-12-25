@@ -35,6 +35,9 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The milliseconds after which a connection that nothing arrives on is lost.
 const IDLE_LIMIT: VarInt = VarInt::from_u32(45_000);
 
+/// How long an end that stops waits for the other to hear that their connection is closed.
+pub(crate) const CLOSING_LIMIT: Duration = Duration::from_secs(2);
+
 /// The most two-way streams the other end may have open, one of which each session takes.
 const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
 

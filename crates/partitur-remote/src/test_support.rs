@@ -34,6 +34,18 @@ pub(crate) async fn within<T>(work: impl Future<Output = T>) -> T {
         .unwrap()
 }
 
+/// Drops `value` on a thread of its own, for a drop that waits. What it returns resolves when
+/// that is done.
+pub(crate) fn dropping<T: Send + 'static>(value: T) -> oneshot::Receiver<()> {
+    let (done, dropped) = oneshot::channel();
+    std::thread::spawn(move || {
+        drop(value);
+        // A test that failed meanwhile does not wait any more.
+        let _ = done.send(());
+    });
+    dropped
+}
+
 /// What each end makes of one attempt to connect.
 pub(crate) struct Attempt {
     pub(crate) host: Result<Connection, ConnectionError>,

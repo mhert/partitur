@@ -39,9 +39,10 @@ use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinSet, spawn_blocking};
+use tokio::time::timeout;
 
 use crate::answer;
-use crate::endpoint::{LoopbackAddr, ServeError, ServerIdentity, server_endpoint};
+use crate::endpoint::{CLOSING_LIMIT, LoopbackAddr, ServeError, ServerIdentity, server_endpoint};
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
 use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
@@ -111,7 +112,8 @@ struct Host {
 }
 
 /// The running host's side. Dropping it closes every connection and waits until each has
-/// dropped its adapters, and so ended its agents.
+/// dropped its adapters, and so ended its agents, however long that takes. For the laptops to
+/// hear of it, it waits two seconds more at most.
 #[derive(Debug)]
 pub struct Server {
     address: SocketAddr,
@@ -201,7 +203,7 @@ impl Drop for Server {
 }
 
 /// Serves every laptop that connects to `endpoint` until `stopped` resolves, and returns once
-/// every connection has ended.
+/// every connection has ended and the laptops had [`CLOSING_LIMIT`] to hear of it.
 async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Receiver<()>) {
     let mut connections = JoinSet::new();
     loop {
@@ -216,8 +218,9 @@ async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Recei
     }
     endpoint.close(0u8.into(), b"the host stopped");
     while connections.join_next().await.is_some() {}
-    // Lets the laptops hear of it.
-    endpoint.wait_idle().await;
+    // Lets the laptops hear of it. One that does not answer is not waited for any longer. Nor is
+    // a connection that its first packet closed, which quinn keeps until the idle limit.
+    let _ = timeout(CLOSING_LIMIT, endpoint.wait_idle()).await;
 }
 
 /// Serves one laptop until its connection ends.
@@ -256,7 +259,7 @@ async fn welcome(
         greet(&mut send, &mut recv, &host.version).await?;
         Ok((send, recv))
     };
-    let control = tokio::time::timeout(host.limits.hello, hello)
+    let control = timeout(host.limits.hello, hello)
         .await
         .unwrap_or(Err(Ended::Silent))?;
     let making = Arc::clone(host);
