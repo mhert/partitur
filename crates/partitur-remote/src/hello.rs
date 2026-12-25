@@ -104,10 +104,6 @@ fn stream_failed(error: FrameError) -> HelloError {
 /// What the user is told when `host` runs another version than this computer: both versions, and
 /// which side to update, the older one.
 #[must_use]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the laptop's side will tell its user with it")
-)]
 pub(crate) fn versions_differ(host: &HostId, ours: &Version, theirs: &Version) -> String {
     let older = match ours.cmp(theirs) {
         Ordering::Less => "this computer",

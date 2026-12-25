@@ -1,0 +1,1275 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::net::{SocketAddr, UdpSocket};
+
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use partitur_core::testing::{Call, GitCall, at, at_host};
+use partitur_core::{
+    AgentUpdate, FilesAnswer, GitAnswer, HostFacts, PartiturTool, PeerTool, PictureBytes,
+    ProjectId, SessionFailure, ToolRole,
+};
+use quinn::{Connection, Endpoint};
+
+use super::*;
+use crate::endpoint::{ServerIdentity, server_endpoint};
+use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
+use crate::hello::greet;
+use crate::host::{HostPorts, Server};
+use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
+use crate::test_support::{Side, Stream, accepted, facts, pair, ports, until, within};
+
+const VERSION: &str = "0.9.0";
+
+/// The app's end: a connection to the host `pc`, and what it feeds into the app's channels.
+struct Window {
+    remote: RemoteHost,
+    notes: ToolNotes,
+    html: HtmlOffer,
+    backend: UnboundedReceiver<BackendEvent>,
+    git: UnboundedReceiver<GitEvent>,
+    files: UnboundedReceiver<FilesEvent>,
+    calls: UnboundedReceiver<ToolCall>,
+    hosts: UnboundedReceiver<HostEvent>,
+}
+
+/// What a connection is made with, but for the host's address.
+struct Setup {
+    version: &'static str,
+    notes: ToolNotes,
+    html: HtmlOffer,
+    limit: Duration,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            notes: ToolNotes::default(),
+            html: HtmlOffer::default(),
+            limit: CONNECT_LIMIT,
+        }
+    }
+}
+
+impl Setup {
+    /// Starts to connect to the host at `address` that shows the certificate of `identity`.
+    fn connect(self, address: SocketAddr, identity: &ServerIdentity) -> Window {
+        let (backend_sink, backend) = unbounded();
+        let (git_sink, git) = unbounded();
+        let (files_sink, files) = unbounded();
+        let (calls_sink, calls) = unbounded();
+        let (hosts_sink, hosts) = unbounded();
+        let to = HostAddress {
+            host: HostId::new("pc"),
+            address: address.try_into().unwrap(),
+            certificate: identity.certificate().clone(),
+        };
+        let sinks = Sinks {
+            backend: backend_sink,
+            git: git_sink,
+            files: files_sink,
+            calls: calls_sink,
+            hosts: hosts_sink,
+        };
+        let version = self.version.parse().unwrap();
+        let (notes, html) = (self.notes.clone(), self.html.clone());
+        let remote =
+            RemoteHost::connect_within(to, version, notes, html, sinks, self.limit).unwrap();
+        Window {
+            remote,
+            notes: self.notes,
+            html: self.html,
+            backend,
+            git,
+            files,
+            calls,
+            hosts,
+        }
+    }
+}
+
+async fn next<T>(from: &mut UnboundedReceiver<T>) -> T {
+    within(from.next()).await.unwrap()
+}
+
+/// All that waits in `from`.
+fn drained<T>(from: &mut UnboundedReceiver<T>) -> Vec<T> {
+    std::iter::from_fn(|| from.try_recv().ok()).collect()
+}
+
+impl Window {
+    async fn connected(&mut self) {
+        let event = next(&mut self.hosts).await;
+        assert!(matches!(event, HostEvent::Connected { .. }), "{event:?}");
+    }
+
+    /// Waits until the host is lost, and returns the reason.
+    async fn lost(&mut self) -> String {
+        match next(&mut self.hosts).await {
+            HostEvent::Lost { host, reason } if host == HostId::new("pc") => reason,
+            other => panic!("not lost: {other:?}"),
+        }
+    }
+
+    fn new_session(&self, session: &SessionId, request: u64) -> Result<(), BackendError> {
+        self.remote.new_session(
+            RequestId(request),
+            session.clone(),
+            &claude(),
+            &at_host("pc", "/w"),
+            SessionSetup::for_role(ToolRole::Plain),
+        )
+    }
+
+    fn load_session(&self, session: &SessionId, request: u64) -> Result<(), BackendError> {
+        self.remote.load_session(
+            RequestId(request),
+            session.clone(),
+            &claude(),
+            &BackendSessionId::new("b-1"),
+            &at_host("pc", "/w"),
+            SessionSetup::for_role(ToolRole::Child),
+        )
+    }
+
+    fn head(&self, request: u64) -> Result<(), GitError> {
+        let queries = vec![GitQuery::Head(at_host("pc", "/w"))];
+        Git::query(&self.remote, GitRequestId(request), queries)
+    }
+
+    fn read(&self, request: u64) {
+        let queries = vec![FilesQuery::Read(at_host("pc", "/w/a"))];
+        Files::query(&self.remote, FilesRequestId(request), queries);
+    }
+}
+
+fn claude() -> BackendId {
+    BackendId::try_from("claude").unwrap()
+}
+
+fn go() -> Vec<PromptContent> {
+    vec![PromptContent::Text("go".into())]
+}
+
+fn created(session: &SessionId, request: u64) -> BackendEvent {
+    BackendEvent::SessionCreated {
+        request: RequestId(request),
+        session: session.clone(),
+        backend_session: BackendSessionId::new("b-1"),
+        config: Vec::new(),
+    }
+}
+
+fn text(session: &SessionId, text: &str) -> BackendEvent {
+    BackendEvent::Update {
+        session: session.clone(),
+        update: AgentUpdate::AgentText(text.into()),
+    }
+}
+
+fn exited(session: &SessionId) -> BackendEvent {
+    BackendEvent::SessionClosed {
+        session: session.clone(),
+        error: SessionFailure::AgentExited,
+    }
+}
+
+fn list_sessions() -> PartiturTool {
+    PartiturTool::Peers(PeerTool::ListSessions)
+}
+
+/// Whether `error` says that the host is not connected, in the words the user reads.
+fn not_connected(error: &impl ToString) -> bool {
+    error.to_string() == "pc is not connected"
+}
+
+/// A host with in-memory ports.
+struct TestHost {
+    server: Server,
+    identity: ServerIdentity,
+    sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
+}
+
+impl TestHost {
+    fn start() -> Self {
+        let (told, sides) = tokio::sync::mpsc::unbounded_channel();
+        let make = move || {
+            let (ports, side) = ports();
+            told.send(side).unwrap();
+            Ok::<HostPorts, std::io::Error>(ports)
+        };
+        let identity = ServerIdentity::generate().unwrap();
+        let listen = "127.0.0.1:0".parse().unwrap();
+        let version = VERSION.parse().unwrap();
+        Self {
+            server: Server::start(listen, &identity, version, make).unwrap(),
+            identity,
+            sides,
+        }
+    }
+
+    async fn connected(&mut self, setup: Setup) -> (Window, Side) {
+        let mut window = setup.connect(self.server.address(), &self.identity);
+        window.connected().await;
+        (window, within(self.sides.recv()).await.unwrap())
+    }
+}
+
+/// Opens `session` with `request`, which `side` answers.
+async fn open(window: &mut Window, side: &Side, session: &SessionId, request: u64) {
+    let calls = side.backend.calls().len();
+    window.new_session(session, request).unwrap();
+    until(|| side.backend.calls().len() > calls).await;
+    side.report(created(session, request));
+    assert_eq!(next(&mut window.backend).await, created(session, request));
+}
+
+/// A host that speaks the messages itself.
+struct ScriptedHost {
+    endpoint: Endpoint,
+    identity: ServerIdentity,
+}
+
+impl ScriptedHost {
+    fn listen() -> Self {
+        let identity = ServerIdentity::generate().unwrap();
+        let listen = "127.0.0.1:0".parse().unwrap();
+        Self {
+            endpoint: server_endpoint(listen, &identity).unwrap(),
+            identity,
+        }
+    }
+
+    fn connect(&self, setup: Setup) -> Window {
+        setup.connect(self.endpoint.local_addr().unwrap(), &self.identity)
+    }
+
+    /// The connection of the next laptop and the control stream it opened.
+    async fn accept(&self) -> (Connection, Stream) {
+        let connection = within(async { self.endpoint.accept().await.unwrap().await });
+        let connection = connection.await.unwrap();
+        let (send, recv) = accepted(&connection).await;
+        (connection, Stream { send, recv })
+    }
+
+    /// A window that is connected to this host, the connection and its control stream.
+    async fn connected(&self, setup: Setup) -> (Window, Connection, Stream) {
+        let mut window = self.connect(setup);
+        let (connection, mut control) = self.accept().await;
+        greeted(&mut control).await;
+        control.send(&Facts(facts())).await;
+        window.connected().await;
+        (window, connection, control)
+    }
+}
+
+async fn greeted(control: &mut Stream) {
+    let version = VERSION.parse().unwrap();
+    within(greet(&mut control.send, &mut control.recv, &version))
+        .await
+        .unwrap();
+}
+
+/// The stream the laptop opened for `session`.
+async fn lane_of(connection: &Connection, session: &SessionId) -> Stream {
+    let (send, recv) = accepted(connection).await;
+    let mut lane = Stream { send, recv };
+    let session = session.clone();
+    assert_eq!(lane.next::<Lane>().await, Lane { session });
+    lane
+}
+
+/// The stream of `session`, which the laptop opened with `request`, and which is live. The mark
+/// of the opening is returned as well.
+async fn live(
+    window: &mut Window,
+    connection: &Connection,
+    session: &SessionId,
+    request: u64,
+) -> (Stream, OpeningId) {
+    window.new_session(session, request).unwrap();
+    let mut lane = lane_of(connection, session).await;
+    let opening = opening(&mut lane).await;
+    lane.send(&SessionReport::Opening(opening)).await;
+    lane.send(&SessionReport::Event(created(session, request)))
+        .await;
+    assert_eq!(next(&mut window.backend).await, created(session, request));
+    (lane, opening)
+}
+
+/// The mark of the `New` that comes next.
+async fn opening(lane: &mut Stream) -> OpeningId {
+    match lane.next().await {
+        SessionCommand::New { opening, .. } => opening,
+        other => panic!("not opened: {other:?}"),
+    }
+}
+
+async fn send_answer(connection: &Connection, answer: &Answer) {
+    let mut stream = connection.open_uni().await.unwrap();
+    let frame = encode(answer, MAX_MESSAGE).unwrap();
+    within(stream.write_all(&frame)).await.unwrap();
+    stream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn connecting_reports_what_the_host_offers() {
+    let host = TestHost::start();
+    let mut window = Setup::default().connect(host.server.address(), &host.identity);
+
+    let told = facts();
+    assert_eq!(
+        next(&mut window.hosts).await,
+        HostEvent::Connected {
+            host: HostId::new("pc"),
+            facts: HostFacts {
+                home: Some(at_host("pc", "/home/pc")),
+                temp_dirs: vec![at_host("pc", "/tmp")],
+                ..told
+            },
+        }
+    );
+    assert_eq!(window.remote.host(), &HostId::new("pc"));
+}
+
+#[tokio::test]
+async fn a_host_that_does_not_answer_is_lost_with_a_reason() {
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap();
+    let identity = ServerIdentity::generate().unwrap();
+    let setup = Setup {
+        limit: Duration::from_millis(200),
+        ..Setup::default()
+    };
+
+    let mut window = setup.connect(address, &identity);
+
+    let error = window.new_session(&SessionId::new(), 1).unwrap_err();
+    assert!(not_connected(&error), "{error}");
+    let reason = window.lost().await;
+    assert_eq!(reason, format!("pc does not answer at {address}"));
+    let error = window.head(1).unwrap_err();
+    assert!(not_connected(&error), "{error}");
+}
+
+/// The limit covers all that comes before the host is connected, not only the connection.
+#[tokio::test]
+async fn a_host_that_stops_answering_is_lost_too() {
+    for hello in [false, true] {
+        let host = ScriptedHost::listen();
+        let address = host.endpoint.local_addr().unwrap();
+        let mut window = host.connect(Setup {
+            limit: Duration::from_millis(500),
+            ..Setup::default()
+        });
+
+        let (_connection, mut control) = host.accept().await;
+        if hello {
+            greeted(&mut control).await;
+        }
+
+        let reason = window.lost().await;
+        assert_eq!(reason, format!("pc does not answer at {address}"));
+    }
+}
+
+#[test]
+fn connecting_may_take_ten_seconds() {
+    assert_eq!(CONNECT_LIMIT, Duration::from_secs(10));
+}
+
+#[tokio::test]
+async fn a_host_of_another_version_is_lost_with_both_versions() {
+    let host = TestHost::start();
+    let setup = Setup {
+        version: "0.10.0",
+        ..Setup::default()
+    };
+
+    let mut window = setup.connect(host.server.address(), &host.identity);
+
+    assert_eq!(
+        window.lost().await,
+        "this computer runs Partitur 0.10.0 and pc runs 0.9.0; update pc"
+    );
+}
+
+#[tokio::test]
+async fn a_host_whose_version_is_no_version_is_lost_with_a_short_reason() {
+    let host = ScriptedHost::listen();
+    let mut window = host.connect(Setup::default());
+    let (_connection, mut control) = host.accept().await;
+    let hello = Hello {
+        version: "x".repeat(60_000),
+    };
+    let frame = encode(&hello, MAX_HELLO).unwrap();
+    within(control.send.write_all(&frame)).await.unwrap();
+
+    let reason = window.lost().await;
+
+    assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
+    assert!(reason.len() < 600, "{}", reason.len());
+}
+
+#[tokio::test]
+async fn a_host_with_another_certificate_is_not_connected() {
+    let host = TestHost::start();
+    let other = ServerIdentity::generate().unwrap();
+
+    let mut window = Setup::default().connect(host.server.address(), &other);
+
+    let reason = window.lost().await;
+    assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
+    assert!(reason.contains("certificate"), "{reason}");
+}
+
+#[tokio::test]
+async fn an_address_nothing_can_listen_on_is_lost_at_once() {
+    let identity = ServerIdentity::generate().unwrap();
+
+    let mut window = Setup::default().connect("127.0.0.1:0".parse().unwrap(), &identity);
+
+    assert_eq!(
+        window.lost().await,
+        "cannot connect to pc: invalid remote address: 127.0.0.1:0"
+    );
+}
+
+/// A thread's name must not hold a null byte.
+#[tokio::test]
+async fn a_host_may_have_any_name() {
+    let identity = ServerIdentity::generate().unwrap();
+    let (backend, _backend) = unbounded();
+    let (git, _git) = unbounded();
+    let (files, _files) = unbounded();
+    let (calls, _calls) = unbounded();
+    let (hosts, mut events) = unbounded();
+    let to = HostAddress {
+        host: HostId::new("p\0c"),
+        address: "127.0.0.1:0".parse().unwrap(),
+        certificate: identity.certificate().clone(),
+    };
+    let sinks = Sinks {
+        backend,
+        git,
+        files,
+        calls,
+        hosts,
+    };
+
+    let version = VERSION.parse().unwrap();
+    let _remote = RemoteHost::connect(
+        to,
+        version,
+        ToolNotes::default(),
+        HtmlOffer::default(),
+        sinks,
+    )
+    .unwrap();
+
+    let lost = next(&mut events).await;
+    assert!(
+        matches!(&lost, HostEvent::Lost { host, .. } if *host == HostId::new("p\0c")),
+        "{lost:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_session_is_live_from_its_answer_to_its_end() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    let unknown = || Err(BackendError::UnknownSession(session.clone()));
+
+    assert_eq!(window.remote.prompt(session.clone(), go()), unknown());
+    window.new_session(&session, 1).unwrap();
+    assert_eq!(window.remote.prompt(session.clone(), go()), unknown());
+    until(|| side.backend.calls().len() == 1).await;
+    side.report(created(&session, 1));
+    assert_eq!(next(&mut window.backend).await, created(&session, 1));
+
+    window.remote.prompt(session.clone(), go()).unwrap();
+    until(|| side.backend.calls().len() == 2).await;
+    side.report(text(&session, "hello"));
+    side.report(exited(&session));
+    assert_eq!(next(&mut window.backend).await, text(&session, "hello"));
+    assert_eq!(next(&mut window.backend).await, exited(&session));
+
+    assert_eq!(window.remote.prompt(session.clone(), go()), unknown());
+    assert_eq!(window.remote.cancel(session.clone()), unknown());
+    // It has ended already, which is no error.
+    window.remote.close_session(session.clone()).unwrap();
+}
+
+#[tokio::test]
+async fn every_command_reaches_the_hosts_backend() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    window.load_session(&session, 3).unwrap();
+    until(|| side.backend.calls().len() == 1).await;
+    let loaded = BackendEvent::SessionLoaded {
+        request: RequestId(3),
+        session: session.clone(),
+        config: Vec::new(),
+    };
+    side.report(loaded.clone());
+    assert_eq!(next(&mut window.backend).await, loaded);
+
+    let (option, value) = (ConfigId::new("model"), ConfigValueId::new("fast"));
+    let (permission, choice) = (PermissionId(5), Some(PermissionOptionId::new("allow")));
+    let remote = &window.remote;
+    remote.prompt(session.clone(), go()).unwrap();
+    remote.cancel(session.clone()).unwrap();
+    remote.set_config(session.clone(), &option, &value).unwrap();
+    remote
+        .respond_permission(session.clone(), permission, choice.clone())
+        .unwrap();
+    remote.close_session(session.clone()).unwrap();
+    // It is not open any more, so nothing is sent.
+    remote.close_session(session.clone()).unwrap();
+    window.new_session(&session, 4).unwrap();
+
+    until(|| side.backend.calls().len() == 7).await;
+    assert_eq!(
+        side.backend.calls(),
+        [
+            Call::LoadSession {
+                request: RequestId(3),
+                session: session.clone(),
+                backend: claude(),
+                backend_session: BackendSessionId::new("b-1"),
+                cwd: at("/w"),
+                role: ToolRole::Child,
+            },
+            Call::Prompt {
+                session: session.clone(),
+                content: go(),
+            },
+            Call::Cancel {
+                session: session.clone(),
+            },
+            Call::SetConfig {
+                session: session.clone(),
+                option,
+                value,
+            },
+            Call::RespondPermission {
+                session: session.clone(),
+                permission,
+                option: choice,
+            },
+            Call::CloseSession {
+                session: session.clone(),
+            },
+            Call::NewSession {
+                request: RequestId(4),
+                session,
+                backend: claude(),
+                cwd: at("/w"),
+                role: ToolRole::Plain,
+            },
+        ]
+    );
+}
+
+/// The app opens a session again without closing it when it switches the backend.
+#[tokio::test]
+async fn a_session_that_is_opened_again_is_closed_first() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    open(&mut window, &side, &session, 1).await;
+
+    window.load_session(&session, 2).unwrap();
+    // Nor does it wait for the answer to the last one.
+    window.new_session(&session, 3).unwrap();
+
+    until(|| side.backend.calls().len() == 5).await;
+    let closed = Call::CloseSession {
+        session: session.clone(),
+    };
+    let calls = side.backend.calls();
+    assert!(matches!(calls[0], Call::NewSession { .. }));
+    assert_eq!(calls[1], closed);
+    assert!(matches!(calls[2], Call::LoadSession { .. }));
+    assert_eq!(calls[3], closed);
+    assert!(matches!(calls[4], Call::NewSession { .. }));
+}
+
+#[tokio::test]
+async fn events_of_the_closed_opening_are_dropped() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    let (mut lane, first) = live(&mut window, &connection, &session, 1).await;
+
+    window.remote.close_session(session.clone()).unwrap();
+    window.new_session(&session, 2).unwrap();
+    assert_eq!(lane.next::<SessionCommand>().await, SessionCommand::Close);
+    let second = opening(&mut lane).await;
+    assert_ne!(first, second);
+    for report in [
+        SessionReport::Event(text(&session, "last words")),
+        SessionReport::Event(exited(&session)),
+        SessionReport::Call {
+            call: CallId(1),
+            tool: list_sessions(),
+        },
+        SessionReport::Opening(second),
+        SessionReport::Event(created(&session, 2)),
+        SessionReport::Event(text(&session, "hello again")),
+    ] {
+        lane.send(&report).await;
+    }
+
+    assert_eq!(next(&mut window.backend).await, created(&session, 2));
+    assert_eq!(
+        next(&mut window.backend).await,
+        text(&session, "hello again")
+    );
+    assert_eq!(drained(&mut window.calls), []);
+}
+
+#[tokio::test]
+async fn a_call_can_be_answered_once() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    open(&mut window, &side, &session, 1).await;
+
+    let agents = side.call(&session);
+    let call = next(&mut window.calls).await;
+
+    assert_eq!(
+        (call.session, call.tool),
+        (session.clone(), list_sessions())
+    );
+    assert!(call.reply.is_waiting());
+    call.reply.send(Ok("first".into()));
+    assert!(!call.reply.is_waiting());
+    call.reply.send(Ok("second".into()));
+    window.remote.cancel(session).unwrap();
+    // The answers went ahead of it.
+    until(|| side.backend.calls().len() == 2).await;
+    assert_eq!(agents.answers(), [Ok("first".to_owned())]);
+}
+
+#[tokio::test]
+async fn an_abandoned_call_takes_no_answer() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    let (mut lane, _) = live(&mut window, &connection, &session, 1).await;
+    lane.send(&SessionReport::Call {
+        call: CallId(3),
+        tool: list_sessions(),
+    })
+    .await;
+    let call = next(&mut window.calls).await;
+    assert!(call.reply.is_waiting());
+
+    lane.send(&SessionReport::Abandoned { call: CallId(3) })
+        .await;
+    until(|| !call.reply.is_waiting()).await;
+    call.reply.send(Ok("late".into()));
+    window.remote.cancel(session).unwrap();
+
+    assert_eq!(lane.next::<SessionCommand>().await, SessionCommand::Cancel);
+}
+
+#[tokio::test]
+async fn a_host_that_names_another_session_changes_nothing() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let (a, b) = (SessionId::new(), SessionId::new());
+    let (mut lane, _) = live(&mut window, &connection, &a, 1).await;
+    let _other = live(&mut window, &connection, &b, 2).await;
+
+    lane.send(&SessionReport::Event(text(&b, "not mine"))).await;
+    lane.send(&SessionReport::Event(exited(&b))).await;
+    lane.send(&SessionReport::Event(text(&a, "mine"))).await;
+    assert_eq!(next(&mut window.backend).await, text(&a, "mine"));
+    window.remote.prompt(b, go()).unwrap();
+
+    // A call names no session of its own: it is one of the session whose stream it comes on.
+    lane.send(&SessionReport::Call {
+        call: CallId(1),
+        tool: list_sessions(),
+    })
+    .await;
+    assert_eq!(next(&mut window.calls).await.session, a);
+
+    // An answer to a request that was never made goes nowhere.
+    let commit = |request| GitEvent::Answered {
+        request: GitRequestId(request),
+        answers: vec![Ok(GitAnswer::Commit("abc".into()))],
+    };
+    window.head(1).unwrap();
+    send_answer(&connection, &Answer::Git(commit(9))).await;
+    send_answer(&connection, &Answer::Git(commit(1))).await;
+    assert_eq!(next(&mut window.git).await, commit(1));
+    connection.close(0u8.into(), b"");
+    window.lost().await;
+    assert_eq!(drained(&mut window.git), []);
+}
+
+#[tokio::test]
+async fn an_answer_has_as_many_parts_as_its_request() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let folder = at_host("pc", "/w");
+    let queries = vec![GitQuery::Head(folder.clone()), GitQuery::Changes(folder)];
+    Git::query(&window.remote, GitRequestId(1), queries).unwrap();
+
+    let answer = Answer::Git(GitEvent::Answered {
+        request: GitRequestId(1),
+        answers: vec![Ok(GitAnswer::Commit("abc".into()))],
+    });
+    send_answer(&connection, &answer).await;
+
+    let GitEvent::Answered { request, answers } = next(&mut window.git).await else {
+        panic!("no answer to the queries");
+    };
+    assert_eq!((request, answers.len()), (GitRequestId(1), 2));
+    assert!(
+        answers
+            .iter()
+            .all(|answer| matches!(answer, Err(GitError::Unavailable(_)))),
+        "{answers:?}"
+    );
+}
+
+#[tokio::test]
+async fn git_and_file_answers_are_on_the_hosts_paths() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    side.git.set_toplevel("/w/a", "/w");
+    side.files.add_folder("/w");
+
+    let queries = vec![GitQuery::Toplevel(at_host("pc", "/w/a"))];
+    Git::query(&window.remote, GitRequestId(1), queries).unwrap();
+    let queries = vec![FilesQuery::Scan(at_host("pc", "/w"))];
+    Files::query(&window.remote, FilesRequestId(2), queries);
+    until(|| side.git.waiting() == 1 && side.files.waiting() == 1).await;
+    for event in side.git.answer() {
+        side.git_events.unbounded_send(event).unwrap();
+    }
+    for event in side.files.answer() {
+        side.files_events.unbounded_send(event).unwrap();
+    }
+
+    assert_eq!(
+        next(&mut window.git).await,
+        GitEvent::Answered {
+            request: GitRequestId(1),
+            answers: vec![Ok(GitAnswer::Folder(at_host("pc", "/w")))],
+        }
+    );
+    let FilesEvent::Answered { request, answers } = next(&mut window.files).await;
+    assert_eq!(request, FilesRequestId(2));
+    assert!(
+        matches!(answers.as_slice(), [Ok(FilesAnswer::Scanned(listing))]
+            if listing.root == at_host("pc", "/w")),
+        "{answers:?}"
+    );
+}
+
+#[tokio::test]
+async fn git_steps_run_on_the_host() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let fetch = GitStep::Fetch {
+        repository: at_host("pc", "/w"),
+        remote: "origin".into(),
+    };
+
+    window.remote.run(GitRequestId(1), vec![fetch]).unwrap();
+    until(|| side.git.waiting() == 1).await;
+    assert_eq!(
+        side.git.calls(),
+        [GitCall::Fetch {
+            repository: at("/w"),
+            remote: "origin".into(),
+        }]
+    );
+    let ran = GitEvent::Ran {
+        request: GitRequestId(1),
+        done: 1,
+        result: Ok(()),
+    };
+    side.git_events.unbounded_send(ran.clone()).unwrap();
+
+    assert_eq!(next(&mut window.git).await, ran);
+}
+
+#[tokio::test]
+async fn another_machines_path_is_refused() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let wrong = |path| WrongMachine {
+        path,
+        asked: Machine::Host(HostId::new("pc")),
+    };
+    let session = SessionId::new();
+    let setup = || SessionSetup::for_role(ToolRole::Plain);
+    let (here, there) = (at("/w"), at_host("pc", "/w"));
+
+    let remote = &window.remote;
+    for (foreign, paths) in [
+        (&here, [&here, &there]),
+        (&here, [&there, &here]),
+        (&at_host("mac", "/w"), [&there, &at_host("mac", "/w")]),
+    ] {
+        let queries = paths.map(|path| GitQuery::Head(path.clone())).to_vec();
+        assert_eq!(
+            Git::query(remote, GitRequestId(1), queries),
+            Err(GitError::WrongMachine(wrong(foreign.clone())))
+        );
+        let steps = vec![GitStep::RemoveWorktree {
+            repository: paths[0].clone(),
+            path: paths[1].clone(),
+        }];
+        assert_eq!(
+            remote.run(GitRequestId(2), steps),
+            Err(GitError::WrongMachine(wrong(foreign.clone())))
+        );
+        let paths = paths.map(Clone::clone).to_vec();
+        let queries = vec![
+            FilesQuery::Read(at_host("pc", "/w/a")),
+            FilesQuery::Resolve(paths),
+        ];
+        Files::query(remote, FilesRequestId(3), queries);
+        let error = Err(FilesError::WrongMachine(wrong(foreign.clone())));
+        assert_eq!(
+            window.files.try_recv().unwrap(),
+            FilesEvent::Answered {
+                request: FilesRequestId(3),
+                answers: vec![error.clone(), error],
+            }
+        );
+    }
+    let refused = || Err(BackendError::WrongMachine(wrong(here.clone())));
+    let request = RequestId(1);
+    assert_eq!(
+        remote.new_session(request, session.clone(), &claude(), &here, setup()),
+        refused()
+    );
+    let old = BackendSessionId::new("b-1");
+    assert_eq!(
+        remote.load_session(request, session, &claude(), &old, &here, setup()),
+        refused()
+    );
+
+    // The host hears of the next requests alone.
+    window.head(4).unwrap();
+    window.read(5);
+    window.new_session(&SessionId::new(), 6).unwrap();
+    until(|| side.files.waiting() == 1 && side.backend.calls().len() == 1).await;
+    assert_eq!(side.git.calls().len(), 1);
+    assert_eq!(side.files.queries(), [FilesQuery::Read(at("/w/a"))]);
+}
+
+#[tokio::test]
+async fn what_the_laptop_keeps_is_not_asked_of_a_host() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let source = at_host("pc", "/w/a.png");
+
+    for query in [
+        FilesQuery::Settings(ProjectId::new()),
+        FilesQuery::KeepImage {
+            source: source.clone(),
+            dir: "/kept".into(),
+        },
+        FilesQuery::StoreImage {
+            source: source.clone(),
+            dir: "/kept".into(),
+            picture: PictureBytes::new(vec![1]),
+        },
+    ] {
+        let queries = vec![FilesQuery::ReadImage(source.clone()), query];
+        Files::query(&window.remote, FilesRequestId(1), queries);
+
+        let FilesEvent::Answered { request, answers } = window.files.try_recv().unwrap();
+        assert_eq!((request, answers.len()), (FilesRequestId(1), 2));
+        assert!(
+            answers
+                .iter()
+                .all(|answer| matches!(answer, Err(FilesError::Unavailable(_)))),
+            "{answers:?}"
+        );
+    }
+
+    window.read(2);
+    until(|| side.files.waiting() == 1).await;
+    assert_eq!(side.files.queries(), [FilesQuery::Read(at("/w/a"))]);
+}
+
+#[tokio::test]
+async fn a_lost_connection_answers_everything_open() {
+    const LOST: &str = "the connection to pc was lost";
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let [live, opening, closed] = [(); 3].map(|()| SessionId::new());
+    open(&mut window, &side, &live, 1).await;
+    open(&mut window, &side, &closed, 2).await;
+    let _agents = [side.call(&live), side.call(&closed)];
+    let calls = [next(&mut window.calls).await, next(&mut window.calls).await];
+    window.remote.close_session(closed.clone()).unwrap();
+    window.new_session(&opening, 3).unwrap();
+    let folder = at_host("pc", "/w");
+    let queries = vec![GitQuery::Head(folder.clone()), GitQuery::Changes(folder)];
+    Git::query(&window.remote, GitRequestId(4), queries).unwrap();
+    window.remote.run(GitRequestId(5), Vec::new()).unwrap();
+    let file = FilesQuery::Read(at_host("pc", "/w/a"));
+    Files::query(&window.remote, FilesRequestId(6), vec![file.clone(), file]);
+    until(|| side.git.waiting() == 2 && side.files.waiting() == 1).await;
+    assert!(calls.iter().any(|call| call.reply.is_waiting()));
+
+    drop(host.server);
+
+    // A reason may be missing or not, whatever ended the connection.
+    let reason = window.lost().await;
+    assert!(reason.starts_with(LOST), "{reason}");
+    let lost = || SessionFailure::RequestFailed(LOST.into());
+    let mut events = drained(&mut window.backend);
+    events.sort_by_key(|event| matches!(event, BackendEvent::RequestFailed { .. }));
+    assert_eq!(
+        events,
+        [
+            BackendEvent::SessionClosed {
+                session: live.clone(),
+                error: lost(),
+            },
+            BackendEvent::RequestFailed {
+                request: RequestId(3),
+                session: opening,
+                error: lost(),
+            },
+        ]
+    );
+    let git_lost = || GitError::Unavailable(LOST.into());
+    assert_eq!(
+        drained(&mut window.git),
+        [
+            GitEvent::Answered {
+                request: GitRequestId(4),
+                answers: vec![Err(git_lost()), Err(git_lost())],
+            },
+            GitEvent::Ran {
+                request: GitRequestId(5),
+                done: 0,
+                result: Err(git_lost()),
+            },
+        ]
+    );
+    let files_lost = || Err(FilesError::Unavailable(LOST.into()));
+    assert_eq!(
+        drained(&mut window.files),
+        [FilesEvent::Answered {
+            request: FilesRequestId(6),
+            answers: vec![files_lost(), files_lost()],
+        }]
+    );
+    assert!(calls.iter().all(|call| !call.reply.is_waiting()));
+
+    assert_all_refused(&mut window, &live);
+}
+
+/// Every command says that the host is not connected.
+fn assert_all_refused(window: &mut Window, session: &SessionId) {
+    let session = || session.clone();
+    let remote = &window.remote;
+    let commands = [
+        window.new_session(&session(), 7),
+        window.load_session(&session(), 8),
+        remote.prompt(session(), go()),
+        remote.cancel(session()),
+        remote.set_config(session(), &ConfigId::new("a"), &ConfigValueId::new("b")),
+        remote.respond_permission(session(), PermissionId(1), None),
+        remote.close_session(session()),
+    ];
+    for refused in commands {
+        assert!(not_connected(&refused.unwrap_err()));
+    }
+    assert!(not_connected(&window.head(9).unwrap_err()));
+    let run = remote.run(GitRequestId(10), Vec::new());
+    assert!(not_connected(&run.unwrap_err()));
+    window.read(11);
+    let FilesEvent::Answered { request, answers } = window.files.try_recv().unwrap();
+    assert_eq!((request, answers.len()), (FilesRequestId(11), 1));
+    assert!(not_connected(answers[0].as_ref().unwrap_err()));
+}
+
+/// Drops `remote` on a thread of its own, so that a drop that hangs fails the test.
+async fn dropped(remote: RemoteHost) {
+    let (done, wait) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        drop(remote);
+        done.send(()).unwrap();
+    });
+    within(wait).await.unwrap();
+}
+
+#[tokio::test]
+async fn dropping_the_host_ends_the_connection_while_a_call_waits() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    open(&mut window, &side, &session, 1).await;
+    let agents = side.call(&session);
+    let call = next(&mut window.calls).await;
+
+    // The clones are one connection, which lasts as long as any of them.
+    drop(window.remote.clone());
+    assert!(call.reply.is_waiting());
+    window.remote.cancel(session).unwrap();
+    until(|| side.backend.calls().len() == 2).await;
+
+    dropped(window.remote).await;
+
+    // The thread has ended: all it had to tell is told.
+    assert!(matches!(
+        window.hosts.try_recv(),
+        Ok(HostEvent::Lost { .. })
+    ));
+    assert_eq!(drained(&mut window.backend).len(), 1);
+    assert!(!call.reply.is_waiting());
+    call.reply.send(Ok("late".into()));
+    window.notes.replace([(call.session, "late".into())].into());
+    window.html.enable();
+    within(side.dropped).await.unwrap();
+    assert!(agents.answers().is_empty());
+}
+
+#[tokio::test]
+async fn a_dropped_host_closes_its_connection() {
+    let host = ScriptedHost::listen();
+    let (window, connection, _control) = host.connected(Setup::default()).await;
+
+    dropped(window.remote).await;
+
+    let closed = within(connection.closed()).await;
+    assert!(
+        matches!(&closed, quinn::ConnectionError::ApplicationClosed(close)
+            if close.error_code == 0u8.into()),
+        "{closed:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_host_can_be_dropped_while_it_is_connecting() {
+    let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let identity = ServerIdentity::generate().unwrap();
+    let setup = Setup {
+        limit: Duration::from_secs(60),
+        ..Setup::default()
+    };
+    let mut window = setup.connect(silent.local_addr().unwrap(), &identity);
+    // Changes meanwhile are read once the host is connected.
+    window.notes.replace([].into());
+    window.html.enable();
+
+    dropped(window.remote).await;
+
+    assert!(matches!(
+        window.hosts.try_recv(),
+        Ok(HostEvent::Lost { .. })
+    ));
+}
+
+#[tokio::test]
+async fn notes_reach_only_the_sessions_of_that_host() {
+    let mut host = TestHost::start();
+    let (here, there) = (SessionId::new(), SessionId::new());
+    let setup = Setup::default();
+    let both = |note: &str| {
+        let note = note.to_owned();
+        [(here.clone(), note.clone()), (there.clone(), note)].into()
+    };
+    setup.notes.replace(both("before"));
+
+    let (window, side) = host.connected(setup).await;
+    window.new_session(&there, 1).unwrap();
+    until(|| side.notes.note(&there).as_deref() == Some("before")).await;
+    assert_eq!(side.notes.note(&here), None);
+
+    window.notes.replace(both("after"));
+    until(|| side.notes.note(&there).as_deref() == Some("after")).await;
+    assert_eq!(side.notes.note(&here), None);
+}
+
+#[tokio::test]
+async fn a_change_that_concerns_no_session_of_the_host_is_not_sent() {
+    let host = ScriptedHost::listen();
+    let (window, _connection, mut control) = host.connected(Setup::default()).await;
+
+    window
+        .notes
+        .replace([(SessionId::new(), "elsewhere".into())].into());
+    window.head(1).unwrap();
+
+    let message = control.next::<ToHost>().await;
+    assert!(matches!(message, ToHost::GitQuery { .. }), "{message:?}");
+}
+
+#[tokio::test]
+async fn the_html_offer_reaches_a_host_connected_before_and_after_it() {
+    let host = ScriptedHost::listen();
+    let html = HtmlOffer::default();
+    let setup = || Setup {
+        html: html.clone(),
+        ..Setup::default()
+    };
+
+    let (before, _connection, mut first) = host.connected(setup()).await;
+    before.head(1).unwrap();
+    // Read first, since a host is told of an offer made while it is being connected as well.
+    let is_query = |message: ToHost| matches!(message, ToHost::GitQuery { .. });
+    assert!(is_query(first.next().await));
+    html.enable();
+    let (after, _connection, mut second) = host.connected(setup()).await;
+    before.head(2).unwrap();
+    after.head(3).unwrap();
+
+    // Each is told once.
+    assert_eq!(first.next::<ToHost>().await, ToHost::HtmlOffered);
+    assert!(is_query(first.next().await));
+    assert_eq!(second.next::<ToHost>().await, ToHost::HtmlOffered);
+    assert!(is_query(second.next().await));
+}
+
+/// What ends the connection when a host does it.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    EndsControl,
+    TellsItsFactsAgain,
+    EndsALane,
+    SendsAnUnknownReport,
+    AnswersNothing,
+}
+
+#[tokio::test]
+async fn a_host_that_breaks_the_rules_is_lost() {
+    const NO_MESSAGE: &str = "the host ended a stream without a message";
+    const UNREADABLE: &str = "a message cannot be written or read as JSON";
+    for (fault, reason) in [
+        (Fault::EndsControl, NO_MESSAGE),
+        (
+            Fault::TellsItsFactsAgain,
+            "the host told what it offers twice",
+        ),
+        (Fault::EndsALane, NO_MESSAGE),
+        (Fault::SendsAnUnknownReport, UNREADABLE),
+        (Fault::AnswersNothing, NO_MESSAGE),
+    ] {
+        let host = ScriptedHost::listen();
+        let (mut window, connection, mut control) = host.connected(Setup::default()).await;
+        let session = SessionId::new();
+        let (mut lane, _) = live(&mut window, &connection, &session, 1).await;
+
+        match fault {
+            Fault::EndsControl => control.send.finish().unwrap(),
+            Fault::TellsItsFactsAgain => control.send(&Facts(facts())).await,
+            Fault::EndsALane => lane.send.finish().unwrap(),
+            Fault::SendsAnUnknownReport => {
+                lane.send(&serde_json::json!({"Explode": "secret"})).await;
+            }
+            Fault::AnswersNothing => {
+                let mut stream = connection.open_uni().await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+
+        assert_eq!(
+            window.lost().await,
+            format!("the connection to pc was lost: {reason}"),
+            "{fault:?}"
+        );
+        assert_eq!(drained(&mut window.backend).len(), 1, "{fault:?}");
+    }
+}
+
+#[tokio::test]
+async fn frames_are_written_in_order_until_there_are_no_more() {
+    let pair = pair().await;
+    let (frames, to_write) = mpsc::unbounded_channel();
+    for frame in ["one ", "two ", "three"] {
+        frames.send(frame.as_bytes().to_vec()).unwrap();
+    }
+    drop(frames);
+    let (send, _recv) = pair.laptop.open_bi().await.unwrap();
+
+    within(session::write_frames(send, to_write)).await.unwrap();
+
+    let (_send, mut recv) = accepted(&pair.host).await;
+    let written = within(recv.read_to_end(100)).await.unwrap();
+    assert_eq!(written, b"one two three");
+}
+
+/// A path that is not text cannot be written as JSON.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_request_with_a_path_that_is_not_text_fails() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    const WHY: &str = "the request cannot be sent to pc: path contains invalid UTF-8 characters";
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let plain = OsStr::from_bytes(b"/w/\xff");
+    let path = at_host("pc", plain);
+    let session = SessionId::new();
+
+    let setup = SessionSetup::for_role(ToolRole::Plain);
+    window
+        .remote
+        .new_session(RequestId(1), session.clone(), &claude(), &path, setup)
+        .unwrap();
+    assert_eq!(
+        next(&mut window.backend).await,
+        BackendEvent::RequestFailed {
+            request: RequestId(1),
+            session: session.clone(),
+            error: SessionFailure::Internal(WHY.into()),
+        }
+    );
+
+    let queries = vec![GitQuery::Head(path.clone())];
+    Git::query(&window.remote, GitRequestId(2), queries).unwrap();
+    assert_eq!(
+        next(&mut window.git).await,
+        GitEvent::Answered {
+            request: GitRequestId(2),
+            answers: vec![Err(GitError::Unavailable(WHY.into()))],
+        }
+    );
+
+    Files::query(
+        &window.remote,
+        FilesRequestId(3),
+        vec![FilesQuery::Read(path)],
+    );
+    assert_eq!(
+        next(&mut window.files).await,
+        FilesEvent::Answered {
+            request: FilesRequestId(3),
+            answers: vec![Err(FilesError::Unavailable(WHY.into()))],
+        }
+    );
+
+    open(&mut window, &side, &session, 4).await;
+    let link = PromptContent::FileLink { path: plain.into() };
+    window.remote.prompt(session.clone(), vec![link]).unwrap();
+    assert_eq!(
+        next(&mut window.backend).await,
+        BackendEvent::Update {
+            session,
+            update: AgentUpdate::Failed(WHY.into()),
+        }
+    );
+    assert!(side.git.calls().is_empty());
+    assert_eq!(side.backend.calls().len(), 1);
+}

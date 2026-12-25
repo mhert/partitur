@@ -166,26 +166,14 @@ impl HostedSession {
     }
 }
 
-/// The session `event` is about.
-pub(super) fn session_of(event: &BackendEvent) -> &SessionId {
-    match event {
-        BackendEvent::SessionCreated { session, .. }
-        | BackendEvent::SessionLoaded { session, .. }
-        | BackendEvent::Update { session, .. }
-        | BackendEvent::SessionClosed { session, .. }
-        | BackendEvent::RequestFailed { session, .. }
-        | BackendEvent::ToolReported { session, .. } => session,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
     use partitur_core::testing::{Call, RecordingBackend, RecordingReply, at};
     use partitur_core::{
-        AgentUpdate, BackendId, BackendSessionId, ConfigId, ConfigValueId, PartiturTool, PeerTool,
-        PermissionId, PermissionOptionId, PromptContent, SessionSetup, ToolRole,
+        BackendId, BackendSessionId, ConfigId, ConfigValueId, PartiturTool, PeerTool, PermissionId,
+        PermissionOptionId, PromptContent, SessionSetup, ToolRole,
     };
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -400,46 +388,6 @@ mod tests {
             },
         ] {
             assert_eq!(reported.try_recv().unwrap(), report);
-        }
-    }
-
-    #[test]
-    fn every_event_names_its_session() {
-        let session = SessionId::new();
-        let request = RequestId(1);
-        let error = SessionFailure::AgentExited;
-
-        for event in [
-            BackendEvent::SessionCreated {
-                request,
-                session: session.clone(),
-                backend_session: BackendSessionId::new("b-1"),
-                config: Vec::new(),
-            },
-            BackendEvent::SessionLoaded {
-                request,
-                session: session.clone(),
-                config: Vec::new(),
-            },
-            BackendEvent::Update {
-                session: session.clone(),
-                update: AgentUpdate::TurnStarted,
-            },
-            BackendEvent::SessionClosed {
-                session: session.clone(),
-                error: error.clone(),
-            },
-            BackendEvent::RequestFailed {
-                request,
-                session: session.clone(),
-                error,
-            },
-            BackendEvent::ToolReported {
-                session: session.clone(),
-                tool: PartiturTool::Peers(PeerTool::ListSessions),
-            },
-        ] {
-            assert_eq!(session_of(&event), &session);
         }
     }
 }

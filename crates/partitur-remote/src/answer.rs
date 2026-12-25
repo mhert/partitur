@@ -1,8 +1,9 @@
-//! What the laptop is answered to its requests of git and of the files.
+//! What a request of git or of the files is answered when no port answers it.
 //!
 //! Every request gets exactly one answer, whatever happens to it: one that a port does not take,
-//! one that is not for the host to answer, and one whose answer cannot be sent each get an error
-//! for every query, so that nothing on the laptop waits for good.
+//! one that is not for a host to answer, one whose answer cannot be sent and one whose host is
+//! gone each get an error for every query, so that nothing in the app waits for good. Both sides
+//! make their errors here, so a request fails in the same way on either.
 
 use std::error::Error as _;
 
@@ -20,30 +21,31 @@ const TOO_LARGE: &str = "the answer is too large to send";
 const NOT_HERE: &str = "the projects' settings and the kept pictures are not on a host";
 
 /// The answer to `count` queries git did not take, because of `error`.
-pub(super) fn git_refused(request: GitRequestId, count: usize, error: &GitError) -> Answer {
-    Answer::Git(GitEvent::Answered {
+pub(crate) fn git_refused(request: GitRequestId, count: usize, error: &GitError) -> GitEvent {
+    GitEvent::Answered {
         request,
         answers: vec![Err(error.clone()); count],
-    })
+    }
 }
 
 /// The answer to steps git did not take, because of `error`: none was run.
-pub(super) fn git_not_run(request: GitRequestId, error: GitError) -> Answer {
-    Answer::Git(GitEvent::Ran {
+pub(crate) fn git_not_run(request: GitRequestId, error: GitError) -> GitEvent {
+    GitEvent::Ran {
         request,
         done: 0,
         result: Err(error),
-    })
+    }
 }
 
 /// The answer to `queries` when one of them is about what the laptop keeps itself, the settings
 /// of its projects and the pictures of its sessions; `None` when all are the host's to answer.
-/// Such a request is refused as a whole, since the laptop does not send one.
-pub(super) fn files_refused(request: FilesRequestId, queries: &[FilesQuery]) -> Option<Answer> {
+/// Such a request is refused as a whole: the laptop does not send one, and a host that gets one
+/// all the same does not run it.
+pub(crate) fn files_refused(request: FilesRequestId, queries: &[FilesQuery]) -> Option<FilesEvent> {
     queries
         .iter()
         .any(is_the_laptops)
-        .then(|| files_unavailable(request, queries.len(), NOT_HERE))
+        .then(|| files_failed(request, queries.len(), &unavailable(NOT_HERE)))
 }
 
 fn is_the_laptops(query: &FilesQuery) -> bool {
@@ -58,11 +60,20 @@ fn is_the_laptops(query: &FilesQuery) -> bool {
     }
 }
 
-fn files_unavailable(request: FilesRequestId, count: usize, why: &str) -> Answer {
-    Answer::Files(FilesEvent::Answered {
+/// The answer to `count` queries of the files that did not run, because of `error`.
+pub(crate) fn files_failed(
+    request: FilesRequestId,
+    count: usize,
+    error: &FilesError,
+) -> FilesEvent {
+    FilesEvent::Answered {
         request,
-        answers: vec![Err(FilesError::Unavailable(why.to_owned())); count],
-    })
+        answers: vec![Err(error.clone()); count],
+    }
+}
+
+fn unavailable(why: &str) -> FilesError {
+    FilesError::Unavailable(why.to_owned())
 }
 
 /// `answer` as it goes over its stream. One with more than `limit` bytes, or that is not text, as
@@ -71,7 +82,7 @@ fn files_unavailable(request: FilesRequestId, count: usize, why: &str) -> Answer
 /// # Errors
 ///
 /// Returns the [`FrameError`] of the replacement when that cannot be sent either.
-pub(super) fn framed(answer: &Answer, limit: u32) -> Result<Vec<u8>, FrameError> {
+pub(crate) fn framed(answer: &Answer, limit: u32) -> Result<Vec<u8>, FrameError> {
     encode(answer, limit).or_else(|error| {
         let why = match error {
             FrameError::TooLarge { .. } => TOO_LARGE.to_owned(),
@@ -87,18 +98,18 @@ pub(super) fn framed(answer: &Answer, limit: u32) -> Result<Vec<u8>, FrameError>
 /// The answer to the same request as `answer` that fails each of its queries.
 fn failed(answer: &Answer, why: &str) -> Answer {
     match answer {
-        Answer::Git(GitEvent::Answered { request, answers }) => git_refused(
+        Answer::Git(GitEvent::Answered { request, answers }) => Answer::Git(git_refused(
             *request,
             answers.len(),
             &GitError::Unavailable(why.to_owned()),
-        ),
+        )),
         Answer::Git(GitEvent::Ran { request, done, .. }) => Answer::Git(GitEvent::Ran {
             request: *request,
             done: *done,
             result: Err(GitError::Unavailable(why.to_owned())),
         }),
         Answer::Files(FilesEvent::Answered { request, answers }) => {
-            files_unavailable(*request, answers.len(), why)
+            Answer::Files(files_failed(*request, answers.len(), &unavailable(why)))
         }
     }
 }
@@ -235,10 +246,10 @@ mod tests {
         ] {
             assert_eq!(
                 files_refused(request, &[FilesQuery::Read(at("/w/a")), theirs]),
-                Some(Answer::Files(FilesEvent::Answered {
+                Some(FilesEvent::Answered {
                     request,
                     answers: vec![refused(), refused()],
-                }))
+                })
             );
         }
         assert_eq!(

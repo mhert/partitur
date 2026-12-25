@@ -9,10 +9,7 @@ use tokio::task::JoinError;
 
 use crate::frame::FrameError;
 use crate::hello::HelloError;
-
-/// The most characters of a reason that are sent or logged. The other side's version, which it
-/// may hold, is as long as that side likes.
-const MAX_REASON: usize = 500;
+use crate::reason::reason;
 
 /// Why a connection ended.
 #[derive(Debug, Error)]
@@ -45,17 +42,9 @@ pub(super) enum Ended {
 }
 
 impl Ended {
-    /// The reason in words: the error and each error that caused it, joined by colons. What JSON
-    /// that was not understood says is left out, since it quotes the message.
+    /// The [reason](reason) in words.
     pub(super) fn reason(&self) -> String {
-        let mut text = self.to_string();
-        let mut cause = self.source();
-        while let Some(source) = cause.filter(|source| !source.is::<serde_json::Error>()) {
-            text.push_str(": ");
-            text.push_str(&source.to_string());
-            cause = source.source();
-        }
-        text.chars().take(MAX_REASON).collect()
+        reason(self)
     }
 }
 

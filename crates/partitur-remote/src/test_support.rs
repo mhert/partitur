@@ -1,18 +1,30 @@
 //! What the tests of a connection share: two sides joined over real loopback sockets, a laptop
-//! that speaks the messages itself, and a limit on how long a test waits.
+//! that speaks the messages itself, in-memory ports for a host to serve, and a limit on how long
+//! a test waits.
 #![allow(clippy::unwrap_used)]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use partitur_core::SessionId;
+use futures::channel::mpsc::{UnboundedSender, unbounded};
+use partitur_core::testing::{
+    MemoryFiles, MemoryGit, RecordingBackend, RecordingReply, at, single_claude,
+};
+use partitur_core::{
+    Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
+    FilesEvent, GitEvent, HostFacts, HtmlOffer, MachinePath, PartiturTool, PeerTool, PermissionId,
+    PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup, ToolCall, ToolNotes,
+};
 use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use tokio::sync::oneshot;
 
 use crate::endpoint::{Certificate, SERVER_NAME, ServerIdentity, client_endpoint, server_endpoint};
 use crate::frame::{MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
+use crate::host::HostPorts;
 use crate::message::{Answer, Lane};
 
 /// What `work` gives. A test whose work hangs fails here instead of holding up the suite.
@@ -137,6 +149,162 @@ impl Stream {
             .unwrap()
             .unwrap()
     }
+}
+
+/// A [`RecordingBackend`] that tells on which thread it was dropped.
+struct WatchedBackend {
+    inner: RecordingBackend,
+    dropped: Option<oneshot::Sender<Option<String>>>,
+}
+
+impl Drop for WatchedBackend {
+    fn drop(&mut self) {
+        let thread = std::thread::current().name().map(str::to_owned);
+        if let Some(dropped) = self.dropped.take() {
+            let _ = dropped.send(thread);
+        }
+    }
+}
+
+impl Backend for WatchedBackend {
+    fn new_session(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        backend: &BackendId,
+        cwd: &MachinePath,
+        setup: SessionSetup,
+    ) -> Result<(), BackendError> {
+        self.inner
+            .new_session(request, session, backend, cwd, setup)
+    }
+
+    fn load_session(
+        &self,
+        request: RequestId,
+        session: SessionId,
+        backend: &BackendId,
+        backend_session: &BackendSessionId,
+        cwd: &MachinePath,
+        setup: SessionSetup,
+    ) -> Result<(), BackendError> {
+        self.inner
+            .load_session(request, session, backend, backend_session, cwd, setup)
+    }
+
+    fn prompt(&self, session: SessionId, content: Vec<PromptContent>) -> Result<(), BackendError> {
+        self.inner.prompt(session, content)
+    }
+
+    fn cancel(&self, session: SessionId) -> Result<(), BackendError> {
+        self.inner.cancel(session)
+    }
+
+    fn close_session(&self, session: SessionId) -> Result<(), BackendError> {
+        self.inner.close_session(session)
+    }
+
+    fn set_config(
+        &self,
+        session: SessionId,
+        option: &ConfigId,
+        value: &ConfigValueId,
+    ) -> Result<(), BackendError> {
+        self.inner.set_config(session, option, value)
+    }
+
+    fn respond_permission(
+        &self,
+        session: SessionId,
+        permission: PermissionId,
+        option: Option<PermissionOptionId>,
+    ) -> Result<(), BackendError> {
+        self.inner.respond_permission(session, permission, option)
+    }
+}
+
+/// The test's hold on the ports made for one connection.
+pub(crate) struct Side {
+    pub(crate) backend: RecordingBackend,
+    pub(crate) git: MemoryGit,
+    pub(crate) files: MemoryFiles,
+    pub(crate) notes: ToolNotes,
+    pub(crate) html: HtmlOffer,
+    pub(crate) events: UnboundedSender<BackendEvent>,
+    pub(crate) git_events: UnboundedSender<GitEvent>,
+    pub(crate) files_events: UnboundedSender<FilesEvent>,
+    pub(crate) calls: UnboundedSender<ToolCall>,
+    /// Gets the name of the thread the backend was dropped on.
+    pub(crate) dropped: oneshot::Receiver<Option<String>>,
+}
+
+impl Side {
+    pub(crate) fn report(&self, event: BackendEvent) {
+        self.events.unbounded_send(event).unwrap();
+    }
+
+    /// Lets the session's agent call a tool. Returns the call's reply.
+    pub(crate) fn call(&self, session: &SessionId) -> Arc<RecordingReply> {
+        let reply = RecordingReply::new();
+        self.calls
+            .unbounded_send(ToolCall {
+                session: session.clone(),
+                tool: PartiturTool::Peers(PeerTool::ListSessions),
+                reply: reply.clone(),
+            })
+            .unwrap();
+        reply
+    }
+}
+
+pub(crate) fn facts() -> HostFacts {
+    let (backends, default) = single_claude();
+    HostFacts {
+        home: Some(at("/home/pc")),
+        temp_dirs: vec![at("/tmp")],
+        backends,
+        default,
+    }
+}
+
+/// In-memory ports and the test's hold on them.
+pub(crate) fn ports() -> (HostPorts, Side) {
+    let backend = RecordingBackend::new();
+    let (git, files) = (MemoryGit::new(), MemoryFiles::new());
+    let (notes, html) = (ToolNotes::default(), HtmlOffer::default());
+    let (events, backend_events) = unbounded();
+    let (git_sender, git_events) = unbounded();
+    let (files_sender, files_events) = unbounded();
+    let (calls, tool_calls) = unbounded();
+    let (dropping, dropped) = oneshot::channel();
+    let ports = HostPorts {
+        backend: Box::new(WatchedBackend {
+            inner: backend.clone(),
+            dropped: Some(dropping),
+        }),
+        git: Box::new(git.clone()),
+        files: Box::new(files.clone()),
+        notes: notes.clone(),
+        html: html.clone(),
+        facts: facts(),
+        backend_events,
+        git_events,
+        files_events,
+        tool_calls,
+    };
+    let side = Side {
+        backend,
+        git,
+        files,
+        notes,
+        html,
+        events,
+        git_events: git_sender,
+        files_events: files_sender,
+        calls,
+        dropped,
+    };
+    (ports, side)
 }
 
 /// Waits until `done` holds, for what a fake records without telling anybody.

@@ -168,6 +168,18 @@ pub(crate) enum Answer {
     Files(FilesEvent),
 }
 
+/// The session `event` is about.
+pub(crate) fn session_of(event: &BackendEvent) -> &SessionId {
+    match event {
+        BackendEvent::SessionCreated { session, .. }
+        | BackendEvent::SessionLoaded { session, .. }
+        | BackendEvent::Update { session, .. }
+        | BackendEvent::SessionClosed { session, .. }
+        | BackendEvent::RequestFailed { session, .. }
+        | BackendEvent::ToolReported { session, .. } => session,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -175,7 +187,7 @@ mod tests {
     use std::fmt::Debug;
 
     use partitur_core::testing::at;
-    use partitur_core::{AgentUpdate, ToolRole};
+    use partitur_core::{AgentUpdate, PeerTool, SessionFailure, ToolRole};
     use serde::de::DeserializeOwned;
 
     use super::*;
@@ -323,6 +335,46 @@ mod tests {
         }
         for answer in every_answer() {
             assert_survives(answer).await;
+        }
+    }
+
+    #[test]
+    fn every_event_names_its_session() {
+        let session = SessionId::new();
+        let request = RequestId(1);
+        let error = SessionFailure::AgentExited;
+
+        for event in [
+            BackendEvent::SessionCreated {
+                request,
+                session: session.clone(),
+                backend_session: BackendSessionId::new("b-1"),
+                config: Vec::new(),
+            },
+            BackendEvent::SessionLoaded {
+                request,
+                session: session.clone(),
+                config: Vec::new(),
+            },
+            BackendEvent::Update {
+                session: session.clone(),
+                update: AgentUpdate::TurnStarted,
+            },
+            BackendEvent::SessionClosed {
+                session: session.clone(),
+                error: error.clone(),
+            },
+            BackendEvent::RequestFailed {
+                request,
+                session: session.clone(),
+                error,
+            },
+            BackendEvent::ToolReported {
+                session: session.clone(),
+                tool: PartiturTool::Peers(PeerTool::ListSessions),
+            },
+        ] {
+            assert_eq!(session_of(&event), &session);
         }
     }
 }

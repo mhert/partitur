@@ -3,114 +3,25 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use futures::channel::mpsc::{UnboundedSender, unbounded};
-use partitur_core::testing::{
-    Call, GitOp, MemoryFiles, MemoryGit, RecordingBackend, RecordingReply, at, single_claude,
-};
+use partitur_core::testing::{Call, GitOp, at};
 use partitur_core::{
-    AgentUpdate, BackendError, BackendId, BackendSessionId, ConfigId, ConfigValueId, Diff,
-    DiffLine, FileDiff, FileStatus, FilesAnswer, FilesError, FilesQuery, FilesRequestId, GitAnswer,
-    GitError, GitQuery, GitRequestId, GitStep, Hunk, LineKind, MachinePath, PartiturTool, PeerTool,
-    PermissionId, PermissionOptionId, ProjectId, PromptContent, RequestId, SessionFailure,
-    SessionId, SessionSetup, StopReason, ToolCallId, ToolContent, ToolKind, ToolRole,
+    AgentUpdate, BackendError, BackendId, BackendSessionId, Diff, DiffLine, FileDiff, FileStatus,
+    FilesAnswer, FilesError, FilesQuery, FilesRequestId, GitAnswer, GitError, GitQuery,
+    GitRequestId, GitStep, Hunk, LineKind, PartiturTool, PeerTool, PermissionId,
+    PermissionOptionId, ProjectId, PromptContent, RequestId, SessionFailure, SessionId,
+    SessionSetup, StopReason, ToolCallId, ToolContent, ToolKind, ToolRole,
 };
 use quinn::ConnectionError;
 use thiserror::Error;
-use tokio::sync::oneshot;
 
 use super::*;
 use crate::hello::HelloError;
 use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
-use crate::test_support::{Pair, Stream, TestLaptop, accepted, pair, until, within};
+use crate::test_support::{
+    Pair, Side, Stream, TestLaptop, accepted, facts, pair, ports, until, within,
+};
 
 const VERSION: &str = "0.9.0";
-
-/// A [`RecordingBackend`] that tells on which thread it was dropped.
-struct WatchedBackend {
-    inner: RecordingBackend,
-    dropped: Option<oneshot::Sender<Option<String>>>,
-}
-
-impl Drop for WatchedBackend {
-    fn drop(&mut self) {
-        let thread = std::thread::current().name().map(str::to_owned);
-        if let Some(dropped) = self.dropped.take() {
-            let _ = dropped.send(thread);
-        }
-    }
-}
-
-impl Backend for WatchedBackend {
-    fn new_session(
-        &self,
-        request: RequestId,
-        session: SessionId,
-        backend: &BackendId,
-        cwd: &MachinePath,
-        setup: SessionSetup,
-    ) -> Result<(), BackendError> {
-        self.inner
-            .new_session(request, session, backend, cwd, setup)
-    }
-
-    fn load_session(
-        &self,
-        request: RequestId,
-        session: SessionId,
-        backend: &BackendId,
-        backend_session: &BackendSessionId,
-        cwd: &MachinePath,
-        setup: SessionSetup,
-    ) -> Result<(), BackendError> {
-        self.inner
-            .load_session(request, session, backend, backend_session, cwd, setup)
-    }
-
-    fn prompt(&self, session: SessionId, content: Vec<PromptContent>) -> Result<(), BackendError> {
-        self.inner.prompt(session, content)
-    }
-
-    fn cancel(&self, session: SessionId) -> Result<(), BackendError> {
-        self.inner.cancel(session)
-    }
-
-    fn close_session(&self, session: SessionId) -> Result<(), BackendError> {
-        self.inner.close_session(session)
-    }
-
-    fn set_config(
-        &self,
-        session: SessionId,
-        option: &ConfigId,
-        value: &ConfigValueId,
-    ) -> Result<(), BackendError> {
-        self.inner.set_config(session, option, value)
-    }
-
-    fn respond_permission(
-        &self,
-        session: SessionId,
-        permission: PermissionId,
-        option: Option<PermissionOptionId>,
-    ) -> Result<(), BackendError> {
-        self.inner.respond_permission(session, permission, option)
-    }
-}
-
-/// The test's hold on the ports made for one connection.
-struct Side {
-    backend: RecordingBackend,
-    git: MemoryGit,
-    files: MemoryFiles,
-    notes: ToolNotes,
-    html: HtmlOffer,
-    events: UnboundedSender<BackendEvent>,
-    git_events: UnboundedSender<GitEvent>,
-    files_events: UnboundedSender<FilesEvent>,
-    calls: UnboundedSender<ToolCall>,
-    /// Gets the name of the thread the backend was dropped on.
-    dropped: oneshot::Receiver<Option<String>>,
-}
 
 impl Side {
     /// Waits until the ports were dropped, which the thread of the connections must not do.
@@ -118,73 +29,6 @@ impl Side {
         let thread = within(self.dropped).await.unwrap();
         assert_ne!(thread.as_deref(), Some(THREAD_NAME));
     }
-
-    fn report(&self, event: BackendEvent) {
-        self.events.unbounded_send(event).unwrap();
-    }
-
-    /// Lets the session's agent call a tool. Returns the call's reply.
-    fn call(&self, session: &SessionId) -> Arc<RecordingReply> {
-        let reply = RecordingReply::new();
-        self.calls
-            .unbounded_send(ToolCall {
-                session: session.clone(),
-                tool: list_sessions(),
-                reply: reply.clone(),
-            })
-            .unwrap();
-        reply
-    }
-}
-
-fn facts() -> HostFacts {
-    let (backends, default) = single_claude();
-    HostFacts {
-        home: Some(at("/home/pc")),
-        temp_dirs: vec![at("/tmp")],
-        backends,
-        default,
-    }
-}
-
-/// In-memory ports and the test's hold on them.
-fn ports() -> (HostPorts, Side) {
-    let backend = RecordingBackend::new();
-    let (git, files) = (MemoryGit::new(), MemoryFiles::new());
-    let (notes, html) = (ToolNotes::default(), HtmlOffer::default());
-    let (events, backend_events) = unbounded();
-    let (git_sender, git_events) = unbounded();
-    let (files_sender, files_events) = unbounded();
-    let (calls, tool_calls) = unbounded();
-    let (dropping, dropped) = oneshot::channel();
-    let ports = HostPorts {
-        backend: Box::new(WatchedBackend {
-            inner: backend.clone(),
-            dropped: Some(dropping),
-        }),
-        git: Box::new(git.clone()),
-        files: Box::new(files.clone()),
-        notes: notes.clone(),
-        html: html.clone(),
-        facts: facts(),
-        backend_events,
-        git_events,
-        files_events,
-        tool_calls,
-    };
-    let side = Side {
-        backend,
-        git,
-        files,
-        notes,
-        html,
-        events,
-        git_events: git_sender,
-        files_events: files_sender,
-        calls,
-        dropped,
-    };
-    (ports, side)
 }
 
 /// Why ports do not start in a test, and the cause of that.

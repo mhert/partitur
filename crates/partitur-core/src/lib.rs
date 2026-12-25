@@ -27,6 +27,7 @@ mod jump;
 mod link_opener;
 mod link_target;
 mod linkify;
+mod listeners;
 mod machine_path;
 mod notifications;
 mod notifier;

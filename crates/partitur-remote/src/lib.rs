@@ -7,11 +7,14 @@
 //! over one QUIC connection: a control stream, one stream per session, and one stream for each
 //! answer of git or of a file read. Every message is JSON behind its length.
 
+mod answer;
 mod endpoint;
 mod frame;
 mod hello;
 mod host;
+mod laptop;
 mod message;
+mod reason;
 #[cfg(test)]
 mod test_support;
 
@@ -20,3 +23,4 @@ pub use endpoint::{
     ServeError, ServerIdentity,
 };
 pub use host::{HostPorts, Server};
+pub use laptop::{HostAddress, RemoteHost, Sinks};

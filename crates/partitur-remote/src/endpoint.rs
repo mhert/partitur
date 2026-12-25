@@ -266,13 +266,6 @@ pub(crate) fn server_endpoint(
 ///
 /// Returns [`ConnectError::Certificate`] when the certificate cannot be used, and
 /// [`ConnectError::Socket`] when no socket can be opened.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the laptop's side will connect to its host with it"
-    )
-)]
 pub(crate) fn client_endpoint(
     host: LoopbackAddr,
     certificate: &Certificate,

@@ -15,7 +15,6 @@
 //! When the connection ends, for whatever reason, its tasks are ended first and then its
 //! adapters are dropped, which ends the agents. Nothing is kept for a laptop that comes back.
 
-mod answer;
 mod ended;
 mod session;
 #[cfg(test)]
@@ -41,12 +40,13 @@ use serde::de::DeserializeOwned;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinSet, spawn_blocking};
 
+use crate::answer;
 use crate::endpoint::{LoopbackAddr, ServeError, ServerIdentity, server_endpoint};
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
-use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost};
+use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
 use ended::Ended;
-use session::{HostedSession, session_of};
+use session::HostedSession;
 
 /// The name of the thread the connections are served on.
 const THREAD_NAME: &str = "remote-host";
@@ -385,16 +385,16 @@ impl Served {
             ToHost::GitQuery { request, queries } => {
                 let count = queries.len();
                 if let Err(error) = self.ports.git.query(request, queries) {
-                    self.answer(answer::git_refused(request, count, &error));
+                    self.answer(Answer::Git(answer::git_refused(request, count, &error)));
                 }
             }
             ToHost::GitRun { request, steps } => {
                 if let Err(error) = self.ports.git.run(request, steps) {
-                    self.answer(answer::git_not_run(request, error));
+                    self.answer(Answer::Git(answer::git_not_run(request, error)));
                 }
             }
             ToHost::Files { request, queries } => match answer::files_refused(request, &queries) {
-                Some(refused) => self.answer(refused),
+                Some(refused) => self.answer(Answer::Files(refused)),
                 None => self.ports.files.query(request, queries),
             },
         }
