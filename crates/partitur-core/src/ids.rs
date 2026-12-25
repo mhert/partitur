@@ -127,6 +127,10 @@ string_id!(
     ConfigValueId
 );
 string_id!(
+    /// Names another machine that runs agents for this Partitur.
+    HostId
+);
+string_id!(
     /// Identifies one choice offered in a permission request.
     PermissionOptionId
 );
@@ -401,6 +405,7 @@ mod tests {
         assert_eq!(ConfigId::new("model").to_string(), "model");
         assert_eq!(ConfigValueId::new("fast").to_string(), "fast");
         assert_eq!(PermissionOptionId::new("allow").to_string(), "allow");
+        assert_eq!(HostId::new("pc").to_string(), "pc");
         assert_eq!(BackendSessionId::new("s-1").as_str(), "s-1");
         assert_eq!(RepositoryId::try_from("api").unwrap().to_string(), "api");
     }

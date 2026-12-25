@@ -26,6 +26,8 @@
 //! [`ProjectSettingsFile`](crate::ProjectSettingsFile) port.
 //!
 //! [`MemorySearch`] records each query it is asked and answers none.
+//!
+//! [`at`] and [`at_host`] name a path on this computer and on another machine.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -56,6 +58,7 @@ mod attachments;
 mod config_file;
 mod files;
 mod notifier;
+mod paths;
 mod project_settings_file;
 mod search;
 mod updates;
@@ -66,6 +69,7 @@ pub use config_file::{ConfigCall, ScriptedConfigFile};
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
 pub use notifier::{NotifierCall, RecordingNotifier};
+pub use paths::{at, at_host};
 pub use project_settings_file::{ProjectSettingsCall, ScriptedProjectSettingsFile};
 pub use search::MemorySearch;
 pub use updates::RecordingUpdates;

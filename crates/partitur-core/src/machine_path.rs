@@ -1,0 +1,449 @@
+//! A path together with the machine it is on, so that a path of one machine is never used on
+//! another.
+//!
+//! The folders and files of a project are on the [`Machine`] that runs its agents, git and file
+//! reads, and the same path may hold something else on another machine. A [`MachinePath`] keeps
+//! both. It is joined, compared and shortened as a path is, and the result stays on the same
+//! machine; paths of two machines are never equal and never lie in one another.
+//!
+//! The plain path inside is handed out by [`MachinePath::on`] only, to a caller that names the
+//! machine it works on: the adapters that read files and run git and agents there, and what opens
+//! files of that machine. The core's own rules read it with [`MachinePath::as_path`], since the
+//! core can do no input or output with it. [`MachinePath::display`] gives the text to show, which
+//! is not for opening anything.
+//!
+//! Files that are always this computer's, such as the data folder, attachments and the
+//! configuration, stay plain paths. So does a path an agent or the user wrote, until it is joined
+//! onto the folder it is meant in.
+
+use std::ffi::OsStr;
+use std::fmt;
+use std::path::{Display, Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::ids::HostId;
+
+/// A machine that runs agents, git and file reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Machine {
+    /// The computer Partitur's window runs on.
+    Local,
+    /// Another machine, by its name.
+    Host(HostId),
+}
+
+impl fmt::Display for Machine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Local => f.write_str("this computer"),
+            Self::Host(host) => host.fmt(f),
+        }
+    }
+}
+
+/// A path was asked for on a machine it is not on.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{} is on {}, not on {asked}", path.display(), path.machine())]
+pub struct WrongMachine {
+    /// The path, with the machine it is on.
+    pub path: MachinePath,
+    /// The machine it was asked for on.
+    pub asked: Machine,
+}
+
+/// A path on one [`Machine`].
+///
+/// ```
+/// use partitur_core::{Machine, MachinePath};
+///
+/// let folder = MachinePath::local("/work/shop");
+/// let file = folder.join("src/main.rs");
+///
+/// assert_eq!(file.display().to_string(), "/work/shop/src/main.rs");
+/// assert!(file.starts_with(&folder));
+/// assert!(file.on(&Machine::Local).is_ok());
+/// ```
+///
+/// Nothing reads, runs or opens it without naming the machine:
+///
+/// ```no_run
+/// # use partitur_core::{Machine, MachinePath};
+/// # let path = MachinePath::local("/work/shop");
+/// let text = std::fs::read(path.on(&Machine::Local)?);
+/// # Ok::<(), partitur_core::WrongMachine>(())
+/// ```
+///
+/// ```compile_fail
+/// # use partitur_core::{Machine, MachinePath};
+/// # let path = MachinePath::local("/work/shop");
+/// let text = std::fs::read(&path);
+/// # Ok::<(), partitur_core::WrongMachine>(())
+/// ```
+///
+/// ```no_run
+/// # use partitur_core::{Machine, MachinePath};
+/// # let path = MachinePath::local("/work/shop");
+/// std::process::Command::new("ls").arg(path.on(&Machine::Local)?);
+/// # Ok::<(), partitur_core::WrongMachine>(())
+/// ```
+///
+/// ```compile_fail
+/// # use partitur_core::{Machine, MachinePath};
+/// # let path = MachinePath::local("/work/shop");
+/// std::process::Command::new("ls").arg(&path);
+/// # Ok::<(), partitur_core::WrongMachine>(())
+/// ```
+///
+/// ```no_run
+/// # use partitur_core::{Machine, MachinePath};
+/// # let path = MachinePath::local("/work/shop");
+/// let plain: &std::path::Path = path.on(&Machine::Local)?;
+/// # Ok::<(), partitur_core::WrongMachine>(())
+/// ```
+///
+/// ```compile_fail
+/// # use partitur_core::{Machine, MachinePath};
+/// # let path = MachinePath::local("/work/shop");
+/// let plain: &std::path::Path = &path;
+/// # Ok::<(), partitur_core::WrongMachine>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MachinePath {
+    machine: Machine,
+    path: PathBuf,
+}
+
+impl MachinePath {
+    /// `path` on `machine`.
+    pub fn new(machine: Machine, path: impl Into<PathBuf>) -> Self {
+        Self {
+            machine,
+            path: path.into(),
+        }
+    }
+
+    /// `path` on this computer.
+    pub fn local(path: impl Into<PathBuf>) -> Self {
+        Self {
+            machine: Machine::Local,
+            path: path.into(),
+        }
+    }
+
+    /// The machine the path is on.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// The plain path, for use on `machine`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WrongMachine`] when the path is on another machine.
+    pub fn on(&self, machine: &Machine) -> Result<&Path, WrongMachine> {
+        if self.machine == *machine {
+            Ok(&self.path)
+        } else {
+            Err(WrongMachine {
+                path: self.clone(),
+                asked: machine.clone(),
+            })
+        }
+    }
+
+    /// `path` below this one, on the same machine; an absolute `path` replaces this one, as
+    /// [`Path::join`] does.
+    #[must_use]
+    pub fn join(&self, path: impl AsRef<Path>) -> Self {
+        self.beside(self.path.join(path))
+    }
+
+    /// The folder the path is in, `None` for a root.
+    #[must_use]
+    pub fn parent(&self) -> Option<Self> {
+        self.path.parent().map(|parent| self.beside(parent))
+    }
+
+    /// The last part of the path, `None` when it ends in a root or `..`.
+    pub fn file_name(&self) -> Option<&OsStr> {
+        self.path.file_name()
+    }
+
+    /// Whether the path is `base` or lies in it, on the same machine.
+    pub fn starts_with(&self, base: &Self) -> bool {
+        self.machine == base.machine && self.path.starts_with(&base.path)
+    }
+
+    /// What follows `base` in the path, `None` when the path does not lie in `base` or is on
+    /// another machine.
+    #[must_use]
+    pub fn strip_prefix(&self, base: &Self) -> Option<Self> {
+        if self.machine != base.machine {
+            return None;
+        }
+        let rest = self.path.strip_prefix(&base.path).ok()?;
+        Some(self.beside(rest))
+    }
+
+    /// The path as text to show, as [`Path::display`] gives it.
+    pub fn display(&self) -> Display<'_> {
+        self.path.display()
+    }
+
+    /// The plain path, for the core's own rules about paths, which touch no file. A path they
+    /// make from it is put back on this machine with [`beside`](Self::beside).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the stored projects and sessions take it up next")
+    )]
+    pub(crate) fn as_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Another `path` on this one's machine.
+    pub(crate) fn beside(&self, path: impl Into<PathBuf>) -> Self {
+        Self {
+            machine: self.machine.clone(),
+            path: path.into(),
+        }
+    }
+}
+
+/// How a [`MachinePath`] is kept, for `#[serde(with = "stored")]`: as its plain text, which is
+/// read back as a path on this computer. Like `PathBuf`'s own form, it is an error for a path
+/// that is not UTF-8, which is never written changed.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the stored projects and sessions take it up next")
+)]
+pub(crate) mod stored {
+    use std::path::PathBuf;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Machine, MachinePath};
+
+    /// Writes `path` as its plain text.
+    pub(crate) fn serialize<S: Serializer>(
+        path: &MachinePath,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        path.path.serialize(serializer)
+    }
+
+    /// Reads plain text as a path on this computer.
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<MachinePath, D::Error> {
+        PathBuf::deserialize(deserializer).map(read)
+    }
+
+    /// The path a stored `path` stands for.
+    fn read(path: PathBuf) -> MachinePath {
+        MachinePath {
+            machine: Machine::Local,
+            path,
+        }
+    }
+
+    /// The same for a path that may be missing.
+    pub(crate) mod option {
+        use std::path::PathBuf;
+
+        use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+        use super::super::MachinePath;
+
+        /// Writes the plain text of `path`, or null without one.
+        #[expect(
+            clippy::ref_option,
+            reason = "serde calls it with a reference to the field"
+        )]
+        pub(crate) fn serialize<S: Serializer>(
+            path: &Option<MachinePath>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            path.as_ref().map(|path| &path.path).serialize(serializer)
+        }
+
+        /// Reads plain text as a path on this computer, and null as none.
+        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<MachinePath>, D::Error> {
+            Ok(Option::<PathBuf>::deserialize(deserializer)?.map(super::read))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::collections::HashSet;
+    use std::fmt;
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Serialize};
+
+    use super::*;
+    use crate::ids::HostId;
+    use crate::testing::{at, at_host};
+
+    fn pc() -> Machine {
+        Machine::Host(HostId::new("pc"))
+    }
+
+    #[test]
+    fn a_path_is_read_on_its_own_machine() {
+        assert_eq!(at("/w/a").on(&Machine::Local), Ok(Path::new("/w/a")));
+        assert_eq!(at_host("pc", "/w/a").on(&pc()), Ok(Path::new("/w/a")));
+    }
+
+    #[test]
+    fn a_path_is_refused_on_another_machine() {
+        let error = at_host("pc", "/w/a").on(&Machine::Local).unwrap_err();
+        assert_eq!(error.to_string(), "/w/a is on pc, not on this computer");
+        let error = at("/w/a").on(&pc()).unwrap_err();
+        assert_eq!(error.to_string(), "/w/a is on this computer, not on pc");
+        assert!(
+            at_host("pc", "/w/a")
+                .on(&Machine::Host(HostId::new("mac")))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_path_names_its_machine() {
+        assert_eq!(at("/w").machine(), &Machine::Local);
+        assert_eq!(at_host("pc", "/w").machine(), &pc());
+    }
+
+    #[test]
+    fn the_same_folder_on_two_machines_is_two_paths() {
+        assert_ne!(at("/w"), at_host("pc", "/w"));
+        let both = HashSet::from([at("/w"), at_host("pc", "/w"), at("/w")]);
+        assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn joining_keeps_the_machine() {
+        assert_eq!(at_host("pc", "/w").join("a"), at_host("pc", "/w/a"));
+        assert_eq!(at_host("pc", "/w").join("/b"), at_host("pc", "/b"));
+    }
+
+    #[test]
+    fn another_path_beside_one_is_on_its_machine() {
+        assert_eq!(at_host("pc", "/w").beside("/x"), at_host("pc", "/x"));
+        assert_eq!(at("/w").beside("x"), at("x"));
+    }
+
+    #[test]
+    fn the_parent_keeps_the_machine() {
+        assert_eq!(at_host("pc", "/w/a").parent(), Some(at_host("pc", "/w")));
+        assert_eq!(at("/").parent(), None);
+    }
+
+    #[test]
+    fn a_path_has_the_name_of_its_last_part() {
+        assert_eq!(at("/w/a.rs").file_name(), Some("a.rs".as_ref()));
+        assert_eq!(at("/").file_name(), None);
+    }
+
+    #[test]
+    fn a_prefix_counts_only_on_the_same_machine() {
+        assert!(at("/w/a").starts_with(&at("/w")));
+        assert!(!at("/w/a").starts_with(&at("/x")));
+        assert!(!at("/w/a").starts_with(&at_host("pc", "/w")));
+        let rest = at("/w/a").strip_prefix(&at("/w")).unwrap();
+        assert_eq!(rest.display().to_string(), "a");
+        assert_eq!(
+            at_host("pc", "/w/a").strip_prefix(&at_host("pc", "/w")),
+            Some(at_host("pc", "a"))
+        );
+        assert_eq!(at("/w/a").strip_prefix(&at_host("pc", "/w")), None);
+        assert_eq!(at("/w/a").strip_prefix(&at("/x")), None);
+    }
+
+    #[test]
+    fn the_core_reads_a_path_whatever_its_machine() {
+        assert_eq!(at_host("pc", "/w/a").as_path(), Path::new("/w/a"));
+    }
+
+    /// What a stored value with paths looks like.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Kept {
+        #[serde(with = "stored")]
+        path: MachinePath,
+        #[serde(with = "stored::option")]
+        other: Option<MachinePath>,
+    }
+
+    #[test]
+    fn a_stored_path_is_its_plain_text() {
+        for (kept, json) in [
+            (
+                Kept {
+                    path: at("/w"),
+                    other: None,
+                },
+                r#"{"path":"/w","other":null}"#,
+            ),
+            (
+                Kept {
+                    path: at("/w"),
+                    other: Some(at("/x")),
+                },
+                r#"{"path":"/w","other":"/x"}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&kept).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Kept>(json).unwrap(), kept);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_text_is_not_stored_changed() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let odd = at(OsStr::from_bytes(b"/w/a\xff"));
+        let path = Kept {
+            path: odd.clone(),
+            other: None,
+        };
+        assert!(serde_json::to_string(&path).is_err());
+        let other = Kept {
+            path: at("/w"),
+            other: Some(odd),
+        };
+        assert!(serde_json::to_string(&other).is_err());
+    }
+
+    /// Compiles only while [`MachinePath`] implements none of these traits: with one of them,
+    /// the `_` is ambiguous.
+    #[test]
+    fn nothing_reads_a_path_past_its_machine() {
+        trait Leaks<Marker> {
+            fn check() {}
+        }
+        impl<T: ?Sized> Leaks<()> for T {}
+        struct Paths;
+        struct Text;
+        struct Derefs;
+        struct Plain;
+        struct Made;
+        struct Written;
+        struct Read;
+        impl<T: ?Sized + AsRef<Path>> Leaks<Paths> for T {}
+        impl<T: ?Sized + fmt::Display> Leaks<Text> for T {}
+        impl<T: ?Sized + std::ops::Deref> Leaks<Derefs> for T {}
+        impl<T: Into<PathBuf>> Leaks<Plain> for T {}
+        impl<T: From<PathBuf>> Leaks<Made> for T {}
+        impl<T: ?Sized + Serialize> Leaks<Written> for T {}
+        impl<T: serde::de::DeserializeOwned> Leaks<Read> for T {}
+
+        <MachinePath as Leaks<_>>::check();
+    }
+}

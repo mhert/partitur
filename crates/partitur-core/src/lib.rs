@@ -25,6 +25,7 @@ mod jump;
 mod link_opener;
 mod link_target;
 mod linkify;
+mod machine_path;
 mod notifications;
 mod notifier;
 mod notify_event;
@@ -99,7 +100,7 @@ pub use git::{
 pub use git_card::{GitCardView, LiveGit, head_label};
 pub use history_marks::HistoryMarks;
 pub use ids::{
-    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId,
+    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, HostId,
     InvalidBackendId, InvalidRepositoryId, PermissionId, PermissionOptionId, ProjectId, ProposalId,
     QuestionId, RepositoryId, RequestId, ReviewId, SessionId, ToolCallId,
 };
@@ -108,6 +109,7 @@ pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_conten
 pub use link_opener::{LinkOpener, LinkOpenerError};
 pub use link_target::{FileTarget, LinkTarget, classify, file_uri_path};
 pub use linkify::linkify;
+pub use machine_path::{Machine, MachinePath, WrongMachine};
 pub use notifications::FocusRule;
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
 pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
