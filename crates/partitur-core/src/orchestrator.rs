@@ -179,7 +179,8 @@ pub(crate) struct PathDecision {
 
 impl PathCheck {
     /// The check of a call of `kind` naming `locations`, from an orchestrator working in
-    /// `cwd` whose children work in the worktrees `worktrees`.
+    /// `cwd` whose children work in the worktrees `worktrees`. The locations are paths of the
+    /// machine `cwd` is on, so a worktree on another one is left out: nothing named lies in it.
     pub(crate) fn new(
         kind: ToolKind,
         locations: &[PathBuf],
@@ -190,7 +191,12 @@ impl PathCheck {
             kind,
             locations: locations.to_vec(),
             cwd: cwd.clone(),
-            worktrees: worktrees.iter().copied().cloned().collect(),
+            worktrees: worktrees
+                .iter()
+                .filter(|worktree| worktree.machine() == cwd.machine())
+                .copied()
+                .cloned()
+                .collect(),
         }
     }
 
@@ -1765,34 +1771,69 @@ Repositories:
     fn facts_are_found_by_the_path_as_written() {
         let root = Path::new(if cfg!(windows) { r"C:\w" } else { "/w" });
         let worktree = root.join("api");
-        let written = worktree.join("./a.rs");
-        let check = path_check(
-            ToolKind::Read,
-            std::slice::from_ref(&written),
-            root,
-            &[&worktree],
-        );
         let fact = |path: &Path| ResolvedPath {
             given: at(path),
             canonical: Some(at(path.components().collect::<PathBuf>())),
             is_symlink: false,
             present: true,
         };
-        let reads = |facts: &[ResolvedPath]| {
+        for (spelling, plain) in [("./a.rs", "a.rs"), ("src/", "src")] {
+            let written = worktree.join(spelling);
+            let check = path_check(
+                ToolKind::Read,
+                std::slice::from_ref(&written),
+                root,
+                &[&worktree],
+            );
+            let reads = |facts: &[ResolvedPath]| {
+                check
+                    .check(facts, &SessionContext::default())
+                    .reads_in_worktrees
+            };
+
+            // `Path` calls the two spellings equal, but only one was asked about.
+            let respelled = [fact(&worktree), fact(&worktree.join(plain))];
+            assert!(!reads(&respelled), "{spelling}");
+            assert!(reads(&[fact(&worktree), fact(&written)]), "{spelling}");
+            assert!(
+                check
+                    .paths()
+                    .iter()
+                    .any(|path| path.as_path().as_os_str() == written.as_os_str()),
+                "{spelling}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_worktree_on_another_machine_lets_nothing_be_read() {
+        let root = Path::new(if cfg!(windows) { r"C:\w" } else { "/w" });
+        let (worktree, file) = (root.join("api"), root.join("api/a.rs"));
+        let reads = |worktree: MachinePath| {
+            let check = PathCheck::new(
+                ToolKind::Read,
+                std::slice::from_ref(&file),
+                &at(root),
+                &[&worktree],
+            );
+            let facts: Vec<ResolvedPath> = check
+                .paths()
+                .into_iter()
+                .map(|path| ResolvedPath {
+                    canonical: Some(path.clone()),
+                    given: path,
+                    is_symlink: false,
+                    present: true,
+                })
+                .collect();
             check
-                .check(facts, &SessionContext::default())
+                .check(&facts, &SessionContext::default())
                 .reads_in_worktrees
         };
 
-        // `Path` calls the two spellings equal, but only one was asked about.
-        assert!(!reads(&[fact(&worktree), fact(&worktree.join("a.rs"))]));
-        assert!(reads(&[fact(&worktree), fact(&written)]));
-        assert!(
-            check
-                .paths()
-                .iter()
-                .any(|path| path.as_path().as_os_str() == written.as_os_str())
-        );
+        assert!(reads(at(&worktree)));
+        // The same folder of this computer is not the child's worktree.
+        assert!(!reads(at_host("pc", &worktree)));
     }
 
     #[test]
