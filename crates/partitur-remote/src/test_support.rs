@@ -5,6 +5,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -27,11 +28,23 @@ use crate::hello::{HelloError, greet};
 use crate::host::HostPorts;
 use crate::message::{Answer, Lane};
 
-/// What `work` gives. A test whose work hangs fails here instead of holding up the suite.
+/// Whether a wait of any test ran out already.
+static RAN_OUT: AtomicBool = AtomicBool::new(false);
+
+/// What `work` gives. A test whose work hangs fails here instead of holding up the suite. After
+/// the first that did, the others wait only briefly: the run has failed, and when the host does
+/// not answer at all, nearly every test would wait to the end.
 pub(crate) async fn within<T>(work: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(10), work)
-        .await
-        .unwrap()
+    let limit = if RAN_OUT.load(Ordering::Relaxed) {
+        Duration::from_millis(200)
+    } else {
+        Duration::from_secs(10)
+    };
+    let done = tokio::time::timeout(limit, work).await;
+    if done.is_err() {
+        RAN_OUT.store(true, Ordering::Relaxed);
+    }
+    done.unwrap()
 }
 
 /// Drops `value` on a thread of its own, for a drop that waits. What it returns resolves when
