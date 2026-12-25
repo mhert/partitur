@@ -1,21 +1,24 @@
 //! What the tests of a connection share: two sides joined over real loopback sockets, a laptop
-//! that speaks the messages itself, in-memory ports for a host to serve, and a limit on how long
-//! a test waits.
+//! that speaks the messages itself, a host that serves in-memory ports, the app's channels, and a
+//! limit on how long a test waits.
 #![allow(clippy::unwrap_used)]
 
 use std::net::SocketAddr;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use futures::channel::mpsc::{UnboundedSender, unbounded};
+use futures::StreamExt;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_core::testing::{
     MemoryFiles, MemoryGit, RecordingBackend, RecordingReply, at, single_claude,
 };
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
-    FilesEvent, GitEvent, HostFacts, HtmlOffer, MachinePath, PartiturTool, PeerTool, PermissionId,
-    PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup, ToolCall, ToolNotes,
+    FilesEvent, GitEvent, HostEvent, HostFacts, HtmlOffer, MachinePath, PartiturTool, PeerTool,
+    PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup, ToolCall,
+    ToolNotes,
 };
 use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use serde::Serialize;
@@ -25,8 +28,12 @@ use tokio::sync::oneshot;
 use crate::endpoint::{Certificate, SERVER_NAME, ServerIdentity, client_endpoint, server_endpoint};
 use crate::frame::{MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
-use crate::host::HostPorts;
+use crate::host::{HostPorts, Server};
+use crate::laptop::Sinks;
 use crate::message::{Answer, Lane};
+
+/// The version both sides run.
+pub(crate) const VERSION: &str = "0.9.0";
 
 /// Whether a wait of any test ran out already.
 static RAN_OUT: AtomicBool = AtomicBool::new(false);
@@ -57,6 +64,37 @@ pub(crate) fn dropping<T: Send + 'static>(value: T) -> oneshot::Receiver<()> {
         let _ = done.send(());
     });
     dropped
+}
+
+/// What a test uses and whose drop waits for a thread to end. A test that is done with it does
+/// not wait for that, so a drop that hangs fails only the tests that are about it, which use
+/// [`dropped`](Self::dropped).
+pub(crate) struct Held<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Held<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(Some(value))
+    }
+
+    /// Drops the value and waits until that is done.
+    pub(crate) async fn dropped(mut self) {
+        within(dropping(self.0.take())).await.unwrap();
+    }
+}
+
+impl<T: Send + 'static> Deref for Held<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl<T: Send + 'static> Drop for Held<T> {
+    fn drop(&mut self) {
+        let value = self.0.take();
+        std::thread::spawn(move || drop(value));
+    }
 }
 
 /// What each end makes of one attempt to connect.
@@ -340,4 +378,90 @@ pub(crate) async fn until(done: impl Fn() -> bool) {
         }
     })
     .await;
+}
+
+/// A host with in-memory ports.
+pub(crate) struct TestHost {
+    pub(crate) server: Held<Server>,
+    pub(crate) identity: ServerIdentity,
+    sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
+}
+
+impl TestHost {
+    pub(crate) fn start() -> Self {
+        let (told, sides) = tokio::sync::mpsc::unbounded_channel();
+        let make = move || {
+            let (ports, side) = ports();
+            told.send(side).unwrap();
+            Ok::<HostPorts, std::io::Error>(ports)
+        };
+        let identity = ServerIdentity::generate().unwrap();
+        let listen = "127.0.0.1:0".parse().unwrap();
+        let version = VERSION.parse().unwrap();
+        Self {
+            server: Held::new(Server::start(listen, &identity, version, make).unwrap()),
+            identity,
+            sides,
+        }
+    }
+
+    /// The test's hold on the ports made for the next connection.
+    pub(crate) async fn side(&mut self) -> Side {
+        within(self.sides.recv()).await.unwrap()
+    }
+}
+
+/// What the app is told, as it comes out of its channels.
+pub(crate) struct Told {
+    pub(crate) backend: UnboundedReceiver<BackendEvent>,
+    pub(crate) git: UnboundedReceiver<GitEvent>,
+    pub(crate) files: UnboundedReceiver<FilesEvent>,
+    pub(crate) calls: UnboundedReceiver<ToolCall>,
+    pub(crate) hosts: UnboundedReceiver<HostEvent>,
+}
+
+/// The app's channels.
+pub(crate) fn sinks() -> (Sinks, Told) {
+    let (backend_sink, backend) = unbounded();
+    let (git_sink, git) = unbounded();
+    let (files_sink, files) = unbounded();
+    let (calls_sink, calls) = unbounded();
+    let (hosts_sink, hosts) = unbounded();
+    let sinks = Sinks {
+        backend: backend_sink,
+        git: git_sink,
+        files: files_sink,
+        calls: calls_sink,
+        hosts: hosts_sink,
+    };
+    let told = Told {
+        backend,
+        git,
+        files,
+        calls,
+        hosts,
+    };
+    (sinks, told)
+}
+
+pub(crate) async fn next<T>(from: &mut UnboundedReceiver<T>) -> T {
+    within(from.next()).await.unwrap()
+}
+
+/// All that waits in `from`.
+pub(crate) fn drained<T>(from: &mut UnboundedReceiver<T>) -> Vec<T> {
+    std::iter::from_fn(|| from.try_recv().ok()).collect()
+}
+
+pub(crate) fn claude() -> BackendId {
+    BackendId::try_from("claude").unwrap()
+}
+
+pub(crate) fn created(session: &SessionId, request: u64) -> BackendEvent {
+    BackendEvent::SessionCreated {
+        request: RequestId(request),
+        session: session.clone(),
+        backend_session: BackendSessionId::new("b-1"),
+        config: Vec::new(),
+    }
 }

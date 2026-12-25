@@ -14,7 +14,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use partitur_core::{
-    HostEvent, HostFacts, HostId, HtmlOffer, Machine, SessionId, ToolCall, ToolNotes, Version,
+    FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, SessionId, ToolCall, ToolNotes,
+    Version,
 };
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
@@ -130,7 +131,7 @@ impl Connector {
         let _ = self.sinks.hosts.unbounded_send(event);
     }
 
-    /// Gives the app `ending`.
+    /// Gives the app `ending`, or the one a picture was read for.
     fn give(&self, ending: Ending) {
         match ending {
             Ending::Backend(event) => {
@@ -140,7 +141,13 @@ impl Connector {
                 let _ = self.sinks.git.unbounded_send(event);
             }
             Ending::Files(event) => {
-                let _ = self.sinks.files.unbounded_send(event);
+                let FilesEvent::Answered { request, .. } = &event;
+                let reader = locked(&self.state).reader_of(*request);
+                if let Some(reader) = reader {
+                    reader.read(event);
+                } else {
+                    let _ = self.sinks.files.unbounded_send(event);
+                }
             }
         }
     }

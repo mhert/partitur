@@ -9,7 +9,10 @@
 //! not connected and a session that is not live are refused without a message. Everything else
 //! ends with exactly one event, also when the message cannot be sent and when the connection is
 //! lost. What is open is kept in one [`HostState`], which the methods and the thread share. It is
-//! changed before anybody is told, and its lock is never held while the app is told something.
+//! changed before anybody is told, and its lock is never held while anybody is told something.
+//!
+//! The picture of a [`read_image`](RemoteHost::read_image) is no event, since the app did not ask
+//! for it. Whoever did is told instead, also exactly once.
 //!
 //! The connection is made once. After its loss, which comes last of all as a
 //! [`HostEvent::Lost`], every command is refused, and nothing connects again.
@@ -30,8 +33,8 @@ use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
     Files, FilesError, FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitEvent, GitQuery,
     GitRequestId, GitStep, HostEvent, HostId, HtmlOffer, Machine, MachinePath, NotConnected,
-    PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup, ToolCall,
-    ToolNotes, Version, WrongMachine,
+    PermissionId, PermissionOptionId, PictureBytes, PromptContent, RequestId, SessionId,
+    SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
 };
 use tokio::sync::mpsc;
 
@@ -39,7 +42,7 @@ use crate::answer::{files_failed, files_refused};
 use crate::endpoint::{Certificate, ConnectError, LoopbackAddr, client_endpoint};
 use crate::message::{OpeningId, SessionCommand, ToHost};
 use connection::Connector;
-use state::{GitAsk, HostState};
+use state::{GitAsk, HostState, PictureReader};
 
 /// How long connecting may take, the hello and the host's facts included. QUIC itself gives up a
 /// silent address only after its idle limit.
@@ -281,6 +284,31 @@ impl RemoteHost {
         state.asked_files(request, queries.clone());
         self.order(Order::Request(ToHost::Files { request, queries }));
         Ok(())
+    }
+
+    /// Asks the host for the picture `source`, as [`FilesQuery::ReadImage`] does. The app is told
+    /// nothing. `then` gets the picture, or why there is none, exactly once: before this returns
+    /// when the host cannot be asked, else on the connection's thread, and before the
+    /// [`HostEvent::Lost`] of a connection that is lost meanwhile.
+    ///
+    /// `then` must not hold a [`RemoteHost`]: dropping the last one waits for the thread that
+    /// `then` runs on.
+    pub(crate) fn read_image(
+        &self,
+        request: FilesRequestId,
+        source: MachinePath,
+        then: impl FnOnce(Result<PictureBytes, FilesError>) + Send + 'static,
+    ) {
+        let checked = self.check([&source]).map_err(FilesError::from);
+        match checked.and_then(|()| Ok(self.connected()?)) {
+            Ok(mut state) => {
+                let queries = vec![FilesQuery::ReadImage(source)];
+                state.asked_files(request, queries.clone());
+                state.reads_for(request, PictureReader::new(then));
+                self.order(Order::Request(ToHost::Files { request, queries }));
+            }
+            Err(error) => then(Err(error)),
+        }
     }
 }
 

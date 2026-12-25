@@ -1,57 +1,25 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::net::{SocketAddr, UdpSocket};
-use std::ops::Deref;
 
-use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::UnboundedReceiver;
 use partitur_core::testing::{Call, GitCall, at, at_host};
 use partitur_core::{
     AgentUpdate, FilesAnswer, GitAnswer, HostFacts, PartiturTool, PeerTool, PictureBytes,
     ProjectId, SessionFailure, ToolRole,
 };
 use quinn::{Connection, Endpoint};
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::endpoint::{ServerIdentity, server_endpoint};
 use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
 use crate::hello::greet;
-use crate::host::{HostPorts, Server};
 use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
-use crate::test_support::{Side, Stream, accepted, dropping, facts, pair, ports, until, within};
-
-const VERSION: &str = "0.9.0";
-
-/// What a test uses and whose drop waits for a thread to end. A test that is done with it does
-/// not wait for that, so a drop that hangs fails only the tests that are about it, which use
-/// [`dropped`](Self::dropped).
-struct Held<T: Send + 'static>(Option<T>);
-
-impl<T: Send + 'static> Held<T> {
-    fn new(value: T) -> Self {
-        Self(Some(value))
-    }
-
-    /// Drops the value and waits until that is done.
-    async fn dropped(mut self) {
-        within(dropping(self.0.take())).await.unwrap();
-    }
-}
-
-impl<T: Send + 'static> Deref for Held<T> {
-    type Target = T;
-
-    fn deref(&self) -> &T {
-        self.0.as_ref().unwrap()
-    }
-}
-
-impl<T: Send + 'static> Drop for Held<T> {
-    fn drop(&mut self) {
-        let value = self.0.take();
-        std::thread::spawn(move || drop(value));
-    }
-}
+use crate::test_support::{
+    Held, Side, Stream, TestHost, Told, VERSION, accepted, claude, created, drained, facts, next,
+    pair, sinks, until, within,
+};
 
 /// The app's end: a connection to the host `pc`, and what it feeds into the app's channels.
 struct Window {
@@ -64,6 +32,8 @@ struct Window {
     calls: UnboundedReceiver<ToolCall>,
     hosts: UnboundedReceiver<HostEvent>,
 }
+
+type ReadPicture = Result<PictureBytes, FilesError>;
 
 /// What a connection is made with, but for the host's address.
 struct Setup {
@@ -87,27 +57,23 @@ impl Default for Setup {
 impl Setup {
     /// Starts to connect to the host at `address` that shows the certificate of `identity`.
     fn connect(self, address: SocketAddr, identity: &ServerIdentity) -> Window {
-        let (backend_sink, backend) = unbounded();
-        let (git_sink, git) = unbounded();
-        let (files_sink, files) = unbounded();
-        let (calls_sink, calls) = unbounded();
-        let (hosts_sink, hosts) = unbounded();
+        let (sinks, told) = sinks();
         let to = HostAddress {
             host: HostId::new("pc"),
             address: address.try_into().unwrap(),
             certificate: identity.certificate().clone(),
         };
-        let sinks = Sinks {
-            backend: backend_sink,
-            git: git_sink,
-            files: files_sink,
-            calls: calls_sink,
-            hosts: hosts_sink,
-        };
         let version = self.version.parse().unwrap();
         let (notes, html) = (self.notes.clone(), self.html.clone());
         let remote =
             RemoteHost::connect_within(to, version, notes, html, sinks, self.limit).unwrap();
+        let Told {
+            backend,
+            git,
+            files,
+            calls,
+            hosts,
+        } = told;
         Window {
             remote: Held::new(remote),
             notes: self.notes,
@@ -119,15 +85,6 @@ impl Setup {
             hosts,
         }
     }
-}
-
-async fn next<T>(from: &mut UnboundedReceiver<T>) -> T {
-    within(from.next()).await.unwrap()
-}
-
-/// All that waits in `from`.
-fn drained<T>(from: &mut UnboundedReceiver<T>) -> Vec<T> {
-    std::iter::from_fn(|| from.try_recv().ok()).collect()
 }
 
 impl Window {
@@ -170,27 +127,27 @@ impl Window {
         Git::query(&*self.remote, GitRequestId(request), queries)
     }
 
+    /// Reads the picture `source` with request 7. What is told comes with whether the state was
+    /// unlocked meanwhile.
+    fn read_image(&self, source: MachinePath) -> oneshot::Receiver<(ReadPicture, bool)> {
+        let (told, read) = oneshot::channel();
+        let state = Arc::clone(&self.remote.0.state);
+        self.remote
+            .read_image(FilesRequestId(7), source, move |picture| {
+                let unlocked = state.try_lock().is_ok();
+                told.send((picture, unlocked)).unwrap();
+            });
+        read
+    }
+
     fn read(&self, request: u64) {
         let queries = vec![FilesQuery::Read(at_host("pc", "/w/a"))];
         Files::query(&*self.remote, FilesRequestId(request), queries);
     }
 }
 
-fn claude() -> BackendId {
-    BackendId::try_from("claude").unwrap()
-}
-
 fn go() -> Vec<PromptContent> {
     vec![PromptContent::Text("go".into())]
-}
-
-fn created(session: &SessionId, request: u64) -> BackendEvent {
-    BackendEvent::SessionCreated {
-        request: RequestId(request),
-        session: session.clone(),
-        backend_session: BackendSessionId::new("b-1"),
-        config: Vec::new(),
-    }
 }
 
 fn text(session: &SessionId, text: &str) -> BackendEvent {
@@ -216,35 +173,11 @@ fn not_connected(error: &impl ToString) -> bool {
     error.to_string() == "pc is not connected"
 }
 
-/// A host with in-memory ports.
-struct TestHost {
-    server: Held<Server>,
-    identity: ServerIdentity,
-    sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
-}
-
 impl TestHost {
-    fn start() -> Self {
-        let (told, sides) = tokio::sync::mpsc::unbounded_channel();
-        let make = move || {
-            let (ports, side) = ports();
-            told.send(side).unwrap();
-            Ok::<HostPorts, std::io::Error>(ports)
-        };
-        let identity = ServerIdentity::generate().unwrap();
-        let listen = "127.0.0.1:0".parse().unwrap();
-        let version = VERSION.parse().unwrap();
-        Self {
-            server: Held::new(Server::start(listen, &identity, version, make).unwrap()),
-            identity,
-            sides,
-        }
-    }
-
     async fn connected(&mut self, setup: Setup) -> (Window, Side) {
         let mut window = setup.connect(self.server.address(), &self.identity);
         window.connected().await;
-        (window, within(self.sides.recv()).await.unwrap())
+        (window, self.side().await)
     }
 }
 
@@ -502,24 +435,12 @@ async fn an_address_nothing_can_listen_on_is_lost_at_once() {
 #[tokio::test]
 async fn a_host_may_have_any_name() {
     let identity = ServerIdentity::generate().unwrap();
-    let (backend, _backend) = unbounded();
-    let (git, _git) = unbounded();
-    let (files, _files) = unbounded();
-    let (calls, _calls) = unbounded();
-    let (hosts, mut events) = unbounded();
+    let (sinks, mut told) = sinks();
     let to = HostAddress {
         host: HostId::new("p\0c"),
         address: "127.0.0.1:0".parse().unwrap(),
         certificate: identity.certificate().clone(),
     };
-    let sinks = Sinks {
-        backend,
-        git,
-        files,
-        calls,
-        hosts,
-    };
-
     let version = VERSION.parse().unwrap();
     let _remote = RemoteHost::connect(
         to,
@@ -530,7 +451,7 @@ async fn a_host_may_have_any_name() {
     )
     .unwrap();
 
-    let lost = next(&mut events).await;
+    let lost = next(&mut told.hosts).await;
     assert!(
         matches!(&lost, HostEvent::Lost { host, .. } if *host == HostId::new("p\0c")),
         "{lost:?}"
@@ -970,6 +891,99 @@ async fn what_the_laptop_keeps_is_not_asked_of_a_host() {
 }
 
 #[tokio::test]
+async fn a_picture_is_told_to_who_asked_for_it_alone() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    side.files.add_file("/w/a.png", "pixels");
+
+    for (name, expected) in [
+        ("/w/a.png", Ok(PictureBytes::new(b"pixels".to_vec()))),
+        (
+            "/w/gone.png",
+            Err(FilesError::Image(
+                "cannot show /w/gone.png: no such file".into(),
+            )),
+        ),
+    ] {
+        let read = window.read_image(at_host("pc", name));
+        until(|| side.files.waiting() == 1).await;
+        assert_eq!(
+            side.files.queries().last(),
+            Some(&FilesQuery::ReadImage(at(name)))
+        );
+        for event in side.files.answer() {
+            side.files_events.unbounded_send(event).unwrap();
+        }
+        assert_eq!(within(read).await.unwrap(), (expected, true));
+    }
+
+    assert_eq!(drained(&mut window.files), []);
+}
+
+#[tokio::test]
+async fn a_picture_that_cannot_be_asked_for_is_told_at_once() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+
+    let wrong = WrongMachine {
+        path: at("/w/a.png"),
+        asked: Machine::Host(HostId::new("pc")),
+    };
+    let mut read = window.read_image(at("/w/a.png"));
+    let refused = (Err(FilesError::WrongMachine(wrong)), true);
+    assert_eq!(read.try_recv().unwrap(), refused);
+
+    host.server.dropped().await;
+    window.lost().await;
+    let mut read = window.read_image(at_host("pc", "/w/a.png"));
+    let lost = NotConnected(HostId::new("pc"));
+    let refused = (Err(FilesError::NotConnected(lost)), true);
+    assert_eq!(read.try_recv().unwrap(), refused);
+
+    assert_eq!(side.files.queries(), []);
+    assert_eq!(drained(&mut window.files), []);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_picture_is_told_as_an_error() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let picture = || Ok(FilesAnswer::ImageRead(PictureBytes::new(vec![1])));
+
+    for answers in [
+        vec![Ok(FilesAnswer::ImageKept("1-a.png".into()))],
+        vec![],
+        vec![picture(), picture()],
+    ] {
+        let read = window.read_image(at_host("pc", "/w/a.png"));
+        let request = FilesRequestId(7);
+        let answer = Answer::Files(FilesEvent::Answered { request, answers });
+        send_answer(&connection, &answer).await;
+
+        let (told, unlocked) = within(read).await.unwrap();
+        assert!(matches!(told, Err(FilesError::Unavailable(_))), "{told:?}");
+        assert!(unlocked);
+    }
+
+    assert_eq!(drained(&mut window.files), []);
+}
+
+#[tokio::test]
+async fn a_picture_is_told_before_its_host_is_lost() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let mut read = window.read_image(at_host("pc", "/w/a.png"));
+    until(|| side.files.waiting() == 1).await;
+
+    host.server.dropped().await;
+    window.lost().await;
+
+    let lost = FilesError::Unavailable("the connection to pc was lost".into());
+    assert_eq!(read.try_recv().unwrap(), (Err(lost), true));
+    assert_eq!(drained(&mut window.files), []);
+}
+
+#[tokio::test]
 async fn a_lost_connection_answers_everything_open() {
     const LOST: &str = "the connection to pc was lost";
     let mut host = TestHost::start();
@@ -1328,6 +1342,10 @@ async fn a_request_with_a_path_that_is_not_text_fails() {
             answers: vec![Err(FilesError::Unavailable(WHY.into()))],
         }
     );
+
+    let read = window.read_image(at_host("pc", OsStr::from_bytes(b"/w/\xff.png")));
+    let unsent = Err(FilesError::Unavailable(WHY.into()));
+    assert_eq!(within(read).await.unwrap(), (unsent, true));
 
     open(&mut window, &side, &session, 4).await;
     let link = PromptContent::FileLink { path: plain.into() };

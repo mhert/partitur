@@ -302,10 +302,6 @@ fn git_unfit<T>() -> Result<T, GitError> {
     Err(GitError::Unavailable(UNFIT.into()))
 }
 
-fn files_unfit() -> Result<FilesAnswer, FilesError> {
-    Err(FilesError::Unavailable(UNFIT.into()))
-}
-
 #[test]
 fn a_request_is_answered_once() {
     let mut state = connected();
@@ -352,7 +348,7 @@ fn an_answer_with_another_count_of_parts_fails_each_part() {
     state.asked_files(FilesRequestId(1), vec![FilesQuery::Read(at("/w/a"))]);
     assert_eq!(
         state.answered(files(1, Vec::new())),
-        Some(files(1, vec![files_unfit()]))
+        Some(files(1, vec![Err(files_unfit())]))
     );
 }
 
@@ -501,7 +497,7 @@ fn a_part_of_the_files_that_does_not_fit_its_query_fails_alone() {
             let last = if answer == fitting {
                 Ok(answer.clone())
             } else {
-                files_unfit()
+                Err(files_unfit())
             };
 
             assert_eq!(
@@ -542,7 +538,7 @@ fn nothing_answers_what_no_host_is_asked() {
 
         assert_eq!(
             state.answered(files(1, vec![Ok(answer)])),
-            Some(files(1, vec![files_unfit()]))
+            Some(files(1, vec![Err(files_unfit())]))
         );
     }
 }
@@ -732,4 +728,38 @@ fn a_prompt_that_cannot_be_sent_fails_its_session() {
         state.unsent_command(&session, &SessionCommand::Cancel, "too long"),
         None
     );
+}
+
+#[test]
+fn the_reader_of_a_picture_is_known_until_the_picture_ends() {
+    let mut state = connected();
+    let request = FilesRequestId(1);
+    state.reads_for(request, PictureReader::new(|_| {}));
+
+    assert!(state.reader_of(FilesRequestId(2)).is_none());
+    let reader = state.reader_of(request);
+    assert_eq!(format!("{reader:?}"), "Some(PictureReader)");
+    assert!(state.reader_of(request).is_none());
+}
+
+#[test]
+fn a_reader_gets_the_picture_or_why_there_is_none() {
+    let picture = || PictureBytes::new(vec![1]);
+    let gone = || FilesError::Image("no such file".into());
+    for (answers, expected) in [
+        (vec![Ok(FilesAnswer::ImageRead(picture()))], Ok(picture())),
+        (vec![Err(gone())], Err(gone())),
+        (vec![Ok(FilesAnswer::Read(None))], Err(files_unfit())),
+        (vec![], Err(files_unfit())),
+    ] {
+        let (told, read) = std::sync::mpsc::channel();
+        let reader = PictureReader::new(move |picture| told.send(picture).unwrap());
+
+        reader.read(FilesEvent::Answered {
+            request: FilesRequestId(1),
+            answers,
+        });
+
+        assert_eq!(read.try_recv(), Ok(expected));
+    }
 }

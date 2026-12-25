@@ -10,13 +10,16 @@
 //!
 //! All that is open ends once: with what the host reports, with an error when it could not be
 //! sent, or with the connection, whose loss [`HostState::lose`] turns into one event for each.
+//! The end of a request that only reads a picture is not for the app but for the
+//! [`PictureReader`] kept with it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 use partitur_core::{
     AgentUpdate, BackendEvent, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId,
-    GitAnswer, GitError, GitEvent, GitQuery, GitRequestId, HostId, PartiturTool, RequestId,
-    SessionFailure, SessionId,
+    GitAnswer, GitError, GitEvent, GitQuery, GitRequestId, HostId, PartiturTool, PictureBytes,
+    RequestId, SessionFailure, SessionId,
 };
 
 use crate::answer::{files_failed, git_not_run, git_refused};
@@ -126,25 +129,56 @@ fn files_fits(query: &FilesQuery, answer: &FilesAnswer) -> bool {
     }
 }
 
+fn files_unfit() -> FilesError {
+    FilesError::Unavailable(UNFIT.to_owned())
+}
+
 /// `event`, with an error for each part of it that does not fit its query.
 fn files_fitted(queries: &[FilesQuery], event: FilesEvent) -> FilesEvent {
     let FilesEvent::Answered { request, answers } = event;
-    let unfit = || FilesError::Unavailable(UNFIT.to_owned());
     if answers.len() != queries.len() {
         tracing::warn!(%request, "a host's answer does not fit its request");
-        return files_failed(request, queries.len(), &unfit());
+        return files_failed(request, queries.len(), &files_unfit());
     }
     let answers = queries.iter().zip(answers);
     let answers = answers.map(|(query, answer)| match answer {
         Ok(answer) if !files_fits(query, &answer) => {
             tracing::warn!(%request, "a host's answer is of another kind than its query");
-            Err(unfit())
+            Err(files_unfit())
         }
         answer => answer,
     });
     FilesEvent::Answered {
         request,
         answers: answers.collect(),
+    }
+}
+
+/// What gets a picture that a host reads, or why there is none.
+pub(super) struct PictureReader(Box<dyn FnOnce(Result<PictureBytes, FilesError>) + Send>);
+
+impl PictureReader {
+    pub(super) fn new(
+        then: impl FnOnce(Result<PictureBytes, FilesError>) + Send + 'static,
+    ) -> Self {
+        Self(Box::new(then))
+    }
+
+    /// Hands on what `event`, the last of the picture's request, brings. Nobody may hold the
+    /// state meanwhile.
+    pub(super) fn read(self, event: FilesEvent) {
+        let FilesEvent::Answered { mut answers, .. } = event;
+        self.0(match answers.pop() {
+            Some(Ok(FilesAnswer::ImageRead(picture))) => Ok(picture),
+            Some(Err(error)) => Err(error),
+            _ => Err(files_unfit()),
+        });
+    }
+}
+
+impl fmt::Debug for PictureReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PictureReader")
     }
 }
 
@@ -176,6 +210,8 @@ pub(super) struct HostState {
     git: BTreeMap<GitRequestId, GitAsk>,
     /// The open requests of the files, and what each asks.
     files: BTreeMap<FilesRequestId, Vec<FilesQuery>>,
+    /// Those of them that read a picture for somebody else than the app.
+    pictures: BTreeMap<FilesRequestId, PictureReader>,
 }
 
 impl HostState {
@@ -188,6 +224,7 @@ impl HostState {
             sessions: HashMap::new(),
             git: BTreeMap::new(),
             files: BTreeMap::new(),
+            pictures: BTreeMap::new(),
         }
     }
 
@@ -318,6 +355,17 @@ impl HostState {
     /// The host is asked `queries` of the files.
     pub(super) fn asked_files(&mut self, request: FilesRequestId, queries: Vec<FilesQuery>) {
         self.files.insert(request, queries);
+    }
+
+    /// The picture that `request` of the files reads is for `reader`.
+    pub(super) fn reads_for(&mut self, request: FilesRequestId, reader: PictureReader) {
+        self.pictures.insert(request, reader);
+    }
+
+    /// Who gets what `request` of the files, which has just ended, brought; `None` when that is
+    /// the app.
+    pub(super) fn reader_of(&mut self, request: FilesRequestId) -> Option<PictureReader> {
+        self.pictures.remove(&request)
     }
 
     /// Closes the request `answer` is of. Returns what the app is told: `None` when no such
