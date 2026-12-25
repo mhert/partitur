@@ -26,16 +26,18 @@ use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
 use crate::clock::Clock as _;
+use crate::host::{HostEvent, HostFacts};
 use crate::ids::ProposalId;
 use crate::ids::{
-    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
-    ProjectId, QuestionId, ReviewId, SessionId,
+    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, HostId, PermissionId,
+    PermissionOptionId, ProjectId, QuestionId, ReviewId, SessionId,
 };
 use crate::orchestrator::{rejection_prompt, settings_prompt};
+use crate::project::Project;
 use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
-use crate::session::{Scope, Status};
+use crate::session::{Scope, Session, Status};
 use crate::store::Store as _;
 use crate::testing::{
     Call, GitCall, MemoryStore, RecordingBackend, RecordingReply, settle, single_claude,
@@ -4698,31 +4700,236 @@ fn a_remote_childs_settings_are_about_its_hosts_backends() {
     assert_eq!(app.session(&child).unwrap().backend, backend_id("other"));
 }
 
-#[test]
-fn pending_settings_of_a_host_not_connected_at_load_move_no_child_to_another_backend() {
-    let project = remote_project();
-    let waiting = |title: &str, backend: &str| {
-        let mut session = stored_session(&project, title, 1);
-        session.pending_settings = Some(settings(backend, Some("opus"), None));
-        session
-    };
-    let (stays, leaves) = (waiting("stays", "claude"), waiting("leaves", "other"));
+/// The reasons approved settings were not applied, as the transcript of `session` tells them.
+fn not_applied_notices(store: &MemoryStore, session: &Session) -> Vec<String> {
+    store
+        .load_records(session.project.clone(), session.id.clone())
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record {
+            TranscriptRecord::Notice(text) if text.starts_with("settings not applied") => {
+                Some(text)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A stored session of `project` on `claude` with pending settings for `backend` and `opus`.
+fn stored_waiting(project: &Project, title: &str, backend: &str) -> Session {
+    let mut session = stored_session(project, title, 1);
+    session.pending_settings = Some(settings(backend, Some("opus"), None));
+    session
+}
+
+/// An app loaded over `store` that has only this computer's backend, `claude`, and no host.
+fn loaded(store: &MemoryStore) -> Fixture {
     let (backends, default) = single_claude();
+    fixture_on(store.clone(), backends, default)
+}
 
-    let fixture = fixture_on(
-        store_with(&project, &[stays.clone(), leaves.clone()]),
-        backends,
-        default,
-    );
+#[test]
+fn a_backend_change_approved_for_a_host_waits_from_load_until_the_host_is_connected() {
+    let project = remote_project();
+    let stays = stored_waiting(&project, "stays", "claude");
+    let leaves = stored_waiting(&project, "leaves", "other");
+    let store = store_with(&project, &[stays.clone(), leaves.clone()]);
 
-    let kept = fixture.app.session(&stays.id).unwrap();
-    assert_eq!(kept.pending_settings, None);
-    assert_eq!(kept.model, Some(value("opus")));
+    // Twice: settings that wait are still there after another start without the host.
+    for _ in 0..2 {
+        let fixture = loaded(&store);
+        let kept = fixture.app.session(&stays.id).unwrap();
+        assert_eq!(kept.pending_settings, None);
+        assert_eq!(kept.model, Some(value("opus")));
+        let waits = fixture.app.session(&leaves.id).unwrap();
+        assert_eq!(waits.pending_settings, leaves.pending_settings);
+        assert_eq!(waits.backend, backend_id("claude"));
+        assert_eq!(saved(&store, &project.id, &leaves.id), *waits);
+        assert_eq!(not_applied_notices(&store, &leaves), [""; 0]);
+    }
+
+    let mut fixture = loaded(&store);
+    connect_pc(&mut fixture.app, &["claude", "other"]);
+
+    let moved = fixture.app.session(&leaves.id).unwrap().clone();
+    assert_eq!(moved.backend, backend_id("other"));
+    assert_eq!(moved.model, Some(value("opus")));
+    assert_eq!(moved.pending_settings, None);
+    assert_eq!(saved(&store, &project.id, &leaves.id), moved);
+    assert_eq!(not_applied_notices(&store, &leaves), [""; 0]);
+}
+
+#[test]
+fn settings_that_waited_for_a_host_are_dropped_when_it_lacks_their_backend() {
+    let project = remote_project();
+    let leaves = stored_waiting(&project, "leaves", "other");
+    let store = store_with(&project, std::slice::from_ref(&leaves));
+    let mut fixture = loaded(&store);
+
+    connect_pc(&mut fixture.app, &["claude"]);
+
     let left = fixture.app.session(&leaves.id).unwrap();
     assert_eq!(left.pending_settings, None);
     assert_eq!(left.backend, backend_id("claude"));
-    let records = fixture.store.load_records(project.id, leaves.id).unwrap();
-    assert!(records.contains(&TranscriptRecord::Notice(
-        "settings not applied: pc is not connected".into()
-    )));
+    assert_eq!(
+        not_applied_notices(&store, &leaves),
+        ["settings not applied: backend \"other\" is not configured"]
+    );
+}
+
+/// Loses the host `pc` and then ends the agent of `session`, as the host's end makes it.
+fn lose_pc_with(family: &mut Family, session: &SessionId) {
+    lose_pc(&mut family.fixture.app);
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: session.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+}
+
+#[test]
+fn settings_approved_in_a_turn_the_lost_host_ended_apply_once_it_is_connected_again() {
+    let mut family = remote_family();
+    let child = family.child.clone();
+    approved_mid_turn(&mut family, &settings("other", None, None));
+
+    lose_pc_with(&mut family, &child);
+
+    let waits = family.fixture.app.session(&child).unwrap().clone();
+    assert_eq!(waits.backend, backend_id("remote"));
+    assert_eq!(waits.pending_settings, Some(settings("other", None, None)));
+    assert_eq!(not_applied_notices(&family.fixture.store, &waits), [""; 0]);
+
+    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+
+    let moved = family.fixture.app.session(&child).unwrap().clone();
+    assert_eq!(moved.backend, backend_id("other"));
+    assert_eq!(moved.pending_settings, None);
+    let records = records_of(&family, &child);
+    let calls = family.fixture.backend.calls().len();
+
+    // Applied once: the next connection finds nothing that waits.
+    lose_pc(&mut family.fixture.app);
+    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+
+    assert_eq!(*family.fixture.app.session(&child).unwrap(), moved);
+    assert_eq!(records_of(&family, &child), records);
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+}
+
+#[test]
+fn a_child_still_in_its_turn_when_its_host_connects_keeps_its_settings_until_the_turn_ends() {
+    let mut family = remote_family();
+    let child = family.child.clone();
+    approved_mid_turn(&mut family, &settings("other", None, None));
+
+    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+
+    let running = family.fixture.app.session(&child).unwrap();
+    assert_eq!(running.backend, backend_id("remote"));
+    assert_eq!(
+        running.pending_settings,
+        Some(settings("other", None, None))
+    );
+
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    let moved = family.fixture.app.session(&child).unwrap();
+    assert_eq!(moved.backend, backend_id("other"));
+    assert_eq!(moved.pending_settings, None);
+}
+
+#[test]
+fn a_connected_host_applies_only_the_settings_that_waited_for_it() {
+    let mut family = remote_family();
+    let child = family.child.clone();
+    let waiting = Some(settings("other", None, None));
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |changed| {
+            changed.pending_settings = waiting.clone();
+        })
+        .unwrap();
+
+    family.fixture.app.apply_host_event(HostEvent::Connected {
+        host: HostId::new("elsewhere"),
+        facts: HostFacts {
+            home: None,
+            temp_dirs: Vec::new(),
+            backends: Vec::new(),
+            default: backend_id("remote"),
+        },
+    });
+
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, waiting);
+    assert_eq!(session.backend, backend_id("remote"));
+}
+
+/// [`remote_family`] with a second child, `web`, whose host is lost while the first waits at an
+/// open review with a follow-up its orchestrator queued. Settings that turn reviews off and move
+/// to `other` wait for both children.
+fn remote_waiting_at_review() -> (Family, SessionId) {
+    let mut family = remote_family();
+    let (project, parent, child) = (
+        family.project.clone(),
+        family.parent.clone(),
+        family.child.clone(),
+    );
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    finish(&mut family.fixture, &child, "Committed.");
+    open_review(&mut family);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    lose_pc_with(&mut family, &child);
+    let app = &mut family.fixture.app;
+    app.set_status(child.clone(), Status::WaitingForYou)
+        .unwrap();
+    for waiting in [child, web.clone()] {
+        app.change_session(waiting, |waiting| {
+            waiting.pending_settings = Some(settings("other", None, None));
+        })
+        .unwrap();
+    }
+    (family, web)
+}
+
+#[test]
+fn settings_that_waited_for_their_host_release_the_child_from_the_review_they_end() {
+    let (mut family, _) = remote_waiting_at_review();
+    let child = family.child.clone();
+
+    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    answer_files(&mut family.fixture);
+
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.backend, backend_id("other"));
+    assert_eq!(session.review, ReviewMode::None);
+    assert_eq!(session.status, Status::Running);
+    assert_eq!(deferred(&family.fixture.app, &child), 0);
+}
+
+#[test]
+fn a_follow_up_one_child_cannot_send_holds_up_no_other_childs_settings() {
+    let (mut family, web) = remote_waiting_at_review();
+    let child = family.child.clone();
+    // The first child's agent cannot be started for the follow-up its review held back.
+    family.fixture.backend.fail_next_call();
+
+    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+
+    for moved in [&child, &web] {
+        let session = family.fixture.app.session(moved).unwrap();
+        assert_eq!(session.backend, backend_id("other"));
+        assert_eq!(session.pending_settings, None);
+    }
+    assert_ne!(status(&family.fixture.app, &child), Status::Running);
 }

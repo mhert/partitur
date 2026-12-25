@@ -1,8 +1,8 @@
 //! The handlers of the card of an orchestrator's proposed settings: the rows it reports, what
 //! they want from the probes, where a row starts and approving the rows; and applying settings
-//! to a child, at once, after its turn and at load. The rows are kept by [`SettingsCards`];
-//! the rules the handlers follow and the texts they write are pure functions in
-//! `configure.rs`, and the settings of an undecided proposal are found by
+//! to a child, at once, after its turn, at load and once its host is connected. The rows are
+//! kept by [`SettingsCards`]; the rules the handlers follow and the texts they write are pure
+//! functions in `configure.rs`, and the settings of an undecided proposal are found by
 //! `undecided::settings_proposal`.
 //!
 //! [`SettingsCards`]: crate::app::settings_cards::SettingsCards
@@ -18,7 +18,8 @@ use crate::app::undecided::settings_proposal;
 use crate::app::{App, AppError};
 use crate::backend::{ConfigCategory, Decision};
 use crate::child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild};
-use crate::ids::{ConfigValueId, ProposalId, SessionId};
+use crate::ids::{ConfigValueId, HostId, ProposalId, SessionId};
+use crate::machine_path::Machine;
 use crate::orchestrator::settings_prompt;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
@@ -260,25 +261,32 @@ impl App {
     /// ([`applied_line`]) waits for the next child result or `child waits` of the child that
     /// goes out. A child without pending settings, or still in a turn because a permission
     /// request outlasted its end, is left as it is: its settings apply once the last such
-    /// request is answered. Settings that cannot be applied are dropped with a notice, as at
-    /// [load](Self::apply_pending_at_load), so they do not fail every later turn end.
+    /// request is answered. Settings that cannot be applied are dropped with a notice, so they
+    /// do not fail every later turn end, but a new backend on a host that is not connected
+    /// waits [for the host](Self::apply_pending_on).
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `child` does not exist, and the errors of
     /// releasing a child whose open review the settings superseded.
     pub(in crate::app) fn apply_pending(&mut self, child: &SessionId) -> Result<(), AppError> {
+        self.apply_waiting(child).map(drop)
+    }
+
+    /// Applies the pending settings of `child` as [`apply_pending`](Self::apply_pending)
+    /// describes, with the same errors; returns whether they superseded an open review.
+    fn apply_waiting(&mut self, child: &SessionId) -> Result<bool, AppError> {
         let Some(settings) = self.session(child)?.pending_settings.clone() else {
-            return Ok(());
+            return Ok(false);
         };
         if self.in_turn(child)? {
-            return Ok(());
+            return Ok(false);
         }
         let superseded = match self.apply_unreleased(child, settings) {
             Ok((_, superseded)) => superseded,
             Err(error) => {
-                self.drop_pending(child, &error);
-                return Ok(());
+                self.keep_or_drop_pending(child, &error);
+                return Ok(false);
             }
         };
         if superseded {
@@ -286,27 +294,56 @@ impl App {
         }
         let line = applied_line(self.session(child)?);
         self.turns.settings_applied(child, line);
-        Ok(())
+        Ok(superseded)
     }
 
     /// Applies the pending settings of every session onto its record, as
     /// [`apply_now`](Self::apply_now) does for a child without an agent: at load no agent is
     /// attached, and the turn they waited for ended when Partitur closed. Each changed session
-    /// list is saved. Settings that cannot be applied, for a backend no longer configured or
-    /// one of a host that is not connected yet for instance, are dropped, and a notice in the
-    /// session's transcript says why ([`not_applied`]). Returns the app so changed.
+    /// list is saved. No host is connected yet, so a new backend on a host waits
+    /// [for it](Self::apply_pending_on). Other settings that cannot be applied, for a backend no
+    /// longer configured for instance, are dropped, and a notice in the session's transcript
+    /// says why ([`not_applied`]). Returns the app so changed.
     pub(in crate::app) fn apply_pending_at_load(mut self) -> Self {
         for (child, settings) in self.sessions.pending_settings() {
             if let Err(error) = self.apply_now(&child, settings) {
-                self.drop_pending(&child, &error);
+                self.keep_or_drop_pending(&child, &error);
             }
         }
         self
     }
 
-    /// Drops the pending settings of `child`, which could not be applied for `error`, with a
-    /// notice in its transcript that says why ([`not_applied`]).
-    fn drop_pending(&mut self, child: &SessionId, error: &AppError) {
+    /// Applies the pending settings that waited for `host`, which was just connected, to every
+    /// session that runs there, as [`apply_pending`](Self::apply_pending) does at the end of a
+    /// turn. No turn end follows here, so a child whose open review they superseded takes the
+    /// oldest generated prompt the review held back at once. A child in a turn gets its settings
+    /// when that ends. A child that cannot go on is logged and holds up no other.
+    pub(in crate::app) fn apply_pending_on(&mut self, host: &HostId) {
+        let machine = Machine::Host(host.clone());
+        for (child, _) in self.sessions.pending_settings() {
+            if *self.machine_of(&child) != machine {
+                continue;
+            }
+            let released = self.apply_waiting(&child).and_then(|superseded| {
+                if superseded {
+                    self.deliver_next_outside_turn(&child)?;
+                }
+                Ok(())
+            });
+            if let Err(error) = released {
+                tracing::warn!("{child} cannot go on after its settings applied: {error}");
+            }
+        }
+    }
+
+    /// Settles the pending settings of `child`, which could not be applied for `error`: they
+    /// stay, with nothing said, while the child's host is not connected, since they apply
+    /// [once it is](Self::apply_pending_on). For any other error they are dropped, with a notice
+    /// in the child's transcript that says why ([`not_applied`]).
+    fn keep_or_drop_pending(&mut self, child: &SessionId, error: &AppError) {
+        if matches!(error, AppError::NotConnected(_)) {
+            return;
+        }
         let notice = TranscriptRecord::Notice(not_applied(error));
         // A session that vanished cannot have failed to apply; the store reports a failed
         // write on its own.

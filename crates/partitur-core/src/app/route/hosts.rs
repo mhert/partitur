@@ -1,6 +1,7 @@
-//! Routes what is heard of the hosts: takes in what a host that connected offers, and forgets it
-//! when the host is lost, with the probes that ran there. Either way the proposal tools' notes
-//! are written anew, and the probes are synced with what is wanted now.
+//! Routes what is heard of the hosts: takes in what a host that connected offers, with which the
+//! settings that waited for it apply, and forgets it when the host is lost, with the probes that
+//! ran there. Either way the proposal tools' notes are written anew, and the probes are synced
+//! with what is wanted now.
 //!
 //! A project's agents run on the machine its root is on, so every question about backends, the
 //! default backend, the home folder and the temporary folders is asked of that machine. While
@@ -13,12 +14,16 @@ use crate::ids::{BackendInfo, ProjectId, SessionId};
 use crate::machine_path::Machine;
 
 impl App {
-    /// Takes in `event`. What a connected host offers replaces what it offered before. A lost
-    /// host offers nothing from then on, and its probes are gone with it; its sessions and their
-    /// histories stay as they are.
+    /// Takes in `event`. What a connected host offers replaces what it offered before, and the
+    /// approved settings that waited for it apply to its sessions. A lost host offers nothing
+    /// from then on, and its probes are gone with it; its sessions and their histories stay as
+    /// they are.
     pub fn apply_host_event(&mut self, event: HostEvent) {
         match event {
-            HostEvent::Connected { host, facts } => self.settings.host_connected(host, facts),
+            HostEvent::Connected { host, facts } => {
+                self.settings.host_connected(host.clone(), facts);
+                self.apply_pending_on(&host);
+            }
             HostEvent::Lost { host, reason } => {
                 tracing::warn!("lost the host {host}: {reason}");
                 self.settings.host_lost(&host);

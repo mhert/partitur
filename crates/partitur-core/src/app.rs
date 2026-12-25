@@ -692,8 +692,9 @@ impl App {
     ///
     /// Everything above is read and written through `store` before this returns. Then the
     /// settings still pending for a session, whose turn ended when Partitur closed, are
-    /// [applied onto its record](Self::apply_pending_at_load) without starting an agent; the
-    /// session list is saved through `queue`. Every write after that goes through `queue`
+    /// [applied onto its record](Self::apply_pending_at_load) without starting an agent, but
+    /// for a new backend on a host, which waits until that is connected; the session list is
+    /// saved through `queue`. Every write after that goes through `queue`
     /// and does not wait for the store: its failure arrives later through
     /// [`apply_store_event`](Self::apply_store_event).
     ///
