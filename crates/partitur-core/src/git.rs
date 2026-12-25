@@ -469,11 +469,23 @@ impl GitError {
             Self::WrongMachine(wrong) => Self::WrongMachine(wrong.placed_on(machine)),
             error @ (Self::Unavailable(_)
             | Self::Spawn(_)
-            | Self::Failed { .. }
-            | Self::TimedOut { .. }
-            | Self::Rejected { .. }
+            | Self::Failed {
+                command: _,
+                stderr: _,
+            }
+            | Self::TimedOut {
+                command: _,
+                seconds: _,
+            }
+            | Self::Rejected {
+                command: _,
+                value: _,
+            }
             | Self::NotConnected(_)
-            | Self::TooOld { .. }) => error,
+            | Self::TooOld {
+                found: _,
+                minimum: _,
+            }) => error,
         }
     }
 }
