@@ -267,6 +267,25 @@ pub enum GitStep {
     },
 }
 
+impl GitQuery {
+    /// The repository, worktree or folder this query asks about.
+    pub fn folder(&self) -> &MachinePath {
+        match self {
+            Self::Inspect(folder)
+            | Self::Changes(folder)
+            | Self::TrackedChanges(folder)
+            | Self::Toplevel(folder)
+            | Self::Head(folder)
+            | Self::IsMerged {
+                repository: folder, ..
+            }
+            | Self::MergeBase { folder, .. }
+            | Self::Log { folder, .. }
+            | Self::Diff { folder, .. } => folder,
+        }
+    }
+}
+
 impl GitStep {
     /// The repository this step changes.
     pub fn repository(&self) -> &MachinePath {

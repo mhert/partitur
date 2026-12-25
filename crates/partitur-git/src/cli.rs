@@ -34,7 +34,7 @@
 //! and win.
 //!
 //! Git runs on this computer, so a path that is on another machine is refused with
-//! [`GitError::WrongMachine`] before a git process starts that would be given it.
+//! [`GitError::WrongMachine`] before any git process starts.
 //!
 //! A revision, branch, remote or path the port hands over is never put where git could read it
 //! as an option: a value that starts with `-` is refused with [`GitError::Rejected`] before any
@@ -178,45 +178,38 @@ impl Runner {
             | GitQuery::Toplevel(_)
             | GitQuery::Head(_) => {}
         }
+        let folder = here(query.folder())?;
         self.check_version()?;
         match query {
-            GitQuery::Inspect(repository) => self.inspect(here(repository)?).map(GitAnswer::Repo),
-            GitQuery::Changes(worktree) => self.changes(here(worktree)?, "--untracked-files=all"),
-            GitQuery::TrackedChanges(worktree) => {
-                self.changes(here(worktree)?, "--untracked-files=no")
-            }
-            GitQuery::IsMerged {
-                repository,
-                branch,
-                base,
-            } => {
+            GitQuery::Inspect(_) => self.inspect(folder).map(GitAnswer::Repo),
+            GitQuery::Changes(_) => self.changes(folder, "--untracked-files=all"),
+            GitQuery::TrackedChanges(_) => self.changes(folder, "--untracked-files=no"),
+            GitQuery::IsMerged { branch, base, .. } => {
                 // Full refs, so a tag named like either branch never answers for it.
                 let (branch, base) = (format!("refs/heads/{branch}"), format!("refs/heads/{base}"));
                 let args = ["--is-ancestor", &branch, &base].map(OsStr::new);
-                let output =
-                    self.within(here(repository)?, "merge-base", &args, self.read_limit)?;
+                let output = self.within(folder, "merge-base", &args, self.read_limit)?;
                 match output.status.code() {
                     Some(0) => Ok(GitAnswer::Merged(true)),
                     Some(1) => Ok(GitAnswer::Merged(false)),
                     _ => Err(failed("merge-base", &output)),
                 }
             }
-            GitQuery::Toplevel(folder) => {
-                let top =
-                    self.read_text(here(folder)?, "rev-parse", &[OsStr::new("--show-toplevel")])?;
+            GitQuery::Toplevel(_) => {
+                let top = self.read_text(folder, "rev-parse", &[OsStr::new("--show-toplevel")])?;
                 Ok(GitAnswer::Folder(MachinePath::local(
                     top.trim_end_matches(['\n', '\r']),
                 )))
             }
-            GitQuery::Head(folder) => {
-                let head = self.read_text(here(folder)?, "rev-parse", &[OsStr::new("HEAD")])?;
+            GitQuery::Head(_) => {
+                let head = self.read_text(folder, "rev-parse", &[OsStr::new("HEAD")])?;
                 Ok(GitAnswer::Commit(head.trim().to_owned()))
             }
-            GitQuery::MergeBase { folder, a, b } => {
-                let base = self.read_text(here(folder)?, "merge-base", &[a, b].map(OsStr::new))?;
+            GitQuery::MergeBase { a, b, .. } => {
+                let base = self.read_text(folder, "merge-base", &[a, b].map(OsStr::new))?;
                 Ok(GitAnswer::Commit(base.trim().to_owned()))
             }
-            GitQuery::Log { folder, from, to } => {
+            GitQuery::Log { from, to, .. } => {
                 let range = format!("{from}..{to}");
                 let args = [
                     "--reverse",
@@ -224,10 +217,10 @@ impl Runner {
                     &range,
                 ]
                 .map(OsStr::new);
-                let log = self.read_text(here(folder)?, "log", &args)?;
+                let log = self.read_text(folder, "log", &args)?;
                 Ok(GitAnswer::Log(parse_log(&log)))
             }
-            GitQuery::Diff { folder, from, to } => {
+            GitQuery::Diff { from, to, .. } => {
                 let from = from.as_deref().unwrap_or(EMPTY_TREE);
                 // The prefixes, textconv, context, algorithm and submodule format are pinned so
                 // the user's diff configuration cannot change what the parser reads.
@@ -247,7 +240,7 @@ impl Runner {
                     to,
                 ]
                 .map(OsStr::new);
-                let diff = self.read_text(here(folder)?, "diff", &args)?;
+                let diff = self.read_text(folder, "diff", &args)?;
                 Ok(GitAnswer::Diff(parse_diff(&diff)))
             }
         }
@@ -694,6 +687,49 @@ mod tests {
         assert_eq!(stepped, too_old.map(drop));
         let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
         assert_eq!(calls.lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_query_about_another_machine_starts_no_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            program: versioned_program(dir.path(), "git version 2.35.9"),
+            ..missing_program()
+        };
+        let folder = partitur_core::testing::at_host("pc", "/w");
+        let refused = GitError::WrongMachine(here(&folder).unwrap_err());
+
+        for query in [
+            GitQuery::Inspect(folder.clone()),
+            GitQuery::Changes(folder.clone()),
+            GitQuery::TrackedChanges(folder.clone()),
+            GitQuery::IsMerged {
+                repository: folder.clone(),
+                branch: "x".into(),
+                base: "main".into(),
+            },
+            GitQuery::Toplevel(folder.clone()),
+            GitQuery::Head(folder.clone()),
+            GitQuery::MergeBase {
+                folder: folder.clone(),
+                a: "x".into(),
+                b: "main".into(),
+            },
+            GitQuery::Log {
+                folder: folder.clone(),
+                from: "main".into(),
+                to: "x".into(),
+            },
+            GitQuery::Diff {
+                folder: folder.clone(),
+                from: None,
+                to: "x".into(),
+            },
+        ] {
+            assert_eq!(runner.query(&query), Err(refused.clone()), "{query:?}");
+        }
+        assert!(!dir.path().join("calls").exists());
     }
 
     #[cfg(unix)]
