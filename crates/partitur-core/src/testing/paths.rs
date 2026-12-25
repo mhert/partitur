@@ -68,3 +68,19 @@ macro_rules! on_this_computer {
 }
 
 on_this_computer!(&str, String, &Path, PathBuf, &PathBuf);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_on_this_computer_is_read_as_the_disk_knows_it() {
+        assert_eq!(on_disk(&at("/w/a")), Path::new("/w/a"));
+    }
+
+    #[test]
+    #[should_panic(expected = "WrongMachine")]
+    fn a_path_on_another_machine_is_not_on_this_disk() {
+        on_disk(&at_host("pc", "/w/a"));
+    }
+}

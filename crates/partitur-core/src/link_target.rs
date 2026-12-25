@@ -388,11 +388,7 @@ mod tests {
     #[test]
     fn an_absolute_link_is_on_the_machine_of_its_session() {
         // Windows calls a path absolute only with its drive.
-        let absolute = if cfg!(windows) {
-            r"C:\abs\a.rs"
-        } else {
-            "/abs/a.rs"
-        };
+        let absolute = if cfg!(windows) { r"C:\a.rs" } else { "/a.rs" };
         let target = FileTarget::parse(absolute, None).unwrap();
 
         assert_eq!(

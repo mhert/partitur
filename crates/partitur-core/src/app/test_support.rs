@@ -18,6 +18,7 @@
 use crate::machine_path::MachinePath;
 use crate::testing::at;
 use std::fs;
+use std::path::PathBuf;
 
 use tempfile::TempDir;
 
@@ -370,7 +371,7 @@ impl crate::store::Store for Unmarked {
         &self,
         project: ProjectId,
         session: SessionId,
-    ) -> Result<std::path::PathBuf, crate::store::StoreError> {
+    ) -> Result<PathBuf, crate::store::StoreError> {
         self.0.attachment_dir(project, session)
     }
 

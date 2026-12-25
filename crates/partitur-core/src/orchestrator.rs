@@ -1805,14 +1805,9 @@ Repositories:
             &[&worktree],
         );
 
-        assert!(
-            check
-                .paths()
-                .iter()
-                .all(|path| path.machine() == work.machine()),
-            "{:?}",
-            check.paths()
-        );
+        let asked = check.paths();
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|path| path.machine() == work.machine()));
     }
 
     // Windows symlinks need developer mode, which a runner or user may not have.

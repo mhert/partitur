@@ -363,6 +363,14 @@ mod tests {
     }
 
     #[test]
+    fn nothing_lies_outside_an_unknown_folder() {
+        assert_eq!(
+            outside_paths(&touching(&["/etc/x"]), &Boundary::default()),
+            []
+        );
+    }
+
+    #[test]
     fn the_temporary_folder_of_another_machine_does_not_count() {
         let touched = touching(&["/tmp/x", "/home/me/.claude/y"]);
         let on_the_host = Boundary {
