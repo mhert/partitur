@@ -67,7 +67,7 @@ exclude_re = [
   'folders\.rs:.*replace < with <= in App::folder_answered',
   'runtime\.rs:.*replace AcpBackend::shutdown with \(\)',
   'main\.rs:.*replace main -> ExitCode with ',
-  'main\.rs:.*replace start -> anyhow::Result<\(\)> with Ok\(\(\)\)',
+  'partitur/src/lib\.rs:.*replace start -> anyhow::Result<\(\)> with Ok\(\(\)\)',
   'job_run\.rs:.*replace contain -> ',
   'partitur-process/src/lib\.rs:.*replace \| with [&^] in own_group',
   'main\.rs:.*replace show_error with \(\)',
