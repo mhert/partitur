@@ -19,15 +19,13 @@ mod tokens;
 
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use futures::channel::oneshot;
 use partitur_core::{
-    BackendEvent, SessionId, ToolCall, ToolEndpoint, ToolEndpoints, ToolNotes, ToolRole,
+    BackendEvent, HtmlOffer, SessionId, ToolCall, ToolEndpoint, ToolEndpoints, ToolNotes, ToolRole,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -64,23 +62,6 @@ pub struct SessionEndpoints {
     base: String,
     /// The sessions' tokens, shared with the server.
     tokens: Tokens,
-}
-
-/// Whether the server offers `show_html`, which needs a widget engine to render the page. Off
-/// until [`HtmlOffer::enable`]; clones share the one switch.
-#[derive(Debug, Clone, Default)]
-pub struct HtmlOffer(Arc<AtomicBool>);
-
-impl HtmlOffer {
-    /// Starts offering `show_html`.
-    pub fn enable(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether `show_html` is offered.
-    pub(crate) fn enabled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
 }
 
 impl ToolEndpoints for SessionEndpoints {

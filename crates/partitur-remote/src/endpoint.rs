@@ -237,10 +237,6 @@ pub enum ConnectError {
 ///
 /// Returns [`ServeError::Listen`] when the address cannot be listened on, and
 /// [`ServeError::Certificate`] when the certificate cannot be used.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the host's side will accept its laptops on it")
-)]
 pub(crate) fn server_endpoint(
     listen: LoopbackAddr,
     identity: &ServerIdentity,

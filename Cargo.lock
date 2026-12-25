@@ -3877,6 +3877,7 @@ dependencies = [
 name = "partitur-remote"
 version = "0.9.0"
 dependencies = [
+ "futures",
  "partitur-core",
  "quinn",
  "rcgen",
@@ -3885,6 +3886,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

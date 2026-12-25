@@ -93,8 +93,9 @@ use std::time::Instant;
 use anyhow::Context;
 use directories::BaseDirs;
 use partitur_config::Config;
-use partitur_core::{App, MachinePath, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version};
-use partitur_mcp::HtmlOffer;
+use partitur_core::{
+    App, HtmlOffer, MachinePath, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version,
+};
 use partitur_store::{DiskAttachments, LockError};
 use partitur_widget_host::{NoWidgetHost, WidgetHost};
 use partitur_widgets::host::{EngineError, EngineHost};

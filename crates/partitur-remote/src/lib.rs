@@ -8,22 +8,9 @@
 //! answer of git or of a file read. Every message is JSON behind its length.
 
 mod endpoint;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the connection between the two machines will read and write every message with it"
-    )
-)]
 mod frame;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host's side and the laptop's side will start a connection with it"
-    )
-)]
 mod hello;
+mod host;
 mod message;
 #[cfg(test)]
 mod test_support;
@@ -32,3 +19,4 @@ pub use endpoint::{
     AddressError, Certificate, CertificateError, ConnectError, LoopbackAddr, NotLoopback,
     ServeError, ServerIdentity,
 };
+pub use host::{HostPorts, Server};

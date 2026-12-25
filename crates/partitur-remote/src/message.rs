@@ -36,13 +36,6 @@ pub(crate) struct CallId(pub(crate) u64);
 
 /// What the laptop sends on the control stream after the hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the laptop's side will send it and the host's side will run it"
-    )
-)]
 pub(crate) enum ToHost {
     /// The note each session's tool results end with.
     Notes(HashMap<SessionId, String>),
@@ -73,21 +66,10 @@ pub(crate) enum ToHost {
 
 /// What the host sends on the control stream after its hello, once.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host's side will tell the laptop's side its facts with it"
-    )
-)]
 pub(crate) struct Facts(pub(crate) HostFacts);
 
 /// The first message on a session's stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a session's stream will start with it")
-)]
 pub(crate) struct Lane {
     /// The session whose stream this is.
     pub(crate) session: SessionId,
@@ -96,10 +78,6 @@ pub(crate) struct Lane {
 /// What the laptop sends on a session's stream: the commands of the session's backend and the
 /// answers to its tool calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a session's stream will carry it to the host")
-)]
 pub(crate) enum SessionCommand {
     /// Starts a session.
     New {
@@ -162,10 +140,6 @@ pub(crate) enum SessionCommand {
 
 /// What the host sends on a session's stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "a session's stream will carry it to the laptop")
-)]
 pub(crate) enum SessionReport {
     /// What follows belongs to this opening.
     Opening(OpeningId),
@@ -187,13 +161,6 @@ pub(crate) enum SessionReport {
 
 /// The outcome of one request of git or of the files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the host's side will answer git and file requests with it"
-    )
-)]
 pub(crate) enum Answer {
     /// Git's event.
     Git(GitEvent),

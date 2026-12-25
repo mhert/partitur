@@ -23,11 +23,11 @@ use partitur_config::{
     launcher, listing, resolution, update_check,
 };
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, MachinePath,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HtmlOffer, MachinePath,
     ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
 };
 use partitur_git::GitCli;
-use partitur_mcp::{HtmlOffer, ToolServer};
+use partitur_mcp::ToolServer;
 use partitur_process::ProcessEnv;
 use partitur_store::{
     DiskFiles, DiskProjectSettingsFile, DiskSearch, FileStore, FileWriter, StatePaths,

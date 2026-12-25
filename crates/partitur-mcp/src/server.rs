@@ -55,14 +55,13 @@ use futures::channel::mpsc::UnboundedSender;
 use partitur_core::tools as catalog;
 use partitur_core::workflow;
 use partitur_core::{
-    BackendEvent, MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolAnswer, ToolCall,
-    ToolEndpoint, ToolName, ToolNotes, ToolRole,
+    BackendEvent, HtmlOffer, MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolAnswer,
+    ToolCall, ToolEndpoint, ToolName, ToolNotes, ToolRole,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
 use tower::limit::GlobalConcurrencyLimitLayer;
 
-use crate::HtmlOffer;
 use crate::guard::{self, Refusal};
 use crate::reply::OneshotReply;
 use crate::tokens::Tokens;
