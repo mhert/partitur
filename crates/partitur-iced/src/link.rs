@@ -209,7 +209,6 @@ fn start_command<'a>(
 /// is looked for in each of `bases` in turn: the files port is asked which of them holds it,
 /// and [`resolved`] opens it when the port answers. A target that opens nothing, such as an
 /// anchor, does nothing. Without a current session or opener the error bar says why.
-#[expect(clippy::disallowed_methods, reason = "opens a web link")]
 pub fn open_clicked(state: &mut State, uri: &str, bases: &[MachinePath]) -> Task<Message> {
     let session = state
         .app
@@ -217,6 +216,7 @@ pub fn open_clicked(state: &mut State, uri: &str, bases: &[MachinePath]) -> Task
         .ok_or(AppError::NoCurrentSession);
     match classify(uri, state.home.as_ref()) {
         LinkTarget::Anchor => Task::none(),
+        #[expect(clippy::disallowed_methods, reason = "opens a web link")]
         LinkTarget::Web(link) => {
             let opener = session.and_then(|session| state.app.link_opener(&session));
             app::report(&mut state.error, opener).map_or_else(Task::none, |opener| {

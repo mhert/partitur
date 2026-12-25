@@ -13,7 +13,8 @@ use partitur_core::{
 /// Every attribute ends with a NUL and every record with one more. A record names its path
 /// with `worktree`, its commit with `HEAD` and its branch with `branch refs/heads/<name>`; a
 /// record without a branch is detached. The bare repository's record, which has no commit, is
-/// skipped. The paths are on this computer, where git ran. `prunable` marks a worktree git would prune; `locked` and `detached` add nothing.
+/// skipped. The paths are on this computer, where git ran. `prunable` marks a worktree git
+/// would prune; `locked` and `detached` add nothing.
 pub(crate) fn parse_worktrees(z: &str) -> Vec<WorktreeInfo> {
     z.split("\0\0").filter_map(parse_worktree).collect()
 }

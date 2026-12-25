@@ -527,7 +527,8 @@ fn dispatch(state: &mut State, message: ProjectsMessage) -> Task<Message> {
     Task::none()
 }
 
-/// Lets the user pick a folder of this computer in the desktop's folder dialog; `None` when it is cancelled.
+/// Lets the user pick a folder of this computer in the desktop's folder dialog; `None` when it
+/// is cancelled.
 #[expect(
     clippy::disallowed_methods,
     reason = "the folder dialog shows the folders of this computer"

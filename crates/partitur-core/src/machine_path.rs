@@ -55,7 +55,7 @@ pub struct WrongMachine {
 /// A path on one [`Machine`].
 ///
 /// ```
-/// use partitur_core::{Machine, MachinePath};
+/// use partitur_core::{HostId, Machine, MachinePath};
 ///
 /// let folder = MachinePath::local("/work/shop");
 /// let file = folder.join("src/main.rs");
@@ -63,6 +63,12 @@ pub struct WrongMachine {
 /// assert_eq!(file.display().to_string(), "/work/shop/src/main.rs");
 /// assert!(file.starts_with(&folder));
 /// assert!(file.on(&Machine::Local).is_ok());
+///
+/// let refused = file.on(&Machine::Host(HostId::new("pc"))).unwrap_err();
+/// assert_eq!(
+///     refused.to_string(),
+///     "/work/shop/src/main.rs is on this computer, not on pc"
+/// );
 /// ```
 ///
 /// Nothing reads, runs or opens it without naming the machine:
@@ -168,11 +174,6 @@ impl MachinePath {
     /// The last part of the path, `None` when it ends in a root or `..`.
     pub fn file_name(&self) -> Option<&OsStr> {
         self.path.file_name()
-    }
-
-    /// Whether the path is empty, as what follows a folder in itself is.
-    pub fn is_empty(&self) -> bool {
-        self.path.as_os_str().is_empty()
     }
 
     /// Whether the path is `base` or lies in it, on the same machine.
@@ -343,14 +344,6 @@ mod tests {
         assert_eq!(folder.below(Path::new("/w")), Some(Path::new("")));
         assert_eq!(folder.below(Path::new("/other")), None);
         assert_eq!(folder.below(Path::new("a")), None);
-    }
-
-    #[test]
-    fn only_what_follows_a_folder_in_itself_is_empty() {
-        let folder = at("/w");
-
-        assert!(folder.strip_prefix(&folder).unwrap().is_empty());
-        assert!(!folder.is_empty());
     }
 
     #[test]

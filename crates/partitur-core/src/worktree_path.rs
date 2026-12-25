@@ -119,9 +119,10 @@ impl WorktreePattern {
     /// The worktree folder for `values`, on the machine of `values.repo_path` and an absolute
     /// path when that is one.
     ///
-    /// A leading `~` (alone or followed by `/`) expands to `home`, which counts
-    /// only on the same machine; any other `~` stays literal. A path that is relative after that is taken relative to `values.repo_path`.
-    /// `.` and `..` components are resolved lexically, and a `..` at the root is dropped.
+    /// A leading `~` (alone or followed by `/`) expands to `home`, which counts only on the same
+    /// machine; any other `~` stays literal. A path that is relative after that is taken
+    /// relative to `values.repo_path`. `.` and `..` components are resolved lexically, and a
+    /// `..` at the root is dropped.
     ///
     /// # Errors
     ///

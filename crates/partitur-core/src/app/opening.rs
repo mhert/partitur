@@ -1,8 +1,9 @@
 //! Opening a folder as a project, in the background.
 //!
 //! Opening a folder asks the files port to scan it and to resolve the folder of every project
-//! already known on the same machine, and returns at once. Until the project is ready the tree shows the folder as
-//! opening, by its name. A folder picked again while it is being opened asks nothing more.
+//! already known on the same machine, and returns at once. Until the project is ready the tree
+//! shows the folder as opening, by its name. A folder picked again while it is being opened
+//! asks nothing more.
 //!
 //! When the scan arrives, a project whose folder is the scanned one, as stored or as resolved,
 //! is rescanned and reopened with its id and sessions. Any other folder becomes a new project,
@@ -88,8 +89,8 @@ pub(super) struct Openings {
 impl Openings {
     /// Starts opening the folder `root` as a project, `projects` being the ones known. Returns
     /// the request that scans the folder and resolves the folder of each project on the same
-    /// machine, under the next files id drawn for the openings, or `None`, drawing no id, when the folder is
-    /// being opened already.
+    /// machine, under the next files id drawn for the openings, or `None`, drawing no id, when
+    /// the folder is being opened already.
     pub(super) fn open(
         &mut self,
         root: &MachinePath,

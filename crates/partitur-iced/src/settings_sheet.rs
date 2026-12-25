@@ -46,7 +46,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Element, Length, Task, Theme};
 use partitur_core::{
-    App, BackendId, EditTarget, MachinePath, NotifyEvent, ProblemAt, ProjectId, ProjectPage, Scope,
+    App, BackendId, EditTarget, NotifyEvent, ProblemAt, ProjectId, ProjectPage, Scope,
     SettingField, SettingsDialog,
 };
 
@@ -497,14 +497,10 @@ pub(crate) fn view<'a>(
 
 /// The title row: the dialog's name, the path of the file the shown page edits in the mono
 /// font, and the ✕.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Partitur's configuration files are on this computer"
-)]
 fn title<'a>(path: Option<&Path>) -> Element<'a, Message> {
-    let home = home_path::home();
+    let home = std::env::home_dir();
     let path = path
-        .map(|path| home_path::abbreviated(&MachinePath::local(path), home.as_ref()))
+        .map(|path| home_path::abbreviated_file(path, home.as_deref()))
         .unwrap_or_default();
     let close = button(icon::centered(Icon::Close, |theme, status| {
         let tokens = theme::tokens(theme);

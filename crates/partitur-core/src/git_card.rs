@@ -109,17 +109,18 @@ impl Boundary {
     /// resolved it, ignoring the temporary folders of `global` (both forms) and the session's
     /// `attachment_dir` when the store named one, and with the home folder of `global`. Nothing
     /// is resolved here, so the view never waits on the file system.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Partitur keeps the attachments of every session on this computer"
-    )]
     pub(crate) fn of(
         session: &Session,
         global: &GlobalSettings,
         attachment_dir: Option<PathBuf>,
     ) -> Self {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Partitur keeps the attachments of every session on this computer"
+        )]
+        let attachments = attachment_dir.map(MachinePath::local);
         let mut ignored = global.temp_dirs.clone();
-        ignored.extend(attachment_dir.map(MachinePath::local));
+        ignored.extend(attachments);
         let inside = std::iter::once(session.cwd.clone())
             .chain(session.resolved_cwd.clone())
             .collect();
@@ -143,8 +144,8 @@ impl Boundary {
     }
 }
 
-/// Whether `path` lies in `folder` or is it, on the same machine, comparing names ignoring letter case when
-/// `ignore_case` is set.
+/// Whether `path` lies in `folder` or is it, on the same machine, comparing names ignoring
+/// letter case when `ignore_case` is set.
 fn within(path: &MachinePath, folder: &MachinePath, ignore_case: bool) -> bool {
     remainder(path, folder, ignore_case).is_some()
 }
@@ -186,12 +187,8 @@ fn in_hidden_folder(path: &MachinePath, home: &MachinePath) -> bool {
 }
 
 /// The paths the transcript's tool calls touched outside `boundary`, each once, in the order
-/// they were first touched, on the machine of the session's folder; none without a folder. A file
-/// the user attached to a prompt, which is on this computer, does not count.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the user attaches files of this computer"
-)]
+/// they were first touched, on the machine of the session's folder; none without a folder. A
+/// file the user attached to a prompt, which is on this computer, does not count.
 pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec<MachinePath> {
     let Some(folder) = boundary.inside.first() else {
         return Vec::new();
@@ -204,6 +201,10 @@ pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec
             _ => &[],
         })
         .filter_map(|attachment| match attachment {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the user attaches files of this computer"
+            )]
             SentAttachment::File { path, .. } => Some(MachinePath::local(path)),
             SentAttachment::Image { .. } => None,
         })

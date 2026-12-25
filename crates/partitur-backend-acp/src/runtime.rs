@@ -919,7 +919,8 @@ impl AcpBackend {
     ///
     /// use partitur_backend_acp::{AcpBackend, AcpConfig};
     /// use partitur_core::{
-    ///     Backend, BackendId, MachinePath, RequestId, SessionId, SessionSetup, ToolEndpoint, ToolRole,
+    ///     Backend, BackendId, MachinePath, RequestId, SessionId, SessionSetup, ToolEndpoint,
+    ///     ToolRole,
     /// };
     ///
     /// let claude = BackendId::try_from("claude")?;

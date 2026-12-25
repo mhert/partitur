@@ -2,7 +2,7 @@
 //! `~`, the way a shell prompt shows them. The `~` is followed by the platform's separator,
 //! so a Windows path reads `~\AppData\Local` rather than mixing `/` and `\`.
 
-use std::path::MAIN_SEPARATOR;
+use std::path::{Display, MAIN_SEPARATOR, Path};
 
 use partitur_core::MachinePath;
 
@@ -16,12 +16,26 @@ pub(crate) fn home() -> Option<MachinePath> {
 }
 
 /// `path` as text, with the leading `home` directory replaced by `~`; a path outside
-/// `home` or on another machine than it, or any path while the home directory is unknown, is written in full.
+/// `home` or on another machine than it, or any path while the home directory is unknown, is
+/// written in full.
 pub fn abbreviated(path: &MachinePath, home: Option<&MachinePath>) -> String {
-    match home.and_then(|home| path.strip_prefix(home)) {
+    let rest = home.and_then(|home| path.strip_prefix(home));
+    shortened(rest.as_ref().map(MachinePath::display), &path.display())
+}
+
+/// `path` as [`abbreviated`] writes it, for a file that is always this computer's, such as
+/// Partitur's configuration.
+pub(crate) fn abbreviated_file(path: &Path, home: Option<&Path>) -> String {
+    let rest = home.and_then(|home| path.strip_prefix(home).ok());
+    shortened(rest.map(Path::display), &path.display())
+}
+
+/// `~` and the `rest` that follows the home directory, or the `whole` path without one.
+fn shortened(rest: Option<Display<'_>>, whole: &Display<'_>) -> String {
+    match rest.map(|rest| rest.to_string()) {
         Some(rest) if rest.is_empty() => "~".to_owned(),
-        Some(rest) => format!("~{MAIN_SEPARATOR}{}", rest.display()),
-        None => path.display().to_string(),
+        Some(rest) => format!("~{MAIN_SEPARATOR}{rest}"),
+        None => whole.to_string(),
     }
 }
 
@@ -53,6 +67,22 @@ mod tests {
             "/home/merle/shop"
         );
         assert_eq!(abbreviated(&at("/home/me/shop"), None), "/home/me/shop");
+    }
+
+    #[test]
+    fn a_file_of_this_computer_is_shortened_alike() {
+        let home = Path::new("/home/me");
+        let config = home.join("config.toml");
+
+        assert_eq!(
+            abbreviated_file(&config, Some(home)),
+            format!("~{MAIN_SEPARATOR}config.toml")
+        );
+        assert_eq!(abbreviated_file(&config, None), "/home/me/config.toml");
+        assert_eq!(
+            abbreviated_file(Path::new("/etc/config.toml"), Some(home)),
+            "/etc/config.toml"
+        );
     }
 
     #[test]

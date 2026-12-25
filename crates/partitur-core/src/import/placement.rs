@@ -147,10 +147,6 @@ fn is_copy_of(c: &Candidate, other: &Candidate) -> bool {
 /// whose folder exists, its main checkout, else the folder. Sorted, without duplicates and
 /// without a root a project has already.
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the import reads this computer's Claude Code sessions"
-)]
 pub fn new_project_roots(
     cands: &[&Candidate],
     projects: &[Project],
@@ -165,7 +161,7 @@ pub fn new_project_roots(
             fact.exists
                 .then(|| fact.main_checkout.clone().unwrap_or_else(|| folder.clone()))
         })
-        .filter(|root| projects.iter().all(|p| p.root != MachinePath::local(root)))
+        .filter(|root| projects.iter().all(|p| p.root != on_this_computer(root)))
         .collect();
     roots.into_iter().collect()
 }
@@ -173,10 +169,6 @@ pub fn new_project_roots(
 /// Where `c` goes, `None` when no project holds its folder (it is gone, or a new project has
 /// to be made for it first).
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the import reads this computer's Claude Code sessions"
-)]
 pub fn place(
     c: &Candidate,
     projects: &[Project],
@@ -184,7 +176,7 @@ pub fn place(
 ) -> Option<Placement> {
     let folder = &c.session.cwd;
     let fact = facts.get(folder).cloned().unwrap_or_default();
-    let mapped = MachinePath::local(if fact.exists {
+    let mapped = on_this_computer(if fact.exists {
         main_checkout_path(folder, &fact)
     } else {
         folder.clone()
@@ -216,7 +208,7 @@ pub fn place(
     let workspace = if linked || gone_worktree {
         Workspace::ExistingWorktree {
             branch: c.session.branch.clone().unwrap_or_default(),
-            path: MachinePath::local(folder),
+            path: on_this_computer(folder),
         }
     } else {
         Workspace::CheckedOut
@@ -239,6 +231,15 @@ fn main_checkout_path(folder: &Path, fact: &FolderFacts) -> PathBuf {
     }
 }
 
+/// `path` of a session the import read, or of what was found about its folder.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the import reads this computer's Claude Code sessions"
+)]
+fn on_this_computer(path: impl Into<PathBuf>) -> MachinePath {
+    MachinePath::local(path)
+}
+
 /// Whether a path component names a folder of worktrees: `worktrees`, or ending in
 /// `-worktrees` or `_worktrees`.
 fn is_worktrees(name: &OsStr) -> bool {
@@ -250,10 +251,6 @@ fn is_worktrees(name: &OsStr) -> bool {
 /// instructions marked as sent, since the agent had its own. Its meta carries the marks of its
 /// transcript, so loading it never has to read the history to fill them in.
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the import reads this computer's Claude Code sessions"
-)]
 pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
     let s = &c.session;
     let (title, title_source) = match (&s.custom_title, &s.ai_title) {
@@ -265,7 +262,7 @@ pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
         id: SessionId::new(),
         project: placement.project.clone(),
         scope: placement.scope.clone(),
-        cwd: MachinePath::local(&s.cwd),
+        cwd: on_this_computer(&s.cwd),
         title,
         backend_session: Some(s.id.clone()),
         backend: c.backend.clone(),
