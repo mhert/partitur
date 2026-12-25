@@ -4,8 +4,9 @@
 //! (`files-<n>`), so a slow folder, such as one on a network mount, never holds up another
 //! request and the caller never waits on the disk. The thread runs the request's queries one
 //! after the other and sends its one [`FilesEvent`] to the receiver [`DiskFiles::start`]
-//! returned; when that receiver is gone the event is dropped. A request whose thread cannot be
-//! started is answered at once with [`FilesError::Unavailable`] for each query.
+//! returned, or into the channel given to [`DiskFiles::start_on`]; when the receiver is gone the
+//! event is dropped. A request whose thread cannot be started is answered at once with
+//! [`FilesError::Unavailable`] for each query.
 //!
 //! The port reads this computer's disk: a query that names a path on another machine is
 //! answered with [`FilesError::WrongMachine`] before anything is read, and the request's other
@@ -47,11 +48,17 @@ impl DiskFiles {
     /// on the returned receiver.
     pub fn start(store: FileStore) -> (Self, UnboundedReceiver<FilesEvent>) {
         let (events, receiver) = unbounded();
-        let port = Self {
+        (Self::start_on(store, events), receiver)
+    }
+
+    /// Starts the port as [`start`](Self::start) does, sending every outcome to `events`, which
+    /// other ports may feed too.
+    #[must_use]
+    pub fn start_on(store: FileStore, events: UnboundedSender<FilesEvent>) -> Self {
+        Self {
             store: Arc::new(store),
             events,
-        };
-        (port, receiver)
+        }
     }
 }
 

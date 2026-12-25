@@ -4,8 +4,9 @@
 //! (`git-<n>`), so a slow fetch never holds up a query or a change to another repository, and
 //! the caller never waits for a git process. The thread runs the request's queries or steps
 //! one after the other and sends its one [`GitEvent`] to the receiver [`GitCli::start`]
-//! returned; when that receiver is gone the event is dropped. Dropping the port does not wait
-//! for running requests: their threads finish on their own and their events go nowhere.
+//! returned, or into the channel given to [`GitCli::start_on`]; when the receiver is gone the
+//! event is dropped. Dropping the port does not wait for running requests: their threads finish
+//! on their own and send their events all the same.
 //!
 //! Git runs in the [`ProcessEnv`] given to [`GitCli::with_process_env`], which may still be
 //! pending; a request's thread waits for it, so the caller never does.
@@ -121,6 +122,13 @@ impl GitCli {
     /// receiver.
     pub fn start() -> (Self, UnboundedReceiver<GitEvent>) {
         let (events, receiver) = unbounded();
+        (Self::start_on(events), receiver)
+    }
+
+    /// Starts the port as [`start`](Self::start) does, sending every outcome to `events`, which
+    /// other ports may feed too.
+    #[must_use]
+    pub fn start_on(events: UnboundedSender<GitEvent>) -> Self {
         let runner = Runner {
             program: "git".into(),
             base: ProcessEnv::ready(Vec::new()),
@@ -130,12 +138,11 @@ impl GitCli {
             step_limit: Self::STEP_LIMIT,
             version: Arc::default(),
         };
-        let port = Self {
+        Self {
             runner: Arc::new(runner),
             events,
             locks: Arc::default(),
-        };
-        (port, receiver)
+        }
     }
 
     /// Runs every git process in `env`, added to the inherited environment. A request waits

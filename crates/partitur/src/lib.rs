@@ -76,6 +76,7 @@ mod compose;
 mod folders;
 mod import;
 mod job_run;
+mod machine;
 mod shell_env;
 #[cfg(test)]
 mod test_support;

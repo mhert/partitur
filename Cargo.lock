@@ -3697,6 +3697,7 @@ dependencies = [
  "partitur-mcp",
  "partitur-notify",
  "partitur-process",
+ "partitur-remote",
  "partitur-store",
  "partitur-update",
  "partitur-widget-host",

@@ -1,7 +1,8 @@
 //! Composing the application: every adapter started on its port, the app loaded on them, and
 //! the streams their answers arrive on.
 //!
-//! [`compose`] is the one place the pieces are wired together. The program calls it before it
+//! [`compose`] is the one place the application is wired together. The adapters that run the
+//! agents, git and the file reads are started by [`machine`]. The program calls it before it
 //! opens the window, the `orchestrate` example calls it to run an orchestration without one,
 //! and the wiring test calls it to see that each port is answered. What only a window needs
 //! (the widget engine, the desktop notifier, the update check) is added by the caller.
@@ -15,23 +16,19 @@ use std::path::{Path, PathBuf};
 
 use crate::clock::SystemClock;
 use anyhow::Context;
-use directories::BaseDirs;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use partitur_backend_acp::AcpBackend;
 use partitur_config::{
-    Config, ConfigError, ConfigSetup, DiskConfigFile, Launch, bundled_adapter, global_settings,
-    launcher, listing, resolution, update_check,
+    Config, ConfigError, ConfigSetup, DiskConfigFile, global_settings, update_check,
 };
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HtmlOffer, MachinePath,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HtmlOffer,
     ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
 };
-use partitur_git::GitCli;
-use partitur_mcp::ToolServer;
 use partitur_process::ProcessEnv;
-use partitur_store::{
-    DiskFiles, DiskProjectSettingsFile, DiskSearch, FileStore, FileWriter, StatePaths,
-};
+use partitur_remote::Sinks;
+use partitur_store::{DiskProjectSettingsFile, DiskSearch, FileStore, FileWriter, StatePaths};
+
+use crate::machine::{self, MachineSetup};
 
 /// What the application is composed on.
 #[derive(Debug)]
@@ -94,75 +91,63 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     } = setup;
     let (config, layer, config_error) = load_config(&config_file);
     let update_check = update_check(&config);
-    let global = GlobalSettings {
-        layer,
-        home: BaseDirs::new().map(|dirs| MachinePath::local(dirs.home_dir())),
-        temp_dirs: both_spellings(std::env::temp_dir()),
-    };
     let paths = StatePaths::under(&data_dir);
     // Every write after the start goes through this one thread, in order, so the window
     // never waits on the disk. The app owns the writer, and drops it before the backend.
     let (writer, store_events) =
         FileWriter::start(FileStore::new(paths.clone())).context("failed to start the store")?;
-    // One channel for what the agents report and for the tools the tool server answers itself,
-    // so a report arrives before the end of the turn it was made in.
-    let (events, backend_events) = unbounded();
-    let (calls, tool_calls) = unbounded();
-    let tool_server = ToolServer::start(events.clone(), calls)?;
-    let endpoints = tool_server.endpoints();
-    let html_offer = tool_server.html_offer();
-    let tool_notes = tool_server.tool_notes();
-    // The backends resolve on the runtime's thread once the process environment is known,
-    // on every platform, so a missing command fails only the sessions opened on its backend
-    // and never the start.
-    let launch = Launch {
-        // On Windows every adapter runs under this binary's `--job-run` launcher.
-        launcher: launcher(cfg!(windows), exe.clone()),
-        // Written by the runtime, off this thread, once the backends are known.
-        instructions: Some(paths.instructions_dir()),
+    let (backend_sink, backend_events) = unbounded();
+    let (git_sink, git_events) = unbounded();
+    let (files_sink, files_events) = unbounded();
+    let (calls_sink, tool_calls) = unbounded();
+    let (hosts_sink, _) = unbounded();
+    let sinks = Sinks {
+        backend: backend_sink,
+        git: git_sink,
+        files: files_sink,
+        calls: calls_sink,
+        hosts: hosts_sink,
     };
-    // A release ships the adapter beside the executable, which wins over `PATH` and `npx`.
-    let bundle = exe
-        .as_deref()
-        .and_then(|exe| bundled_adapter(exe, cfg!(windows), cfg!(target_os = "macos")));
-    let (infos, default) = listing(&config)?;
-    let pending = process_env.clone();
-    let resolve = {
-        let (bundle, launch) = (bundle.clone(), launch.clone());
-        move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch)
+    let machine = machine::start(
+        &MachineSetup {
+            config: &config,
+            paths: &paths,
+            process_env: &process_env,
+            exe: exe.as_deref(),
+        },
+        &sinks,
+    )?;
+    let global = GlobalSettings {
+        layer,
+        home: machine.facts.home,
+        temp_dirs: machine.facts.temp_dirs,
     };
-    let backend = AcpBackend::start_deferred(resolve, endpoints, tool_server, events)?;
-    let reconfigurer = backend.reconfigurer();
-    let (git, git_events) = GitCli::start();
-    // Every later read of the file system, such as the scan of a folder opened as a project,
-    // runs on a thread of its own.
-    let (files, files_events) = DiskFiles::start(FileStore::new(paths.clone()));
     // The search panel's searches of the sessions' conversations run on a worker thread too.
     let (search, search_events) = DiskSearch::start(paths.clone());
     // The writer builds the search files of older sessions only once the start's own reads
     // of the store are done, so they do not wait behind it.
     let backfill = writer.backfill_trigger();
     let mut app = App::load(
-        Box::new(backend),
+        machine.local.backend,
         Box::new(writer.store()),
         Box::new(writer),
-        Box::new(git.with_process_env(process_env.clone())),
-        Box::new(files),
-        infos,
-        default,
+        machine.local.git,
+        machine.local.files,
+        machine.facts.backends,
+        machine.facts.default,
         global,
         Box::new(SystemClock),
     )?;
     // The tool server reads the note of each session's proposal tools, which the app writes.
-    app.set_tool_notes(tool_notes);
+    app.set_tool_notes(machine.notes);
     let config_events = config_port(
         &mut app,
         ConfigSetup {
             path: config_file,
             env: process_env,
-            bundle,
-            launch,
-            reconfigurer: Some(reconfigurer),
+            bundle: machine.bundle,
+            launch: machine.launch,
+            reconfigurer: Some(machine.reconfigurer),
         },
         config_error.as_ref(),
     );
@@ -179,7 +164,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         search_events,
         config_events,
         project_settings_events,
-        html_offer,
+        html_offer: machine.html,
         update_check,
     })
 }
@@ -199,19 +184,6 @@ fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
             (Config::builtin(), SettingsLayer::default(), Some(error))
         }
     }
-}
-
-/// `path` as it is named and, when it resolves to another spelling, as it resolves. Start-up
-/// only: the temporary folder is resolved once here, before the window opens, so the core
-/// never reads the disk for it.
-fn both_spellings(path: PathBuf) -> Vec<MachinePath> {
-    let resolved = partitur_process::canonical(&path)
-        .ok()
-        .filter(|resolved| *resolved != path);
-    std::iter::once(path)
-        .chain(resolved)
-        .map(MachinePath::local)
-        .collect()
 }
 
 /// `error` and each error that caused it, joined by colons.
@@ -257,7 +229,6 @@ fn project_settings_port(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use partitur_core::testing::at;
     use std::fs;
     use std::io;
 
@@ -269,22 +240,6 @@ mod tests {
         let path = folder.path().join("config.toml");
         fs::write(&path, text).unwrap();
         (folder, path)
-    }
-
-    #[test]
-    fn a_folder_is_named_as_given_and_as_it_resolves() {
-        let folder = tempfile::tempdir().unwrap();
-        let real = partitur_process::canonical(folder.path()).unwrap();
-        let missing = real.join("missing");
-
-        assert_eq!(both_spellings(real.clone()), [at(&real)]);
-        assert_eq!(both_spellings(missing.clone()), [at(missing)]);
-        #[cfg(unix)]
-        {
-            let link = real.join("link");
-            std::os::unix::fs::symlink(&real, &link).unwrap();
-            assert_eq!(both_spellings(link.clone()), [at(link), at(real)]);
-        }
     }
 
     #[test]
