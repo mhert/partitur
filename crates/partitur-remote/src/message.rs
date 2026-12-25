@@ -21,10 +21,6 @@ use serde::{Deserialize, Serialize};
 
 /// The first message of either side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "both sides will greet each other with it")
-)]
 pub(crate) struct Hello {
     /// The version of Partitur the sender runs, as text so that any version can be read.
     pub(crate) version: String,

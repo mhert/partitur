@@ -7,6 +7,7 @@
 //! over one QUIC connection: a control stream, one stream per session, and one stream for each
 //! answer of git or of a file read. Every message is JSON behind its length.
 
+mod endpoint;
 #[cfg_attr(
     not(test),
     expect(
@@ -15,4 +16,19 @@
     )
 )]
 mod frame;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the host's side and the laptop's side will start a connection with it"
+    )
+)]
+mod hello;
 mod message;
+#[cfg(test)]
+mod test_support;
+
+pub use endpoint::{
+    AddressError, Certificate, CertificateError, ConnectError, LoopbackAddr, NotLoopback,
+    ServeError, ServerIdentity,
+};
