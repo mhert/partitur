@@ -158,7 +158,6 @@ impl HostDraft {
             Self {
                 original: Some((id.clone(), entry.clone())),
                 pairing,
-                paired_as: None,
                 ..self
             }
         } else {

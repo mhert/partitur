@@ -490,6 +490,7 @@ fn a_changed_address_is_written_and_used_at_the_next_connect() {
     assert_eq!(page.writes(), [puts_pc("10.0.0.8")]);
     page.answer_write();
     assert!(!page.row(0).changed());
+    assert_eq!(page.writes().len(), 1, "it is written once");
     // The connection there is goes on.
     assert_eq!(page.links.calls().len(), asked);
     let link = page.links.link(&host("pc")).unwrap();
@@ -533,6 +534,8 @@ fn a_file_opener_is_checked_and_written() {
     };
     assert_eq!(page.writes(), std::slice::from_ref(&written));
     page.answer_write();
+    assert_eq!(page.row(0).file_opener, opener);
+    assert!(!page.row(0).changed());
 
     page.type_in(0, HostPart::FileOpener, " ");
     page.app().commit_host(0);
@@ -689,6 +692,63 @@ fn what_is_typed_stays_while_another_row_is_saved() {
     assert!(row.changed());
     assert_eq!(row.original(), Some(&host("pc")));
     assert_eq!(page.writes().last(), Some(&puts_pc("10.0.0.8")));
+}
+
+#[test]
+fn a_row_nothing_was_typed_in_follows_the_file() {
+    let mut page = Page::new(&[("pc", "pc.test"), ("server", "server.test")], &[]);
+    page.app().type_host_code(0, TypedCode::new(CODE));
+    page.type_in(1, HostPart::Address, "10.0.0.9");
+    page.app().commit_host(1);
+    page.hosts[0].1 = entry("moved.test");
+
+    page.answer_write();
+
+    assert_eq!(page.row(0).address, "moved.test");
+    assert_eq!(page.row(0).code, TypedCode::new(CODE));
+
+    // What was typed is compared with what the file says now.
+    page.type_in(0, HostPart::Address, "typed.test");
+    page.type_in(1, HostPart::Address, "10.0.0.10");
+    page.app().commit_host(1);
+    page.hosts[0].1 = entry("moved.again");
+    page.answer_write();
+    assert_eq!(page.row(0).address, "typed.test");
+    page.type_in(0, HostPart::Address, "moved.again");
+    assert!(!page.row(0).changed());
+}
+
+#[test]
+fn two_hosts_with_the_same_address_are_both_written() {
+    let mut page = Page::new(&[("pc", "pc.test"), ("server", "server.test")], &[]);
+    page.type_in(0, HostPart::Address, "10.0.0.9");
+    page.type_in(1, HostPart::Address, "10.0.0.9");
+
+    page.app().commit_host(0);
+    page.app().commit_host(1);
+    page.answer_write();
+
+    let server = ConfigEdit::PutHost {
+        id: host("server"),
+        entry: entry("10.0.0.9"),
+    };
+    assert_eq!(page.writes(), [puts_pc("10.0.0.9"), server]);
+}
+
+#[test]
+fn two_new_hosts_are_paired_at_the_same_time() {
+    let mut page = Page::adding();
+    page.app().pair_host(0);
+    page.app().add_host();
+    page.type_in(1, HostPart::Name, "attic");
+    page.type_in(1, HostPart::Address, "attic.test");
+    page.app().type_host_code(1, TypedCode::new(CODE));
+
+    page.app().pair_host(1);
+
+    assert_eq!(page.row(1).error, None);
+    let asked = [pairs("pc", "pc.test"), pairs("attic", "attic.test")];
+    assert_eq!(page.links.calls(), asked);
 }
 
 #[test]
