@@ -42,9 +42,10 @@ use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::timeout;
 
 use crate::answer;
-use crate::endpoint::{CLOSING_LIMIT, LoopbackAddr, ServeError, ServerIdentity, server_endpoint};
+use crate::endpoint::{CLOSING_LIMIT, LoopbackAddr, ServeError, server_endpoint};
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
+use crate::identity::Identity;
 use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
 use ended::Ended;
 use session::HostedSession;
@@ -135,7 +136,7 @@ impl Server {
     /// cannot be used, and [`ServeError::Spawn`] when the thread cannot be started.
     pub fn start<E>(
         listen: LoopbackAddr,
-        identity: &ServerIdentity,
+        identity: &Identity,
         version: Version,
         ports: impl Fn() -> Result<HostPorts, E> + Send + Sync + 'static,
     ) -> Result<Self, ServeError>
@@ -148,7 +149,7 @@ impl Server {
     /// [`start`](Self::start) with other limits.
     fn start_within<E>(
         listen: LoopbackAddr,
-        identity: &ServerIdentity,
+        identity: &Identity,
         version: Version,
         ports: impl Fn() -> Result<HostPorts, E> + Send + Sync + 'static,
         limits: Limits,

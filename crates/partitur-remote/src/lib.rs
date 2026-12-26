@@ -13,6 +13,7 @@ mod endpoint;
 mod frame;
 mod hello;
 mod host;
+mod identity;
 mod laptop;
 mod message;
 mod reason;
@@ -20,10 +21,8 @@ mod router;
 #[cfg(test)]
 mod test_support;
 
-pub use endpoint::{
-    AddressError, Certificate, CertificateError, ConnectError, LoopbackAddr, NotLoopback,
-    ServeError, ServerIdentity,
-};
+pub use endpoint::{AddressError, ConnectError, LoopbackAddr, NotLoopback, ServeError};
 pub use host::{HostPorts, Server};
+pub use identity::{Certificate, CertificateError, Fingerprint, FingerprintError, Identity};
 pub use laptop::{HostAddress, RemoteHost, Sinks};
 pub use router::{LocalPorts, Routed, route};

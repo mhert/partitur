@@ -19,7 +19,7 @@ use partitur_core::{
 };
 use partitur_mcp::ToolServer;
 use partitur_process::testing::alive;
-use partitur_remote::{HostAddress, HostPorts, RemoteHost, Server, ServerIdentity, Sinks};
+use partitur_remote::{HostAddress, HostPorts, Identity, RemoteHost, Server, Sinks};
 
 /// How long a test waits for something before it fails instead of hanging.
 const WAIT: Duration = Duration::from_secs(10);
@@ -113,7 +113,7 @@ impl Remote {
     fn start(script: &'static str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let pid_file = folder.path().join("pid");
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
         let version = "0.9.0".parse().unwrap();
         let serving = move || ports(recorded(script, &pid_file));
         let server = Server::start("127.0.0.1:0".parse().unwrap(), &identity, version, serving);

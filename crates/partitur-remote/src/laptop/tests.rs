@@ -13,9 +13,10 @@ use quinn::{Connection, ConnectionError, Endpoint};
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::endpoint::{ServerIdentity, server_endpoint};
+use crate::endpoint::server_endpoint;
 use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
 use crate::hello::greet;
+use crate::identity::Identity;
 use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
 use crate::test_support::{
     Held, Side, Stream, TestHost, Told, VERSION, accepted, claude, created, drained, facts, next,
@@ -57,7 +58,7 @@ impl Default for Setup {
 
 impl Setup {
     /// Starts to connect to the host at `address` that shows the certificate of `identity`.
-    fn connect(self, address: SocketAddr, identity: &ServerIdentity) -> Window {
+    fn connect(self, address: SocketAddr, identity: &Identity) -> Window {
         let (sinks, told) = sinks();
         let to = HostAddress {
             host: HostId::new("pc"),
@@ -194,12 +195,12 @@ async fn open(window: &mut Window, side: &Side, session: &SessionId, request: u6
 /// A host that speaks the messages itself.
 struct ScriptedHost {
     endpoint: Endpoint,
-    identity: ServerIdentity,
+    identity: Identity,
 }
 
 impl ScriptedHost {
     fn listen() -> Self {
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
         let listen = "127.0.0.1:0".parse().unwrap();
         Self {
             endpoint: server_endpoint(listen, &identity).unwrap(),
@@ -303,7 +304,7 @@ async fn connecting_reports_what_the_host_offers() {
 async fn a_host_that_does_not_answer_is_lost_with_a_reason() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = silent.local_addr().unwrap();
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let setup = Setup {
         limit: Duration::from_millis(200),
         ..Setup::default()
@@ -411,7 +412,7 @@ async fn a_host_whose_version_is_no_version_is_lost_with_a_short_reason() {
 #[tokio::test]
 async fn a_host_with_another_certificate_is_not_connected() {
     let host = TestHost::start();
-    let other = ServerIdentity::generate().unwrap();
+    let other = Identity::generate().unwrap();
 
     let mut window = Setup::default().connect(host.server.address(), &other);
 
@@ -422,7 +423,7 @@ async fn a_host_with_another_certificate_is_not_connected() {
 
 #[tokio::test]
 async fn an_address_nothing_can_listen_on_is_lost_at_once() {
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
 
     let mut window = Setup::default().connect("127.0.0.1:0".parse().unwrap(), &identity);
 
@@ -435,7 +436,7 @@ async fn an_address_nothing_can_listen_on_is_lost_at_once() {
 /// A thread's name must not hold a null byte.
 #[tokio::test]
 async fn a_host_may_have_any_name() {
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let (sinks, mut told) = sinks();
     let to = HostAddress {
         host: HostId::new("p\0c"),
@@ -1202,7 +1203,7 @@ async fn a_dropped_host_closes_its_connection() {
 #[tokio::test]
 async fn a_host_can_be_dropped_while_it_is_connecting() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let setup = Setup {
         limit: Duration::from_secs(60),
         ..Setup::default()

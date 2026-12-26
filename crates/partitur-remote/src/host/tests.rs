@@ -40,7 +40,7 @@ struct NoAgents(#[source] std::io::Error);
 /// A host under test, whose ports are [`ports`].
 struct TestHost {
     server: Server,
-    identity: ServerIdentity,
+    identity: Identity,
     /// The test's hold on the ports of each connection, in the order they were made.
     sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
 }
@@ -57,7 +57,7 @@ impl TestHost {
             told.send(side).unwrap();
             Ok::<_, NoAgents>(ports)
         };
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
         Self {
             server: serving(&identity, make, limits),
             identity,
@@ -83,7 +83,7 @@ impl TestHost {
 }
 
 fn serving<E: Error + Send + 'static>(
-    identity: &ServerIdentity,
+    identity: &Identity,
     ports: impl Fn() -> Result<HostPorts, E> + Send + Sync + 'static,
     limits: Limits,
 ) -> Server {
@@ -92,7 +92,7 @@ fn serving<E: Error + Send + 'static>(
     Server::start_within(listen, identity, version, ports, limits).unwrap()
 }
 
-async fn connect(server: &Server, identity: &ServerIdentity) -> TestLaptop {
+async fn connect(server: &Server, identity: &Identity) -> TestLaptop {
     TestLaptop::connect(server.address(), identity.certificate())
         .await
         .unwrap()
@@ -834,7 +834,7 @@ async fn ports_made_for_a_laptop_that_is_gone_are_dropped() {
             Ok::<_, NoAgents>(ports)
         }
     };
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let server = serving(&identity, make, Limits::default());
     let laptop = connect(&server, &identity).await;
     let _control = laptop.greet(VERSION).await.unwrap();
@@ -905,7 +905,7 @@ async fn a_laptop_of_another_version_is_refused() {
 #[tokio::test]
 async fn a_laptop_that_trusts_another_host_ends_nothing() {
     let mut host = TestHost::start();
-    let other = ServerIdentity::generate().unwrap();
+    let other = Identity::generate().unwrap();
 
     let refused = TestLaptop::connect(host.server.address(), other.certificate()).await;
 
@@ -947,7 +947,7 @@ async fn two_laptops_do_not_see_each_other() {
 
 #[tokio::test]
 async fn ports_that_do_not_start_refuse_the_connection() {
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let make = || Err(NoAgents(std::io::Error::other("no such program")));
     let server = serving(&identity, make, Limits::default());
 
@@ -962,7 +962,7 @@ async fn ports_that_do_not_start_refuse_the_connection() {
 
 #[tokio::test]
 async fn ports_that_panic_refuse_the_connection_alone() {
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let asked = AtomicUsize::new(0);
     let make = move || {
         assert_ne!(asked.fetch_add(1, Ordering::Relaxed), 0, "the first try");
@@ -1068,7 +1068,7 @@ async fn a_server_that_is_dropped_waits_for_its_ports_however_long_they_take() {
         gone.lock().unwrap().recv().unwrap();
         Ok::<_, NoAgents>(ports().0)
     };
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let server = serving(&identity, make, Limits::default());
     let laptop = connect(&server, &identity).await;
     let _control = laptop.greet(VERSION).await.unwrap();
@@ -1084,7 +1084,7 @@ async fn a_server_that_is_dropped_waits_for_its_ports_however_long_they_take() {
 
 #[test]
 fn an_address_in_use_is_named() {
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let make = || Err::<HostPorts, _>(NoAgents(std::io::Error::other("not asked")));
     let first = serving(&identity, make, Limits::default());
 

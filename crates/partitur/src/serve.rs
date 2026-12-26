@@ -24,7 +24,7 @@ use anyhow::Context;
 use futures::channel::mpsc::unbounded;
 use partitur_core::Version;
 use partitur_process::ProcessEnv;
-use partitur_remote::{HostPorts, LoopbackAddr, Server, ServerIdentity, Sinks};
+use partitur_remote::{HostPorts, Identity, LoopbackAddr, Server, Sinks};
 use partitur_store::StatePaths;
 
 use crate::compose::load_config;
@@ -65,7 +65,7 @@ pub(crate) fn serve(
         let _runtime = runtime.enter();
         asked_to_stop().context("failed to listen for the signals that end the program")?
     };
-    let identity = ServerIdentity::generate()?;
+    let identity = Identity::generate()?;
     let version = Version::parse(env!("CARGO_PKG_VERSION"))?;
     let certificate = folder.join(CERTIFICATE);
     let paths = StatePaths::under(folder);

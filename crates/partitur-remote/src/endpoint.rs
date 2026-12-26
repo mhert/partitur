@@ -2,12 +2,12 @@
 //! settings.
 //!
 //! Until two machines can be paired, a host is only reached on the computer it runs on, which
-//! [`LoopbackAddr`] makes certain for both ends. The host makes a certificate for itself at each
-//! start and keeps the key in memory. The laptop is given that certificate and trusts it alone:
-//! it is the only root the usual check of a server's certificate knows. The host asks for no
-//! certificate of the laptop. Both ends speak TLS 1.3 with ring, whatever the process default is.
+//! [`LoopbackAddr`] makes certain for both ends. The host shows the certificate of its
+//! [`Identity`]. The laptop is given that certificate and trusts it alone: it is the only root the
+//! usual check of a server's certificate knows. The host asks for no certificate of the laptop.
+//! Both ends speak TLS 1.3 with aws-lc-rs, whatever the process default is, and prefer the
+//! post-quantum key exchange X25519MLKEM768.
 
-use std::fmt;
 use std::io;
 use std::net::{AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
@@ -18,8 +18,10 @@ use quinn::crypto::rustls::{NoInitialCipherSuite, QuicClientConfig, QuicServerCo
 use quinn::{Endpoint, IdleTimeout, TransportConfig, VarInt};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use rustls::{OtherError, RootCertStore, SupportedProtocolVersion};
+use rustls::{OtherError, SupportedProtocolVersion};
 use thiserror::Error;
+
+use crate::identity::{Certificate, CertificateError, Identity};
 
 /// The name every host's certificate is made for and a laptop connects to.
 pub(crate) const SERVER_NAME: &str = "partitur";
@@ -104,92 +106,6 @@ impl FromStr for LoopbackAddr {
     }
 }
 
-/// Why a certificate cannot be made or used.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum CertificateError {
-    /// The host could not make its certificate.
-    #[error("cannot make a certificate")]
-    Generate(#[source] rcgen::Error),
-    /// The certificate cannot be used for a connection. That QUIC finds no cipher suite to start
-    /// with is told here too, as the [`rustls::Error::Other`] that holds quinn's error.
-    #[error("the certificate cannot be used")]
-    Unusable(#[source] rustls::Error),
-}
-
-/// A host's certificate in DER, checked to be one. Its `Debug` does not print the bytes.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Certificate(CertificateDer<'static>);
-
-impl Certificate {
-    /// The certificate that `der` holds.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CertificateError::Unusable`] when the bytes are no certificate.
-    pub fn from_der(der: Vec<u8>) -> Result<Self, CertificateError> {
-        let certificate = Self(der.into());
-        certificate.as_only_root()?;
-        Ok(certificate)
-    }
-
-    /// Its bytes, which [`from_der`](Self::from_der) reads back.
-    #[must_use]
-    pub fn as_der(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// The roots of a laptop that trusts this certificate and no other.
-    fn as_only_root(&self) -> Result<RootCertStore, CertificateError> {
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(self.0.clone())
-            .map_err(CertificateError::Unusable)?;
-        Ok(roots)
-    }
-}
-
-impl fmt::Debug for Certificate {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Certificate")
-    }
-}
-
-/// A certificate the host makes at each start; the key stays in memory.
-pub struct ServerIdentity {
-    certificate: Certificate,
-    key: PrivatePkcs8KeyDer<'static>,
-}
-
-impl ServerIdentity {
-    /// A new certificate with a new key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CertificateError::Generate`] when none can be made, and
-    /// [`CertificateError::Unusable`] when the one made cannot be used.
-    pub fn generate() -> Result<Self, CertificateError> {
-        let made = rcgen::generate_simple_self_signed([SERVER_NAME.to_owned()])
-            .map_err(CertificateError::Generate)?;
-        Ok(Self {
-            certificate: Certificate::from_der(made.cert.der().to_vec())?,
-            key: made.signing_key.serialize_der().into(),
-        })
-    }
-
-    /// The certificate, which a laptop needs to trust this host.
-    #[must_use]
-    pub fn certificate(&self) -> &Certificate {
-        &self.certificate
-    }
-}
-
-impl fmt::Debug for ServerIdentity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("ServerIdentity")
-    }
-}
-
 /// Why a host's side does not start.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -242,15 +158,17 @@ pub enum ConnectError {
 /// [`ServeError::Certificate`] when the certificate cannot be used.
 pub(crate) fn server_endpoint(
     listen: LoopbackAddr,
-    identity: &ServerIdentity,
+    identity: &Identity,
 ) -> Result<Endpoint, ServeError> {
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(TLS_VERSIONS)
         .map_err(CertificateError::Unusable)?
         .with_no_client_auth()
         .with_single_cert(
-            vec![identity.certificate.0.clone()],
-            identity.key.clone_key().into(),
+            vec![CertificateDer::from(
+                identity.certificate().as_der().to_vec(),
+            )],
+            PrivatePkcs8KeyDer::from(identity.key_der().to_vec()).into(),
         )
         .map_err(CertificateError::Unusable)?;
     tls.alpn_protocols = vec![ALPN.to_vec()];
@@ -291,13 +209,8 @@ pub(crate) fn client_endpoint(
     Ok(endpoint)
 }
 
-fn provider() -> Arc<CryptoProvider> {
-    #[expect(
-        deprecated,
-        reason = "rustls deprecates ring for its lack of post-quantum key exchange and offers no other way to its provider"
-    )]
-    let ring = rustls::crypto::ring::default_provider();
-    Arc::new(ring)
+pub(crate) fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 fn no_initial_suite(error: NoInitialCipherSuite) -> CertificateError {
@@ -325,6 +238,7 @@ mod tests {
 
     use quinn::crypto::rustls::HandshakeData;
     use quinn::{Connection, ConnectionError};
+    use rustls::{NamedGroup, RootCertStore};
 
     use super::*;
     use crate::test_support::{attempt, pair, within};
@@ -368,30 +282,10 @@ mod tests {
     }
 
     #[test]
-    fn bytes_that_are_no_certificate_are_refused() {
-        let result = Certificate::from_der(vec![1, 2, 3]);
+    fn the_key_exchange_is_post_quantum() {
+        let first = provider().kx_groups.first().map(|group| group.name());
 
-        assert!(
-            matches!(result, Err(CertificateError::Unusable(_))),
-            "{result:?}"
-        );
-    }
-
-    #[test]
-    fn a_certificate_survives_its_der() {
-        let identity = ServerIdentity::generate().unwrap();
-
-        let read = Certificate::from_der(identity.certificate().as_der().to_vec()).unwrap();
-
-        assert_eq!(&read, identity.certificate());
-    }
-
-    #[test]
-    fn an_identity_does_not_show_its_key() {
-        let identity = ServerIdentity::generate().unwrap();
-
-        assert_eq!(format!("{identity:?}"), "ServerIdentity");
-        assert_eq!(format!("{:?}", identity.certificate()), "Certificate");
+        assert_eq!(first, Some(NamedGroup::X25519MLKEM768));
     }
 
     #[test]
@@ -429,7 +323,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_hosts_certificate_is_accepted() {
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
 
         for own in own_addresses() {
             let attempt = attempt(&format!("{own}:0"), &identity, identity.certificate()).await;
@@ -444,8 +338,8 @@ mod tests {
 
     #[tokio::test]
     async fn another_certificate_is_refused() {
-        let shown = ServerIdentity::generate().unwrap();
-        let trusted = ServerIdentity::generate().unwrap();
+        let shown = Identity::generate().unwrap();
+        let trusted = Identity::generate().unwrap();
 
         let attempt = attempt("127.0.0.1:0", &shown, trusted.certificate()).await;
 
@@ -460,7 +354,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_laptops_socket_is_on_the_loopback_address_of_its_hosts_family() {
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
 
         for own in own_addresses() {
             let host = loopback(&format!("{own}:7411"));
@@ -475,7 +369,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_in_use_cannot_be_listened_on() {
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
         let first = server_endpoint(loopback("127.0.0.1:0"), &identity).unwrap();
         let taken = first.local_addr().unwrap();
 

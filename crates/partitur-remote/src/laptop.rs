@@ -39,7 +39,8 @@ use partitur_core::{
 use tokio::sync::mpsc;
 
 use crate::answer::{files_failed, files_refused};
-use crate::endpoint::{Certificate, ConnectError, LoopbackAddr, client_endpoint};
+use crate::endpoint::{ConnectError, LoopbackAddr, client_endpoint};
+use crate::identity::Certificate;
 use crate::message::{OpeningId, SessionCommand, ToHost};
 use connection::Connector;
 use state::{GitAsk, HostState, PictureReader};

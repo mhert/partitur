@@ -28,10 +28,11 @@ use tokio::sync::oneshot;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
-use crate::endpoint::{Certificate, SERVER_NAME, ServerIdentity, client_endpoint, server_endpoint};
+use crate::endpoint::{SERVER_NAME, client_endpoint, server_endpoint};
 use crate::frame::{MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
 use crate::host::{HostPorts, Server};
+use crate::identity::{Certificate, Identity};
 use crate::laptop::Sinks;
 use crate::message::{Answer, Lane};
 
@@ -143,11 +144,7 @@ pub(crate) struct Attempt {
 }
 
 /// Connects to a host listening on `listen` that shows `identity`, trusting `trusted` alone.
-pub(crate) async fn attempt(
-    listen: &str,
-    identity: &ServerIdentity,
-    trusted: &Certificate,
-) -> Attempt {
+pub(crate) async fn attempt(listen: &str, identity: &Identity, trusted: &Certificate) -> Attempt {
     let server = server_endpoint(listen.parse().unwrap(), identity).unwrap();
     let address = server.local_addr().unwrap();
     let client = client_endpoint(address.try_into().unwrap(), trusted).unwrap();
@@ -165,7 +162,7 @@ pub(crate) struct Pair {
 }
 
 pub(crate) async fn pair() -> Pair {
-    let identity = ServerIdentity::generate().unwrap();
+    let identity = Identity::generate().unwrap();
     let attempt = attempt("127.0.0.1:0", &identity, identity.certificate()).await;
     Pair {
         host: attempt.host.unwrap(),
@@ -422,7 +419,7 @@ pub(crate) async fn until(done: impl Fn() -> bool) {
 /// A host with in-memory ports.
 pub(crate) struct TestHost {
     pub(crate) server: Held<Server>,
-    pub(crate) identity: ServerIdentity,
+    pub(crate) identity: Identity,
     sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
 }
 
@@ -434,7 +431,7 @@ impl TestHost {
             told.send(side).unwrap();
             Ok::<HostPorts, std::io::Error>(ports)
         };
-        let identity = ServerIdentity::generate().unwrap();
+        let identity = Identity::generate().unwrap();
         let listen = "127.0.0.1:0".parse().unwrap();
         let version = VERSION.parse().unwrap();
         Self {
