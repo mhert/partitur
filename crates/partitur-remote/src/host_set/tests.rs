@@ -252,6 +252,22 @@ async fn a_forgotten_host_is_not_connected_and_not_known() {
 }
 
 #[tokio::test]
+async fn a_host_that_cannot_be_forgotten_is_disconnected_all_the_same() {
+    let pc = TestHost::start();
+    let mut window = Window::knowing(&pc.keys);
+    window.connect(1, address_of(&pc));
+    window.connected().await;
+    window.known.fail(true);
+
+    window.links.forget(&host("pc"));
+
+    assert_eq!(window.lost().await.0, HostLinkId(1));
+    until(|| window.hosts.locked().is_empty()).await;
+    window.known.fail(false);
+    assert!(window.certificate().is_some());
+}
+
+#[tokio::test]
 async fn a_disconnected_host_stays_known() {
     let mut pc = TestHost::start();
     let mut window = Window::knowing(&pc.keys);

@@ -260,22 +260,22 @@ impl SettingsEditor {
         let Some(dialog) = editable(&mut self.dialog, EditTarget::Hosts) else {
             return Vec::new();
         };
-        let Some(row) = dialog.hosts.get(index) else {
+        let Some(row) = dialog.hosts.get_mut(index) else {
             return Vec::new();
         };
         if row.original.is_none() && row.pairing != Pairing::Done {
             return Vec::new();
         }
-        let (entry, name) = (row.entry(), row.name.clone());
-        let pending = dialog.pending(|edit| match edit {
-            ConfigEdit::PutHost { id, entry: written } if id.as_str() == name => {
-                Some(*written == entry)
-            }
-            _ => None,
-        });
-        let Some(row) = dialog.hosts.get_mut(index) else {
-            return Vec::new();
-        };
+        let entry = row.entry();
+        let pending = dialog
+            .writes
+            .newest_first()
+            .find_map(|waiting| match &waiting.edit {
+                ConfigEdit::PutHost { id, entry: written } if id.as_str() == row.name => {
+                    Some(*written == entry)
+                }
+                _ => None,
+            });
         row.error = None;
         if held(pending, !row.changed()) != Held::Nowhere {
             return Vec::new();
@@ -309,17 +309,14 @@ impl SettingsEditor {
             Ok(_) if row.code.as_str().trim().is_empty() => Err(NO_CODE.to_owned()),
             other => other,
         };
-        let Some(row) = dialog.hosts.get_mut(index) else {
-            return Vec::new();
-        };
         let to = match asked {
             Ok(to) => to,
             Err(reason) => {
-                row.error = Some(reason);
+                dialog.mark(index, Some(reason));
                 return Vec::new();
             }
         };
-        row.error = None;
+        dialog.mark(index, None);
         let mut effects = self.commit_host(index, ids);
         if let Some(row) = self.free_host(index).filter(|row| row.error.is_none()) {
             row.pairing = Pairing::Running;
@@ -389,16 +386,13 @@ impl SettingsEditor {
             self.forget_closed_dialog();
             return vec![ConfigEffect::ForgetHost(host.clone())];
         }
-        let Some(index) = self.host_running(host) else {
-            return Vec::new();
-        };
         let Some(dialog) = &mut self.dialog else {
             return Vec::new();
         };
-        let open = dialog.open;
-        let Some(row) = dialog.hosts.get_mut(index) else {
+        let Some(index) = dialog.running(host) else {
             return Vec::new();
         };
+        let mut row = dialog.hosts.remove(index);
         row.code = TypedCode::default();
         if row.original.is_some() {
             row.pairing = Pairing::None;
@@ -406,10 +400,10 @@ impl SettingsEditor {
             row.pairing = Pairing::Done;
             row.paired_as = Some(host.clone());
         }
-        if open {
+        if dialog.open {
+            dialog.hosts.insert(index, row);
             return self.commit_host(index, ids);
         }
-        let row = dialog.hosts.remove(index);
         if row.original.is_none()
             && let Ok(edit) = row.put()
         {
@@ -427,8 +421,8 @@ impl SettingsEditor {
     /// cleared.
     pub(in crate::app) fn host_not_paired(&mut self, host: &HostId, reason: String) {
         if !self.was_discarded(host)
-            && let Some(index) = self.host_running(host)
             && let Some(dialog) = &mut self.dialog
+            && let Some(index) = dialog.running(host)
         {
             if dialog.open {
                 if let Some(row) = dialog.hosts.get_mut(index) {
@@ -454,12 +448,6 @@ impl SettingsEditor {
             true
         })
     }
-
-    /// The position of the row whose pairing with `host` is under way.
-    fn host_running(&self, host: &HostId) -> Option<usize> {
-        let mut rows = self.dialog.as_ref()?.hosts.iter();
-        rows.position(|row| row.running() && row.name == host.as_str())
-    }
 }
 
 impl super::SettingsDialog {
@@ -467,6 +455,19 @@ impl super::SettingsDialog {
     #[must_use]
     pub fn host_drafts(&self) -> &[HostDraft] {
         &self.hosts
+    }
+
+    /// The position of the row whose pairing with `host` is under way.
+    fn running(&self, host: &HostId) -> Option<usize> {
+        let mut rows = self.hosts.iter();
+        rows.position(|row| row.running() && row.name == host.as_str())
+    }
+
+    /// Notes `error` as why the row at `index` cannot be used, or that nothing is wrong with it.
+    fn mark(&mut self, index: usize, error: Option<String>) {
+        if let Some(row) = self.hosts.get_mut(index) {
+            row.error = error;
+        }
     }
 
     /// Whether a host other than the row at `index` is called `name`: one of the file, one that is

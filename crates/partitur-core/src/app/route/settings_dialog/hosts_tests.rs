@@ -671,6 +671,102 @@ fn a_removal_that_is_refused_marks_its_row() {
 }
 
 #[test]
+fn what_is_typed_stays_while_another_row_is_saved() {
+    let mut page = Page::new(&[("pc", "pc.test"), ("server", "server.test")], &[]);
+    page.type_in(0, HostPart::Address, "10.0.0.8");
+    page.type_in(1, HostPart::Address, "10.0.0.9");
+
+    page.app().commit_host(1);
+    // The write of the one does not count for the other.
+    page.app().commit_host(0);
+    page.type_in(0, HostPart::Address, "10.0.0.88");
+    page.answer_write();
+
+    assert_eq!(page.row(1).address, "10.0.0.9");
+    assert!(!page.row(1).changed());
+    let row = page.row(0);
+    assert_eq!(row.address, "10.0.0.88");
+    assert!(row.changed());
+    assert_eq!(row.original(), Some(&host("pc")));
+    assert_eq!(page.writes().last(), Some(&puts_pc("10.0.0.8")));
+}
+
+#[test]
+fn a_row_that_is_not_there_changes_nothing() {
+    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let before = page.row(0);
+
+    page.app().commit_host(7);
+    page.app().pair_host(7);
+    page.app().remove_host(&host("other"));
+    page.paired();
+    page.not_paired();
+
+    assert_eq!((page.rows(), page.row(0)), (1, before));
+    assert!(page.writes().is_empty());
+    assert_eq!(page.pairings(), 0);
+}
+
+#[test]
+fn a_host_is_not_changed_without_the_dialog() {
+    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    page.app().close_settings();
+
+    page.app().add_host();
+    page.app().commit_host(0);
+    page.app().pair_host(0);
+    page.app().discard_host(0);
+    page.app().remove_host(&host("pc"));
+    page.paired();
+    page.not_paired();
+
+    assert!(page.app().settings().is_none());
+    assert!(page.writes().is_empty());
+    let calls = page.links.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, HostCall::Pair(..) | HostCall::Forget(_)))
+    );
+}
+
+#[test]
+fn a_new_host_that_is_being_written_is_not_discarded() {
+    let mut page = Page::adding();
+    page.app().pair_host(0);
+    page.paired();
+
+    page.app().discard_host(0);
+
+    assert_eq!(page.rows(), 1);
+    page.answer_write();
+    assert_eq!(page.row(0).original(), Some(&host("pc")));
+}
+
+#[test]
+fn only_the_hosts_can_be_changed_while_one_of_them_is_the_problem() {
+    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    page.app().close_settings();
+    page.app().open_settings();
+    let Some(ConfigCall::Read(request)) = page.port.calls().pop() else {
+        panic!("no read: {:?}", page.port.calls());
+    };
+    let mut snapshot = page.snapshot();
+    snapshot.applied = Err(crate::config_file::ConfigProblem {
+        at: crate::config_file::ProblemAt::Hosts,
+        message: "pc: not an address".into(),
+    });
+    page.app().apply_config_event(ConfigEvent::Read {
+        request,
+        outcome: Ok(snapshot),
+    });
+
+    let dialog = page.app().settings().unwrap();
+    assert!(dialog.editable(EditTarget::Hosts));
+    assert!(!dialog.editable(EditTarget::Backends));
+}
+
+#[test]
 fn a_row_with_changes_counts_as_unsaved() {
     let mut page = Page::new(&[("pc", "pc.test")], &[]);
     let unsaved = |page: &Page| page.fixture.app.settings().unwrap().unsaved();

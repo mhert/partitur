@@ -104,7 +104,23 @@ impl HostLinks for NoHostLinks {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
+
+    #[test]
+    fn the_port_without_hosts_takes_every_command() {
+        let (links, host) = (NoHostLinks, crate::testing::host("pc"));
+        let to = HostTarget {
+            host: host.clone(),
+            address: "pc.test".parse().unwrap(),
+        };
+
+        links.connect(HostLinkId(1), to.clone());
+        links.pair(to, TypedCode::new("code"));
+        links.disconnect(&host);
+        links.forget(&host);
+    }
 
     #[test]
     fn a_typed_code_is_not_shown() {

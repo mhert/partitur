@@ -175,6 +175,22 @@ fn a_prompt_to_a_host_that_is_not_connected_says_so() {
 }
 
 #[test]
+fn what_is_heard_of_a_connection_that_is_gone_changes_nothing() {
+    let (mut fixture, _) = remote_app();
+    let host = crate::testing::host("pc");
+    let link = fixture.app.host_states.link(&host).unwrap();
+    lose_pc(&mut fixture.app);
+    let before = fixture.app.hosts();
+
+    let reason = "told a second time".to_owned();
+    fixture
+        .app
+        .apply_host_event(HostEvent::Lost { host, link, reason });
+
+    assert_eq!(fixture.app.hosts(), before);
+}
+
+#[test]
 fn each_machine_has_its_own_home() {
     let (mut fixture, _) = remote_app();
     let pc = Machine::Host(crate::testing::host("pc"));

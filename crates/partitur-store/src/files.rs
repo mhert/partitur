@@ -311,10 +311,12 @@ mod tests {
     /// The folders the port lists in `folder`: their names, those with `.git` marked with a star,
     /// and whether there are more.
     fn listed(folder: &Path) -> (Vec<String>, bool) {
-        let listing = match answers(vec![FilesQuery::Folders(at(folder))]).remove(0) {
-            Ok(FilesAnswer::Folders(listing)) => listing,
-            other => panic!("not a listing: {other:?}"),
-        };
+        let mut listing = None;
+        let answer = answers(vec![FilesQuery::Folders(at(folder))]).remove(0);
+        if let Ok(FilesAnswer::Folders(found)) = answer {
+            listing = Some(found);
+        }
+        let listing = listing.unwrap();
         assert_eq!(listing.folder, at(folder));
         let name = |each: &partitur_core::Subfolder| {
             assert_eq!(each.path.parent(), Some(at(folder)));
@@ -390,19 +392,15 @@ mod tests {
         let closed = tmp.path().join("closed");
         fs::create_dir(&closed).unwrap();
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-        if fs::read_dir(&closed).is_ok() {
-            // Root reads it all the same.
-            return;
-        }
+        // Root reads it all the same.
+        let root = fs::read_dir(&closed).is_ok();
 
         let answer = answers(vec![FilesQuery::Folders(at(&closed))]).remove(0);
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
 
-        assert!(
-            matches!(&answer, Err(FilesError::Io { path, message })
-                if *path == at(&closed) && message.contains("ermission denied")),
-            "{answer:?}"
-        );
+        let refused = matches!(&answer, Err(FilesError::Io { path, message })
+            if *path == at(&closed) && message.contains("ermission denied"));
+        assert!(root || refused, "{answer:?}");
     }
 
     #[test]

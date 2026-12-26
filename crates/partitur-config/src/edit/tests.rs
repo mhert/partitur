@@ -698,6 +698,15 @@ fn removing_the_last_host_removes_the_table() {
 }
 
 #[test]
+fn a_comment_before_a_blank_line_survives_the_removal_of_a_host() {
+    let text = "[hosts.a]\naddress = \"a\"\n\n# --- away ---\n\n# b\n[hosts.b]\naddress = \"b\"\n\n[z]\nk = 1\n";
+    assert_eq!(
+        edit(text, &ConfigEdit::RemoveHost(host("b"))),
+        "[hosts.a]\naddress = \"a\"\n\n# --- away ---\n\n[z]\nk = 1\n"
+    );
+}
+
+#[test]
 fn every_edit_of_a_host_leaves_a_file_that_loads() {
     let path = std::path::Path::new("/c/config.toml");
     for text in [
