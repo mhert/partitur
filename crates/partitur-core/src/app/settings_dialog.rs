@@ -8,7 +8,8 @@
 //! uses; an invalid draft stays a draft with its reason, a valid one is queued as a
 //! [`ConfigEdit`]. Toggles, [`App::make_default`] and [`App::remove_backend`] queue at once. A
 //! backend is queued only once it is complete and its command was found by the config port's
-//! command check.
+//! command check. A new host is queued only once it was paired, through the port of the hosts, and
+//! connected once it is written.
 //!
 //! One write is in flight at a time; the edits queued meanwhile go out in order, each with the
 //! fingerprint of the answer before it, so a hand edit between two writes is noticed. A write
@@ -18,12 +19,12 @@
 //! `not saved`.
 //!
 //! Every read and write whose file applies is applied to the running app, through
-//! [`ConfigEffect::Apply`]: the global settings layer, the backends, the default backend and the
-//! update check. A read applies before the drafts are committed afresh on top of it. A file that
-//! does not apply lets only the setting its problem lies in be edited, and a file that cannot be
-//! read none. Closing the dialog drops its drafts, but a write in flight and the edits behind it
+//! [`ConfigEffect::Apply`]: the global settings layer, the backends, the default backend, the hosts
+//! and the update check. A read applies before the drafts are committed afresh on top of it. A file
+//! that does not apply lets only the setting its problem lies in be edited, and a file that cannot
+//! be read none. Closing the dialog drops its drafts, but a write in flight and the edits behind it
 //! still go out and apply, and so does a backend whose command check is out once its command is
-//! found; a dialog opened again meanwhile keeps them.
+//! found, and a host that is being paired once it is; a dialog opened again meanwhile keeps them.
 //!
 //! [`App::open_settings`]: crate::App::open_settings
 //! [`App::commit_setting`]: crate::App::commit_setting
@@ -41,7 +42,8 @@ use crate::config_file::{
     ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt, WriteRefusal,
 };
 use crate::file_opener::FileOpener;
-use crate::ids::{BackendId, ProjectId};
+use crate::host_links::{HostTarget, TypedCode};
+use crate::ids::{BackendId, HostId, ProjectId};
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
 use crate::project_settings_file::ProjectEdit;
@@ -49,11 +51,13 @@ use crate::settings::ProjectSettings;
 use crate::worktree_path::WorktreePattern;
 
 mod backends;
+mod hosts;
 mod project;
 mod rules;
 mod writes;
 
 pub use backends::{BackendDraft, BackendPart};
+pub use hosts::{HostDraft, HostPart, Pairing};
 pub use project::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup};
 pub(super) use project::{
     backends_known, configured_for, default_text, editable_in, machine_in, notify_choice,
@@ -203,6 +207,11 @@ pub struct SettingsDialog {
     /// The rows of a closed dialog whose command check is out; each is written once its
     /// command is found.
     checking: Vec<BackendDraft>,
+    /// One row per host of the file, in its order, then the new ones; of a closed dialog those that
+    /// are being paired.
+    hosts: Vec<HostDraft>,
+    /// The new hosts whose row was discarded while they were being paired.
+    discarded: Vec<HostId>,
     /// The write in flight and the edits waiting for it.
     writes: WriteQueue<Waiting>,
     /// Why the last write of a change without a draft was not saved.
@@ -226,6 +235,8 @@ impl SettingsDialog {
             command_check_model: None,
             backends: Vec::new(),
             checking: Vec::new(),
+            hosts: Vec::new(),
+            discarded: Vec::new(),
             writes: WriteQueue::new(),
             failure: None,
             projects: HashMap::new(),
@@ -292,7 +303,7 @@ impl SettingsDialog {
         self.failure.as_deref()
     }
 
-    /// How many changes are not saved: the text drafts, the changed backend rows and the
+    /// How many changes are not saved: the text drafts, the changed backend and host rows and the
     /// waiting edits of toggles, checkboxes and backend actions, then those of every project
     /// page.
     #[must_use]
@@ -301,7 +312,8 @@ impl SettingsDialog {
             + usize::from(self.link_opener.is_some())
             + usize::from(self.file_opener.is_some())
             + usize::from(self.command_check_model.is_some());
-        let rows = self.backends.iter().filter(|row| row.changed()).count();
+        let rows = self.backends.iter().filter(|row| row.changed()).count()
+            + self.hosts.iter().filter(|row| row.changed()).count();
         let waiting = self
             .writes
             .waiting()
@@ -419,7 +431,8 @@ impl SettingsDialog {
 
     /// Takes `snapshot` as the file: drops the drafts it holds and makes the backend rows its
     /// backends again, keeping the changed rows of backends it still has and every other
-    /// changed row as a new one.
+    /// changed row as a new one, and the host rows its hosts, as [`hosts::rows_of`] says. A closed
+    /// dialog keeps only the host rows that are being paired.
     fn take(&mut self, snapshot: ConfigSnapshot) {
         let values = &snapshot.values;
         for field in [
@@ -459,6 +472,10 @@ impl SettingsDialog {
             ..row
         }));
         self.backends = rows;
+        self.hosts = hosts::rows_of(values, std::mem::take(&mut self.hosts));
+        if !self.open {
+            self.hosts.retain(HostDraft::running);
+        }
         self.snapshot = Some(snapshot);
     }
 
@@ -492,10 +509,12 @@ impl SettingsDialog {
                 .iter_mut()
                 .find(|row| row.original() == Some(id))
                 .map(|row| &mut row.error),
-            ConfigEdit::Notify(_)
-            | ConfigEdit::UpdateCheck(_)
-            | ConfigEdit::PutHost { .. }
-            | ConfigEdit::RemoveHost(_) => None,
+            ConfigEdit::PutHost { id, .. } | ConfigEdit::RemoveHost(id) => self
+                .hosts
+                .iter_mut()
+                .find(|row| row.name == id.as_str())
+                .map(|row| &mut row.error),
+            ConfigEdit::Notify(_) | ConfigEdit::UpdateCheck(_) => None,
         };
         match error {
             Some(error) => *error = Some(message),
@@ -539,7 +558,7 @@ impl SettingsDialog {
     }
 
     /// Drops what the closed dialog showed: its drafts, rows and failure. Its waiting edits
-    /// and the rows whose command check is out are kept as they are.
+    /// and the rows whose command check is out or whose host is being paired are kept as they are.
     fn close(&mut self) {
         self.open = false;
         self.worktree_path = None;
@@ -550,6 +569,7 @@ impl SettingsDialog {
             .into_iter()
             .filter(BackendDraft::checking);
         self.checking.extend(checking);
+        self.hosts.retain(HostDraft::running);
         for waiting in self.writes.all_mut() {
             waiting.redone = false;
         }
@@ -583,8 +603,14 @@ pub(super) enum ConfigEffect {
         command: String,
     },
     /// Run the app with the file a read or write answered, which applies: its global settings
-    /// layer, backends, default backend and update check.
+    /// layer, backends, default backend, hosts and update check.
     Apply(AppliedConfig),
+    /// Pair with the host, where the code was shown.
+    PairHost(HostTarget, TypedCode),
+    /// Connect the host.
+    ConnectHost(HostId),
+    /// Close the connection to the host, and forget that it was paired.
+    ForgetHost(HostId),
     /// Read `project`'s `settings.toml` as `request`.
     ReadProject {
         /// The request the answer carries.
@@ -614,13 +640,14 @@ pub(super) enum ConfigEffect {
     },
 }
 
-/// The settings dialog while it shows or its writes are still out, and the error bar text of a
-/// configuration that could not be read.
+/// The settings dialog while it shows or its writes are still out, and what the error bar is to
+/// say.
 #[derive(Debug)]
 pub(super) struct SettingsEditor {
     /// The settings dialog, while it shows or its writes are still out.
     dialog: Option<SettingsDialog>,
-    /// The error bar text of a configuration that could not be read, until the UI takes it.
+    /// The error bar text of a configuration that could not be read, or of a host that could not be
+    /// paired or saved after the dialog was closed, until the UI takes it.
     config_error: Option<String>,
 }
 
@@ -652,7 +679,7 @@ impl SettingsEditor {
         self.dialog.as_ref().map(|dialog| &dialog.projects)
     }
 
-    /// The error bar text [`config_failed`](Self::config_failed) set, until the UI takes it.
+    /// The error bar text there is, until the UI takes it.
     pub(super) fn take_config_error(&mut self) -> Option<String> {
         self.config_error.take()
     }
@@ -799,6 +826,8 @@ impl SettingsEditor {
             !dialog.open
                 && dialog.writes.idle()
                 && dialog.checking.is_empty()
+                && dialog.hosts.is_empty()
+                && dialog.discarded.is_empty()
                 && dialog.projects.is_empty()
         }) {
             self.dialog = None;
@@ -848,7 +877,7 @@ impl SettingsEditor {
                 dialog.snapshot = None;
             }
         }
-        let rows = dialog.backends.len();
+        let (rows, hosts) = (dialog.backends.len(), dialog.hosts.len());
         effects.extend(self.commit_setting(SettingField::WorktreePath, ids));
         effects.extend(self.commit_setting(SettingField::LinkOpener, ids));
         effects.extend(self.commit_setting(SettingField::FileOpener, ids));
@@ -856,10 +885,14 @@ impl SettingsEditor {
         for index in 0..rows {
             effects.extend(self.commit_backend(index, ids));
         }
+        for index in 0..hosts {
+            effects.extend(self.commit_host(index, ids));
+        }
         effects
     }
 
-    /// Takes up a written file: it becomes the dialog's, and applies when it does.
+    /// Takes up a written file: it becomes the dialog's, and applies when it does. A host it names
+    /// since this write is connected, and one it does not name any more is forgotten.
     fn config_written(
         &mut self,
         request: ConfigRequestId,
@@ -874,13 +907,24 @@ impl SettingsEditor {
         if let ConfigEdit::PutBackend { id, entry, .. } = &waiting.edit {
             dialog.written_backend(id, entry);
         }
+        let named = |host: &HostId| {
+            let values = dialog.snapshot.as_ref().map(|snapshot| &snapshot.values);
+            values.is_some_and(|values| values.hosts.iter().any(|(id, _)| id == host))
+        };
+        let host = match waiting.edit {
+            ConfigEdit::PutHost { id, .. } if !named(&id) => Some(ConfigEffect::ConnectHost(id)),
+            ConfigEdit::RemoveHost(id) => Some(ConfigEffect::ForgetHost(id)),
+            _ => None,
+        };
         let applied = snapshot.applied.clone().ok();
         dialog.take(snapshot);
-        applied.map(ConfigEffect::Apply).into_iter().collect()
+        let applied = applied.map(ConfigEffect::Apply);
+        applied.into_iter().chain(host).collect()
     }
 
     /// Takes up a refused write: a conflict keeps the edit waiting for reload, any other
-    /// refusal marks what it came from.
+    /// refusal marks what it came from. That of a host whose dialog is closed goes to the error
+    /// bar, since the code it was paired with is spent.
     fn config_refused(&mut self, request: ConfigRequestId, reason: WriteRefusal) {
         let Some(dialog) = &mut self.dialog else {
             return;
@@ -893,6 +937,12 @@ impl SettingsEditor {
                 dialog.writes.conflicted(waiting);
             }
             WriteRefusal::Invalid(reason) | WriteRefusal::Io(reason) => {
+                if let (false, ConfigEdit::PutHost { id, .. }) = (dialog.open, &waiting.edit) {
+                    self.config_error = Some(format!(
+                        "{id} was paired, but the configuration could not be written: {reason}"
+                    ));
+                    return;
+                }
                 dialog.refuse(&waiting.edit, format!("{reason}{NOT_SAVED}"));
                 dialog.refused_backend(&waiting.edit);
             }
@@ -953,6 +1003,7 @@ fn from_draft(edit: &ConfigEdit) -> bool {
             | ConfigEdit::FileOpener(_)
             | ConfigEdit::CommandCheckModel(_)
             | ConfigEdit::PutBackend { .. }
+            | ConfigEdit::PutHost { .. }
     )
 }
 

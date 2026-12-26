@@ -648,9 +648,17 @@ fn sessions_seen(app: &App) -> (Option<SessionId>, Vec<SessionId>) {
 /// checked only while it is connected, and settings that waited for it may have added entries.
 fn host_event(state: &mut State, event: HostEvent) -> Task<Message> {
     state.app.apply_host_event(event);
+    show_config_error(state);
     session_view::refresh_checks(state);
     session_view::sync_markdown(state);
     Task::none()
+}
+
+/// Shows what went wrong with a host whose settings are closed in the error bar.
+fn show_config_error(state: &mut State) {
+    if let Some(failed) = state.app.take_config_error() {
+        state.error = Some(failed);
+    }
 }
 
 /// Applies what git answered, which the split cards and the new-session sheet then take in.
@@ -856,6 +864,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         message @ (Message::Notifier(_) | Message::Focus(_)) => notices::update(state, message),
         Message::Config(event) => {
             state.app.apply_config_event(*event);
+            show_config_error(state);
             Task::none()
         }
         Message::ProjectSettings(event) => {
@@ -1451,13 +1460,13 @@ mod tests {
     use iced::{Point, Rectangle, Size};
     use partitur_core::testing::{
         Call, FixedClock, MemoryGit, MemoryStore, NotifierCall, ProjectSettingsCall,
-        RecordingBackend, RecordingNotifier, RecordingReply, RecordingUpdates, ScriptedConfigFile,
-        ScriptedProjectSettingsFile, single_claude,
+        RecordingBackend, RecordingHostLinks, RecordingNotifier, RecordingReply, RecordingUpdates,
+        ScriptedConfigFile, ScriptedProjectSettingsFile, host, single_claude,
     };
     use partitur_core::{
         AgentUpdate, App, BackendEvent, ConfigEvent, ConfigProblem, ConfigRequestId,
         ConfigSnapshot, ConfigValues, Drawing, DrawingKind, Fingerprint, GitRequestId,
-        GlobalSettings, NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED,
+        GlobalSettings, HostPart, NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED,
         PartiturTool, ProblemAt, ProjectSettings, ProjectSnapshot, ProjectValues, ProposedChild,
         QuestionId, Release, RepositoryId, SessionId, TranscriptRecord, UpdatesEvent, Version,
     };
@@ -1668,14 +1677,11 @@ mod tests {
         assert_eq!(plain.state.app.hosts()[0].state, state);
     }
 
-    #[test]
-    fn a_config_event_reaches_the_app() {
-        let port = ScriptedConfigFile::new();
-        let mut app = app_with_config_port(&port);
-        app.open_settings();
-        let values = ConfigValues {
+    /// What an empty configuration holds.
+    fn no_values() -> ConfigValues {
+        ConfigValues {
             hosts: Vec::new(),
-            worktree_path: Some("../{name}".into()),
+            worktree_path: None,
             link_opener: None,
             file_opener: None,
             command_check_model: None,
@@ -1684,6 +1690,55 @@ mod tests {
             default: None,
             backends: Vec::new(),
             unresolved: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn a_host_that_is_not_paired_after_the_settings_closed_is_told_in_the_error_bar() {
+        let (port, links) = (ScriptedConfigFile::new(), RecordingHostLinks::new());
+        let mut app = app_with_config_port(&port);
+        app.set_hosts(Box::new(links), Vec::new());
+        app.open_settings();
+        let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+        let read = ConfigEvent::Read {
+            request: ConfigRequestId(1),
+            outcome: Ok(ConfigSnapshot {
+                path: "config.toml".into(),
+                fingerprint: Fingerprint(5),
+                values: no_values(),
+                applied: Err(ConfigProblem {
+                    at: ProblemAt::Hosts,
+                    message: "no address".into(),
+                }),
+            }),
+        };
+        apply(&mut state, [Message::Config(Box::new(read))]);
+        state.app.add_host();
+        state.app.edit_host(0, HostPart::Name, "pc".into());
+        state.app.edit_host(0, HostPart::Address, "pc.test".into());
+        let code = partitur_core::TypedCode::new("ABCD-EFGH");
+        state.app.type_host_code(0, code);
+        state.app.pair_host(0);
+        state.app.close_settings();
+
+        let failed = HostEvent::PairingFailed {
+            host: host("pc"),
+            reason: "the code is wrong".into(),
+        };
+        apply(&mut state, [Message::Host(Box::new(failed))]);
+
+        let told = "pc was not paired: the code is wrong";
+        assert_eq!(state.error.as_deref(), Some(told));
+    }
+
+    #[test]
+    fn a_config_event_reaches_the_app() {
+        let port = ScriptedConfigFile::new();
+        let mut app = app_with_config_port(&port);
+        app.open_settings();
+        let values = ConfigValues {
+            worktree_path: Some("../{name}".into()),
+            ..no_values()
         };
         let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
         assert_eq!(state.app.settings().unwrap().values(), None);

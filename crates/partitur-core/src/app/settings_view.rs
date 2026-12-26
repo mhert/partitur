@@ -12,7 +12,7 @@ use crate::app::settings_dialog::{
     editable_in, entries_of, machine_in, model_rows, notify_choice, problem_in, text_of,
     unconfigured_blocks,
 };
-use crate::ids::{BackendId, ProjectId};
+use crate::ids::{BackendId, HostId, ProjectId};
 use crate::machine_path::Machine;
 use crate::project::Project;
 use crate::project_settings_file::{ProjectKey, ProjectProblem};
@@ -45,6 +45,15 @@ pub(super) fn projects_naming(
                         })
                 })
         })
+        .map(|project| project.name.clone())
+        .collect()
+}
+
+/// The names of the `projects`, open or closed, that are on `host`, in their order.
+pub(super) fn projects_on(projects: &[Project], host: &HostId) -> Vec<String> {
+    projects
+        .iter()
+        .filter(|project| matches!(project.root.machine(), Machine::Host(on) if on == host))
         .map(|project| project.name.clone())
         .collect()
 }

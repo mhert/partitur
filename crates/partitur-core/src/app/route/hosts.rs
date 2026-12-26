@@ -61,8 +61,19 @@ impl App {
     /// Takes in `event`. What a connected host offers replaces what it offered before, and the
     /// approved settings that waited for it apply to its sessions. A lost host offers nothing
     /// from then on, and its probes are gone with it; its sessions and their histories stay as
-    /// they are. What is told of a connection that was replaced or let go changes nothing.
+    /// they are. What is told of a connection that was replaced or let go changes nothing. The
+    /// settings take in what came of a pairing, whether they still show or not.
     pub fn apply_host_event(&mut self, event: HostEvent) {
+        match &event {
+            HostEvent::Paired { host } => {
+                let effects = self.settings_editor.host_paired(host, &mut self.ids);
+                self.perform_config(effects);
+            }
+            HostEvent::PairingFailed { host, reason } => {
+                self.settings_editor.host_not_paired(host, reason.clone());
+            }
+            HostEvent::Connected { .. } | HostEvent::Lost { .. } => {}
+        }
         let effects = self.host_states.heard(event, &mut self.ids);
         self.perform_hosts(effects);
     }

@@ -6,12 +6,13 @@
 
 use crate::app::probes::ModelDemand;
 use crate::app::settings_dialog::{
-    BackendPart, BackendRow, ConfigEffect, Fallback, ModelBlock, NotifyChoice, SettingField,
-    SettingsDialog, SettingsGroup, Shift,
+    BackendPart, BackendRow, ConfigEffect, Fallback, HostPart, ModelBlock, NotifyChoice,
+    SettingField, SettingsDialog, SettingsGroup, Shift,
 };
 use crate::app::{App, settings_view};
 use crate::config_file::{ConfigEvent, ConfigFile, Thinking};
-use crate::ids::{BackendId, ProjectId};
+use crate::host_links::TypedCode;
+use crate::ids::{BackendId, HostId, ProjectId};
 use crate::notify_event::NotifyEvent;
 use crate::project_settings_file::{
     ProjectKey, ProjectProblem, ProjectSettingsEvent, ProjectSettingsFile,
@@ -97,7 +98,9 @@ impl App {
         self.sync_probes();
     }
 
-    /// The error bar text [`config_failed`](Self::config_failed) set, until the UI takes it.
+    /// What the error bar is to say of the configuration, until the UI takes it: that it could not
+    /// be read ([`config_failed`](Self::config_failed)), or that a host could not be paired or
+    /// saved after the dialog was closed.
     pub fn take_config_error(&mut self) -> Option<String> {
         self.settings_editor.take_config_error()
     }
@@ -139,6 +142,60 @@ impl App {
     /// marked with the reason instead.
     pub fn remove_backend(&mut self, id: &BackendId) {
         let effects = self.settings_editor.remove_backend(id, &mut self.ids);
+        self.perform_config(effects);
+    }
+
+    /// Adds a new, empty host row.
+    pub fn add_host(&mut self) {
+        self.settings_editor.add_host();
+    }
+
+    /// Changes `part` of the host row at `index` to `value`, without validating it. The name of a
+    /// host of the file does not change, nor does anything of a row that is being paired.
+    pub fn edit_host(&mut self, index: usize, part: HostPart, value: String) {
+        let effects = self.settings_editor.edit_host(index, part, value);
+        self.perform_config(effects);
+    }
+
+    /// Stores `code` as the one the host of the row at `index` shows.
+    pub fn type_host_code(&mut self, index: usize, code: TypedCode) {
+        self.settings_editor.type_host_code(index, code);
+    }
+
+    /// Validates the host row at `index` and writes it when it says something the file does not. A
+    /// new one is written only once it is paired.
+    pub fn commit_host(&mut self, index: usize) {
+        let effects = self.settings_editor.commit_host(index, &mut self.ids);
+        self.perform_config(effects);
+    }
+
+    /// Pairs with the host of the row at `index`, where the typed code was shown, in the
+    /// background. A new host is written once it is paired, and then connected. One that is paired
+    /// already is only written.
+    pub fn pair_host(&mut self, index: usize) {
+        let effects = self.settings_editor.pair_host(index, &mut self.ids);
+        self.perform_config(effects);
+    }
+
+    /// Drops the new host row at `index`, and what was paired for it.
+    pub fn discard_host(&mut self, index: usize) {
+        let effects = self.settings_editor.discard_host(index);
+        self.perform_config(effects);
+    }
+
+    /// The names of the projects, open or closed, that keep `host` from being removed, in the order
+    /// they were first opened.
+    #[must_use]
+    pub fn projects_on(&self, host: &HostId) -> Vec<String> {
+        settings_view::projects_on(self.sessions.projects(), host)
+    }
+
+    /// Removes `host` from the file, and forgets that it was paired once that is written. While
+    /// projects are on it its row names them instead.
+    pub fn remove_host(&mut self, host: &HostId) {
+        let projects = self.projects_on(host);
+        let editor = &mut self.settings_editor;
+        let effects = editor.remove_host(host, &projects, &mut self.ids);
         self.perform_config(effects);
     }
 
@@ -443,9 +500,10 @@ impl App {
 
     /// Performs each effect of the settings editor, in order: the reads, writes and command
     /// checks on the config port and the project settings port, a file that applies on the
-    /// settings, the notes of the proposal tools and the update check, and a project's settings
-    /// on the settings and the notes of the proposal tools.
-    fn perform_config(&mut self, effects: Vec<ConfigEffect>) {
+    /// settings, the notes of the proposal tools, the update check and the hosts, what is asked of
+    /// a host on the port of the hosts, and a project's settings on the settings and the notes of
+    /// the proposal tools.
+    pub(in crate::app) fn perform_config(&mut self, effects: Vec<ConfigEffect>) {
         for effect in effects {
             match effect {
                 ConfigEffect::Read { request } => self.config.read(request),
@@ -464,6 +522,9 @@ impl App {
                     self.set_update_check(on);
                     self.configure_hosts(hosts);
                 }
+                ConfigEffect::PairHost(to, code) => self.host_links.pair(to, code),
+                ConfigEffect::ConnectHost(host) => self.connect_host(&host),
+                ConfigEffect::ForgetHost(host) => self.host_links.forget(&host),
                 ConfigEffect::ReadProject { request, project } => {
                     self.project_files.read(request, project);
                 }
@@ -485,6 +546,9 @@ impl App {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod hosts_tests;
 
 #[cfg(test)]
 mod project_tests;
