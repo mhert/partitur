@@ -8,13 +8,14 @@
 //! from the next connection on. One that cannot be used is logged, and the built-in
 //! configuration takes its place.
 //!
-//! Everything it writes goes below the folder `serve` of the data folder. It therefore needs no
-//! lock and runs beside a window on the same data folder. The host's certificate is there too,
-//! in `certificate.der`: it is made anew at each start, and its key is never written. Standard
-//! output says where the program listens and where that certificate is, a line each, once both
-//! can be used.
+//! It lets in the laptops that were paired with it and nobody else. Which these are, and the
+//! identity the laptops know this computer by, is in the files of [`HostFiles`]. One that cannot be
+//! read stops the start.
+//!
+//! Everything it writes goes below the folder `serve` of the data folder. It therefore runs beside
+//! a window on the same data folder, but not beside another `serve`, which a lock in that folder
+//! sees to. Standard output says where the program listens, once it does.
 
-use std::fs;
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -24,17 +25,12 @@ use anyhow::Context;
 use futures::channel::mpsc::unbounded;
 use partitur_core::Version;
 use partitur_process::ProcessEnv;
-use partitur_remote::{HostPorts, Identity, LoopbackAddr, Server, Sinks};
+use partitur_remote::{Access, HostPorts, Hosting, LoopbackAddr, Server, Sinks};
 use partitur_store::StatePaths;
 
 use crate::compose::load_config;
 use crate::machine::{self, MachineError, MachineSetup};
-
-/// The folder of the data folder that holds all `serve` writes.
-const FOLDER: &str = "serve";
-
-/// The file in [`FOLDER`] that holds the certificate, in DER.
-const CERTIFICATE: &str = "certificate.der";
+use crate::pairings::HostFiles;
 
 /// Serves this computer's agents on `listen` until the process is asked to stop, and returns once
 /// they have ended. The agents are those `config_file` names and run in `process_env`, which may
@@ -42,20 +38,20 @@ const CERTIFICATE: &str = "certificate.der";
 ///
 /// # Errors
 ///
-/// Fails when the state folder below `data_dir` or the certificate cannot be written, when the
-/// signals cannot be listened for, when `listen` cannot be listened on, and when standard output
-/// is closed.
+/// Fails when another `serve` runs on `data_dir`, when the identity or a paired laptop cannot be read
+/// from there, when the signals cannot be listened for, when `listen` cannot be listened on, and when
+/// standard output is closed.
 pub(crate) fn serve(
     listen: LoopbackAddr,
     config_file: PathBuf,
-    data_dir: PathBuf,
+    data_dir: &Path,
     process_env: ProcessEnv,
     exe: Option<PathBuf>,
 ) -> anyhow::Result<()> {
-    let mut folder = data_dir;
-    folder.push(FOLDER);
-    fs::create_dir_all(&folder)
-        .with_context(|| format!("failed to create the folder {}", folder.display()))?;
+    let files = HostFiles::under(data_dir);
+    // Before anything else is written there, since this makes the folder for the user alone. Held
+    // until the last agent has ended.
+    let _lock = files.lock()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -65,17 +61,16 @@ pub(crate) fn serve(
         let _runtime = runtime.enter();
         asked_to_stop().context("failed to listen for the signals that end the program")?
     };
-    let identity = Identity::generate()?;
-    let version = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    let certificate = folder.join(CERTIFICATE);
-    let paths = StatePaths::under(folder);
+    let hosting = Hosting {
+        listen,
+        identity: files.identity()?,
+        access: Access::new(files.laptops()?),
+        version: Version::parse(env!("CARGO_PKG_VERSION"))?,
+    };
+    let paths = StatePaths::under(files.folder());
     let ports = move || ports(&config_file, &paths, &process_env, exe.as_deref());
-    let server = Server::start(listen, &identity, version, ports)?;
-    // Written only now, so that a start on an address in use leaves the certificate of the
-    // program that listens there alone.
-    fs::write(&certificate, identity.certificate().as_der())
-        .with_context(|| format!("failed to write {}", certificate.display()))?;
-    announce(&mut io::stdout().lock(), server.address(), &certificate)
+    let server = Server::start(hosting, ports)?;
+    announce(&mut io::stdout().lock(), server.address())
         .context("failed to say where the program listens")?;
     runtime.block_on(stopped);
     tracing::info!("asked to stop");
@@ -127,10 +122,9 @@ fn ports(
     })
 }
 
-/// Writes to `out` where the program listens and where its certificate is.
-fn announce(out: &mut impl Write, address: SocketAddr, certificate: &Path) -> io::Result<()> {
+/// Writes to `out` where the program listens.
+fn announce(out: &mut impl Write, address: SocketAddr) -> io::Result<()> {
     writeln!(out, "listening on {address}")?;
-    writeln!(out, "certificate {}", certificate.display())?;
     out.flush()
 }
 

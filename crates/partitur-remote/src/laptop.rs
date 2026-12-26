@@ -40,7 +40,7 @@ use tokio::sync::mpsc;
 
 use crate::answer::{files_failed, files_refused};
 use crate::endpoint::{ConnectError, LoopbackAddr, client_endpoint};
-use crate::identity::Certificate;
+use crate::identity::{Certificate, Identity};
 use crate::message::{OpeningId, SessionCommand, ToHost};
 use connection::Connector;
 use state::{GitAsk, HostState, PictureReader};
@@ -64,15 +64,17 @@ pub struct Sinks {
     pub hosts: Sink<HostEvent>,
 }
 
-/// Where a host is reached, and how it is known to be that host.
+/// Where a host is reached, and how each side knows the other.
 #[derive(Debug, Clone)]
 pub struct HostAddress {
     /// The host's name.
     pub host: HostId,
     /// Where it listens.
     pub address: LoopbackAddr,
-    /// The certificate it shows. No other is trusted.
+    /// The certificate it was paired with. A host that shows another one is refused.
     pub certificate: Certificate,
+    /// Who this computer is. The host knows it by the certificate.
+    pub identity: Arc<Identity>,
 }
 
 /// What the thread of a connection is told to do.
@@ -124,7 +126,7 @@ impl RemoteHost {
     ///
     /// # Errors
     ///
-    /// Returns [`ConnectError::Certificate`] when the host's certificate cannot be used,
+    /// Returns [`ConnectError::Certificate`] when this computer's certificate cannot be used,
     /// [`ConnectError::Socket`] when there is no socket to connect from, and
     /// [`ConnectError::Runtime`] and [`ConnectError::Spawn`] when the connection's runtime or
     /// thread cannot be started.
@@ -151,6 +153,7 @@ impl RemoteHost {
             host,
             address,
             certificate,
+            identity,
         } = to;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -158,7 +161,7 @@ impl RemoteHost {
             .map_err(ConnectError::Runtime)?;
         let endpoint = {
             let _runtime = runtime.enter();
-            client_endpoint(address, &certificate)?
+            client_endpoint(address, &certificate, &identity)?
         };
         let (orders, given) = mpsc::unbounded_channel();
         // What outlasts the connection holds no sender that would keep the channel open.

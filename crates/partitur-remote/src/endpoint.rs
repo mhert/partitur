@@ -2,11 +2,18 @@
 //! settings.
 //!
 //! Until two machines can be paired, a host is only reached on the computer it runs on, which
-//! [`LoopbackAddr`] makes certain for both ends. The host shows the certificate of its
-//! [`Identity`]. The laptop is given that certificate and trusts it alone: it is the only root the
-//! usual check of a server's certificate knows. The host asks for no certificate of the laptop.
-//! Both ends speak TLS 1.3 with aws-lc-rs, whatever the process default is, and prefer the
+//! [`LoopbackAddr`] makes certain for both ends. Each end shows the certificate of its
+//! [`Identity`] and proves that it has the key. The laptop lets in the one host whose certificate it
+//! was given, and the host the laptops its [`Access`] knows; [`verify`](crate::verify) has both
+//! checks. Both ends speak TLS 1.3 with aws-lc-rs, whatever the process default is, and prefer the
 //! post-quantum key exchange X25519MLKEM768.
+//!
+//! No TLS session is ever resumed, since rustls then takes over the laptop's certificate of the
+//! first connection and does not ask whether that laptop is still paired. The host hands out no
+//! tickets and keeps no session, whatever a laptop would like, and the laptop does not ask.
+//!
+//! The handshake also says what a connection is for, its [`Protocol`]. A host takes little of a
+//! connection before it knows who is there: [`ARRIVAL_WINDOW`] bytes that nobody has read.
 
 use std::io;
 use std::net::{AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -14,20 +21,55 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use quinn::crypto::rustls::{NoInitialCipherSuite, QuicClientConfig, QuicServerConfig};
-use quinn::{Endpoint, IdleTimeout, TransportConfig, VarInt};
+use quinn::crypto::rustls::{
+    HandshakeData, NoInitialCipherSuite, QuicClientConfig, QuicServerConfig,
+};
+use quinn::{Connection, Endpoint, IdleTimeout, TransportConfig, VarInt};
+use rustls::client::Resumption;
 use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::NoServerSessionStorage;
 use rustls::{OtherError, SupportedProtocolVersion};
 use thiserror::Error;
 
+use crate::access::Access;
 use crate::identity::{Certificate, CertificateError, Identity};
+use crate::verify::{KnownLaptops, OnlyHost};
 
 /// The name every host's certificate is made for and a laptop connects to.
 pub(crate) const SERVER_NAME: &str = "partitur";
 
-/// The protocol both ends name in the handshake.
-const ALPN: &[u8] = b"partitur";
+/// The code a host closes a connection with whose laptop is not paired, or not any more.
+pub(crate) const NOT_PAIRED: VarInt = VarInt::from_u32(1);
+
+/// What a connection is for, as the laptop names it in the handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Protocol {
+    /// Using the host, which is for paired laptops alone.
+    Work,
+    /// Pairing with the host. The number is that of the exchange, which has to stay readable for
+    /// other versions of Partitur.
+    Pairing,
+}
+
+impl Protocol {
+    /// The name in the handshake.
+    const fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::Work => b"partitur",
+            Self::Pairing => b"partitur-pairing-1",
+        }
+    }
+
+    /// The one that both ends of `connection` agreed on.
+    pub(crate) fn of(connection: &Connection) -> Option<Self> {
+        let data = connection.handshake_data()?;
+        let agreed = data.downcast::<HandshakeData>().ok()?.protocol?;
+        [Self::Work, Self::Pairing]
+            .into_iter()
+            .find(|protocol| protocol.alpn() == agreed)
+    }
+}
 
 const TLS_VERSIONS: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13];
 
@@ -36,6 +78,12 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 /// The milliseconds after which a connection that nothing arrives on is lost.
 const IDLE_LIMIT: VarInt = VarInt::from_u32(45_000);
+
+/// How many bytes a laptop may send that the host has not read yet, until its hello is done.
+const ARRIVAL_WINDOW: VarInt = VarInt::from_u32(64 * 1024);
+
+/// How many bytes a laptop may send that the host has not read yet, from its hello on.
+pub(crate) const CONNECTION_WINDOW: VarInt = VarInt::from_u32(32 * 1024 * 1024);
 
 /// How long an end that stops waits for the other to hear that their connection is closed.
 pub(crate) const CLOSING_LIMIT: Duration = Duration::from_secs(2);
@@ -135,7 +183,7 @@ pub enum ServeError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ConnectError {
-    /// The host's certificate cannot be used.
+    /// The laptop's own certificate cannot be used.
     #[error(transparent)]
     Certificate(#[from] CertificateError),
     /// The laptop has no socket to connect from.
@@ -149,8 +197,8 @@ pub enum ConnectError {
     Spawn(#[source] io::Error),
 }
 
-/// A host's end, which listens on `listen` and shows the certificate of `identity`. It has to be
-/// made inside a tokio runtime.
+/// A host's end, which listens on `listen`, shows the certificate of `identity` and lets in whom
+/// `access` does. It has to be made inside a tokio runtime.
 ///
 /// # Errors
 ///
@@ -159,44 +207,85 @@ pub enum ConnectError {
 pub(crate) fn server_endpoint(
     listen: LoopbackAddr,
     identity: &Identity,
+    access: Access,
 ) -> Result<Endpoint, ServeError> {
+    listening_with(listen, server_tls(identity, access)?)
+}
+
+/// What a host does in the TLS handshake.
+pub(crate) fn server_tls(
+    identity: &Identity,
+    access: Access,
+) -> Result<rustls::ServerConfig, CertificateError> {
+    let (chain, key) = shown(identity);
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(TLS_VERSIONS)
         .map_err(CertificateError::Unusable)?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(
-                identity.certificate().as_der().to_vec(),
-            )],
-            PrivatePkcs8KeyDer::from(identity.key_der().to_vec()).into(),
-        )
+        .with_client_cert_verifier(Arc::new(KnownLaptops::new(access)))
+        .with_single_cert(chain, key)
         .map_err(CertificateError::Unusable)?;
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = [Protocol::Work, Protocol::Pairing]
+        .map(|protocol| protocol.alpn().to_vec())
+        .into();
+    tls.send_tls13_tickets = 0;
+    tls.session_storage = Arc::new(NoServerSessionStorage {});
+    Ok(tls)
+}
+
+/// A host's end on `listen` that does `tls`.
+pub(crate) fn listening_with(
+    listen: LoopbackAddr,
+    tls: rustls::ServerConfig,
+) -> Result<Endpoint, ServeError> {
     let crypto = QuicServerConfig::try_from(tls).map_err(no_initial_suite)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    config.transport_config(Arc::new(transport()));
+    let mut transport = transport();
+    transport.receive_window(ARRIVAL_WINDOW);
+    config.transport_config(Arc::new(transport));
     let address = listen.get();
     Endpoint::server(config, address).map_err(|error| ServeError::Listen { address, error })
 }
 
-/// A laptop's end for `host`, which trusts `certificate` alone. Its socket is on the loopback
-/// address of the host's family, so nothing outside this computer reaches it. It has to be made
-/// inside a tokio runtime.
+/// A laptop's end for `host`, which lets in the one that shows `certificate` alone and shows that
+/// of `identity`. Its socket is on the loopback address of the host's family, so nothing outside
+/// this computer reaches it. It has to be made inside a tokio runtime.
 ///
 /// # Errors
 ///
-/// Returns [`ConnectError::Certificate`] when the certificate cannot be used, and
+/// Returns [`ConnectError::Certificate`] when the certificate of `identity` cannot be used, and
 /// [`ConnectError::Socket`] when no socket can be opened.
 pub(crate) fn client_endpoint(
     host: LoopbackAddr,
     certificate: &Certificate,
+    identity: &Identity,
 ) -> Result<Endpoint, ConnectError> {
+    connecting_with(host, client_tls(certificate, identity)?)
+}
+
+/// What a laptop does in the TLS handshake with the host that shows `certificate`.
+pub(crate) fn client_tls(
+    certificate: &Certificate,
+    identity: &Identity,
+) -> Result<rustls::ClientConfig, CertificateError> {
+    let (chain, key) = shown(identity);
+    // What rustls calls dangerous is any check but its own of a chain up to an authority.
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(TLS_VERSIONS)
         .map_err(CertificateError::Unusable)?
-        .with_root_certificates(certificate.as_only_root()?)
-        .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(OnlyHost::new(certificate.clone())))
+        .with_client_auth_cert(chain, key)
+        .map_err(CertificateError::Unusable)?;
+    tls.alpn_protocols = vec![Protocol::Work.alpn().to_vec()];
+    tls.resumption = Resumption::disabled();
+    Ok(tls)
+}
+
+/// A laptop's end for `host` that does `tls`.
+pub(crate) fn connecting_with(
+    host: LoopbackAddr,
+    tls: rustls::ClientConfig,
+) -> Result<Endpoint, ConnectError> {
     let crypto = QuicClientConfig::try_from(tls).map_err(no_initial_suite)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
     config.transport_config(Arc::new(transport()));
@@ -207,6 +296,20 @@ pub(crate) fn client_endpoint(
     let mut endpoint = Endpoint::client((own, 0).into()).map_err(ConnectError::Socket)?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
+}
+
+/// What a side shows of its `identity`, the key to sign with included.
+pub(crate) fn shown(identity: &Identity) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+    let certificate = identity.certificate().as_der().to_vec();
+    let key = PrivatePkcs8KeyDer::from(identity.key_der().to_vec());
+    (vec![certificate.into()], key.into())
+}
+
+/// The certificate the other end of `connection` has shown, whose key it has.
+pub(crate) fn peer_certificate(connection: &Connection) -> Option<Certificate> {
+    let chain = connection.peer_identity()?;
+    let chain = chain.downcast::<Vec<CertificateDer<'static>>>().ok()?;
+    Certificate::from_der(chain.first()?.to_vec()).ok()
 }
 
 pub(crate) fn provider() -> Arc<CryptoProvider> {
@@ -236,12 +339,11 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Waker};
 
-    use quinn::crypto::rustls::HandshakeData;
-    use quinn::{Connection, ConnectionError};
+    use quinn::{ConnectionError, TransportErrorCode};
     use rustls::{NamedGroup, RootCertStore};
 
     use super::*;
-    use crate::test_support::{attempt, pair, within};
+    use crate::test_support::{attempt, hosting, pair, within};
 
     fn loopback(text: &str) -> LoopbackAddr {
         text.parse().unwrap()
@@ -322,16 +424,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_hosts_certificate_is_accepted() {
+    async fn two_paired_sides_accept_each_other() {
         let identity = Identity::generate().unwrap();
 
         for own in own_addresses() {
             let attempt = attempt(&format!("{own}:0"), &identity, identity.certificate()).await;
 
-            for side in [attempt.host, attempt.laptop] {
-                let data = side.unwrap().handshake_data().unwrap();
-                let data = data.downcast::<HandshakeData>().unwrap();
-                assert_eq!(data.protocol.as_deref(), Some(&b"partitur"[..]));
+            let (host, laptop) = (attempt.host.unwrap(), attempt.laptop.unwrap());
+            let shown = attempt.keys.laptop.certificate();
+            assert_eq!(peer_certificate(&host).as_ref(), Some(shown));
+            assert_eq!(
+                peer_certificate(&laptop).as_ref(),
+                Some(identity.certificate())
+            );
+            for side in [host, laptop] {
+                assert_eq!(Protocol::of(&side), Some(Protocol::Work));
             }
         }
     }
@@ -346,7 +453,7 @@ mod tests {
         let refused = attempt.laptop.unwrap_err();
         assert!(
             matches!(&refused, ConnectionError::TransportError(error)
-                if error.reason.contains("invalid peer certificate")),
+                if error.code == TransportErrorCode::crypto(49)),
             "{refused:?}"
         );
         assert!(attempt.host.is_err());
@@ -354,12 +461,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_laptops_socket_is_on_the_loopback_address_of_its_hosts_family() {
-        let identity = Identity::generate().unwrap();
+        let (_, keys) = hosting();
 
         for own in own_addresses() {
             let host = loopback(&format!("{own}:7411"));
 
-            let endpoint = client_endpoint(host, identity.certificate()).unwrap();
+            let endpoint = client_endpoint(host, &keys.host, &keys.laptop).unwrap();
 
             let address = endpoint.local_addr().unwrap();
             assert_eq!(address.ip(), host.get().ip());
@@ -369,11 +476,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_address_in_use_cannot_be_listened_on() {
-        let identity = Identity::generate().unwrap();
-        let first = server_endpoint(loopback("127.0.0.1:0"), &identity).unwrap();
+        let (host, _) = hosting();
+        let access = host.access.clone();
+        let first = server_endpoint(host.listen, &host.identity, access).unwrap();
         let taken = first.local_addr().unwrap();
 
-        let second = server_endpoint(taken.try_into().unwrap(), &identity);
+        let second = server_endpoint(taken.try_into().unwrap(), &host.identity, host.access);
 
         assert!(
             matches!(

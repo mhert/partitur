@@ -28,8 +28,9 @@
 //! With `PARTITUR_E2E_SERVE=1` the same run goes through a served machine: the example starts the
 //! `partitur serve` built beside it, connects to it as the host `pc` and opens the project there,
 //! so that every agent is a child of that program. The program's configuration and data go to a
-//! third temporary folder, and the run fails before it connects when the program names a
-//! certificate anywhere else. The example's own configuration then names a command that does not
+//! third temporary folder. There the example writes down itself as a paired computer before the
+//! program starts, and the run fails before it connects when the program's own certificate is not
+//! there. The example's own configuration then names a command that does not
 //! exist, so a session started on the wrong side fails instead of passing unseen. A lost host
 //! fails the run with its reason. However the run ends, the program is asked to end with SIGTERM,
 //! which ends its agents, and is waited for; only an example that is itself killed leaves the
@@ -66,10 +67,13 @@ use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use directories::BaseDirs;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -85,7 +89,7 @@ use partitur_core::{
     StopReason, StoreEvent, ToolCall, ToolStatus,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::{Certificate, HostAddress};
+use partitur_remote::{Certificate, HostAddress, Identity};
 use partitur_store::StatePaths;
 use tracing_subscriber::EnvFilter;
 
@@ -188,9 +192,7 @@ fn run(started: Instant) -> Result<(), BoxError> {
     );
     let ran = host.address().and_then(|address| {
         let root = MachinePath::new(Machine::Host(HostId::new(HOST)), project_dir.path());
-        if let Some(folder) = host.certificate.parent() {
-            say_instructions(started, &StatePaths::under(folder));
-        }
+        say_instructions(started, &StatePaths::under(&host.serves));
         let config = config_text(NO_AGENT, &[], toml::Table::new());
         orchestrate(
             started,
@@ -398,18 +400,20 @@ struct Host {
     program: Child,
     /// Where it says it listens.
     listens: String,
-    /// The file it says its certificate is in.
-    certificate: PathBuf,
+    /// The folder it keeps its own files in.
+    serves: PathBuf,
+    /// Who the example is to it.
+    identity: Arc<Identity>,
 }
 
 impl Host {
     /// Starts the program with its configuration and data below `folder`, its one backend running
-    /// `command` with `args`, and waits until it listens.
+    /// `command` with `args`, and waits until it listens. It takes the example for paired.
     ///
     /// # Errors
     ///
-    /// Fails where the program cannot be kept off the user's folders, when it was not built, when
-    /// it does not listen in time and when it keeps its certificate outside `folder`.
+    /// Fails where the program cannot be kept off the user's folders, when it was not built and when
+    /// it does not listen in time.
     fn start(folder: &Path, command: &str, args: &[String]) -> Result<Self, BoxError> {
         if !cfg!(target_os = "linux") {
             return Err(format!(
@@ -427,6 +431,9 @@ impl Host {
             config_dir.join("config.toml"),
             config_text(command, args, own_env()?),
         )?;
+        let serves = data_home.join("partitur").join("serve");
+        let identity = Identity::generate()?;
+        pair(&serves, &identity)?;
         let program = Command::new(program()?)
             .args(["serve", "--listen", "127.0.0.1:0"])
             .env("XDG_CONFIG_HOME", &config_home)
@@ -441,31 +448,37 @@ impl Host {
         let mut host = Self {
             program,
             listens: String::new(),
-            certificate: PathBuf::new(),
+            serves,
+            identity: Arc::new(identity),
         };
         let stdout = host
             .program
             .stdout
             .take()
             .ok_or("partitur serve has no standard output")?;
-        (host.listens, host.certificate) = announced(stdout)?;
-        if !host.certificate.starts_with(&folder) {
-            return Err(format!(
-                "partitur serve does not keep to {}: its certificate is {}",
-                folder.display(),
-                host.certificate.display()
-            )
-            .into());
-        }
+        host.listens = announced(stdout)?;
         Ok(host)
     }
 
     /// The host as [`compose`] is told of it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the program does not keep its certificate in the folder it was given.
     fn address(&self) -> Result<HostAddress, BoxError> {
+        let path = self.serves.join("identity.json");
+        let file = fs::read(&path)
+            .map_err(|error| format!("partitur serve does not keep {}: {error}", path.display()))?;
+        let file: serde_json::Value = serde_json::from_slice(&file)?;
+        let certificate = file
+            .get("certificate")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("partitur serve keeps no certificate")?;
         Ok(HostAddress {
             host: HostId::new(HOST),
             address: self.listens.parse()?,
-            certificate: Certificate::from_der(fs::read(&self.certificate)?)?,
+            certificate: Certificate::from_der(BASE64.decode(certificate)?)?,
+            identity: Arc::clone(&self.identity),
         })
     }
 
@@ -517,6 +530,20 @@ impl Drop for Host {
     }
 }
 
+/// Writes down in `serves`, the folder of a `partitur serve`, that the computer with `identity` is
+/// paired with it.
+fn pair(serves: &Path, identity: &Identity) -> Result<(), BoxError> {
+    let certificate = identity.certificate();
+    let laptops = serves.join("laptops");
+    fs::create_dir_all(&laptops)?;
+    let file = serde_json::json!({
+        "name": "the example",
+        "certificate": BASE64.encode(certificate.as_der()),
+    });
+    let name = format!("{}.json", certificate.fingerprint());
+    Ok(fs::write(laptops.join(name), file.to_string())?)
+}
+
 /// The `partitur` built beside this example.
 fn program() -> Result<PathBuf, BoxError> {
     let example = env::current_exe()?;
@@ -555,32 +582,26 @@ fn own_env() -> Result<toml::Table, BoxError> {
     Ok(own)
 }
 
-/// Where the program writing `stdout` says that it listens and where its certificate is.
-fn announced(stdout: ChildStdout) -> Result<(String, PathBuf), BoxError> {
-    let (sender, lines) = mpsc::channel();
+/// Where the program writing `stdout` says that it listens.
+fn announced(stdout: ChildStdout) -> Result<String, BoxError> {
+    const SAYS: &str = "listening on ";
+    let (sender, first) = mpsc::channel();
     thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().take(2) {
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
+        // Nobody waits for it any more when it comes too late.
+        let _ = BufReader::new(stdout)
+            .lines()
+            .next()
+            .map(|line| sender.send(line));
     });
-    let deadline = Instant::now() + SERVE_LIMIT;
-    let told = |what: &str| -> Result<String, BoxError> {
-        let line = lines
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|error| match error {
-                RecvTimeoutError::Timeout => "partitur serve did not say in time where it listens",
-                RecvTimeoutError::Disconnected => {
-                    "partitur serve ended before it said where it listens; only a development \
-                     build offers it"
-                }
-            })??;
-        line.strip_prefix(what)
-            .map(str::to_owned)
-            .ok_or_else(|| format!("partitur serve said `{line}`, not `{what}…`").into())
-    };
-    Ok((told("listening on ")?, told("certificate ")?.into()))
+    let line = first.recv_timeout(SERVE_LIMIT).map_err(|error| match error {
+        RecvTimeoutError::Timeout => "partitur serve did not say in time where it listens",
+        RecvTimeoutError::Disconnected => {
+            "partitur serve ended before it said where it listens; only a development build offers it"
+        }
+    })??;
+    line.strip_prefix(SAYS)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("partitur serve said `{line}`, not `{SAYS}…`").into())
 }
 
 /// Creates the repositories of the throwaway project under `root`.

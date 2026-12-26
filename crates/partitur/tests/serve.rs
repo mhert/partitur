@@ -7,12 +7,15 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver, unbounded};
 use partitur::{Composed, Setup, compose};
 use partitur_core::testing::at_host;
@@ -22,7 +25,7 @@ use partitur_core::{
 };
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
-use partitur_remote::{Certificate, HostAddress, NotLoopback, RemoteHost, Sinks};
+use partitur_remote::{Certificate, HostAddress, Identity, NotLoopback, RemoteHost, Sinks};
 use partitur_store::{DataLock, StatePaths};
 use tempfile::TempDir;
 
@@ -46,13 +49,28 @@ exec sleep 600
 "#;
 
 /// The user's folders of the program a test starts: a home folder of its own.
-struct Home(TempDir);
+struct Home {
+    folder: TempDir,
+    /// Who the laptop of the test is.
+    laptop: Arc<Identity>,
+}
 
 impl Home {
-    /// A home whose one configured backend, `scripted`, is [`AGENT`].
+    /// A home whose one configured backend, `scripted`, is [`AGENT`], and which is paired with the
+    /// laptop of the test.
     fn new() -> Self {
-        let home = Self(tempfile::tempdir().unwrap());
-        let script = home.0.path().join("agent.sh");
+        let home = Self::without_a_laptop();
+        home.pair();
+        home
+    }
+
+    /// A home as [`new`](Self::new) makes it that is paired with nobody.
+    fn without_a_laptop() -> Self {
+        let home = Self {
+            folder: tempfile::tempdir().unwrap(),
+            laptop: Arc::new(Identity::generate().unwrap()),
+        };
+        let script = home.path().join("agent.sh");
         fs::write(&script, AGENT).unwrap();
         let config = home.config_file();
         fs::create_dir_all(config.parent().unwrap()).unwrap();
@@ -65,9 +83,37 @@ impl Home {
         home
     }
 
+    fn path(&self) -> &Path {
+        self.folder.path()
+    }
+
     /// Where the agent writes its pid.
     fn pid_file(&self) -> PathBuf {
-        self.0.path().join("agent.pid")
+        self.path().join("agent.pid")
+    }
+
+    /// The folder the program keeps its own files in.
+    fn serves(&self) -> PathBuf {
+        self.data_dir().join("serve")
+    }
+
+    /// The file that makes the laptop a paired one.
+    fn laptop_file(&self) -> PathBuf {
+        let fingerprint = self.laptop.certificate().fingerprint();
+        let laptops = self.serves().join("laptops");
+        laptops.join(format!("{fingerprint}.json"))
+    }
+
+    /// Writes down the laptop as a paired one.
+    fn pair(&self) {
+        let path = self.laptop_file();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let certificate = BASE64.encode(self.laptop.certificate().as_der());
+        let file = serde_json::json!({ "name": "laptop", "certificate": certificate });
+        // A program that runs finds the whole file or none.
+        let unfinished = path.with_extension("new");
+        fs::write(&unfinished, file.to_string()).unwrap();
+        fs::rename(unfinished, path).unwrap();
     }
 
     fn config_file(&self) -> PathBuf {
@@ -76,7 +122,7 @@ impl Home {
         } else {
             ".config/partitur"
         };
-        self.0.path().join(folder).join("config.toml")
+        self.path().join(folder).join("config.toml")
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -85,7 +131,7 @@ impl Home {
         } else {
             ".local/share/partitur"
         };
-        self.0.path().join(folder)
+        self.path().join(folder)
     }
 
     /// `partitur serve` on this home, listening on `listen`.
@@ -93,11 +139,11 @@ impl Home {
         let mut command = Command::new(env!("CARGO_BIN_EXE_partitur"));
         command
             .args(["serve", "--listen", listen])
-            .env("HOME", self.0.path())
+            .env("HOME", self.path())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
             // Without a terminal the program asks the login shell, which must not be the user's.
-            .env("SHELL", self.0.path().join("no-shell"))
+            .env("SHELL", self.path().join("no-shell"))
             .env_remove("RUST_LOG")
             // A program that opened a window all the same would fail, not show one.
             .env_remove("DISPLAY")
@@ -136,7 +182,7 @@ impl Home {
             }
         }
         let mut files = BTreeSet::new();
-        collect(self.0.path(), &mut files);
+        collect(self.path(), &mut files);
         files
     }
 }
@@ -145,13 +191,15 @@ impl Home {
 struct Serving {
     program: Child,
     address: String,
-    certificate: PathBuf,
+    /// The file with its certificate and key.
+    identity: PathBuf,
+    laptop: Arc<Identity>,
 }
 
 impl Serving {
     /// Starts the program on `home` and waits until it says that it listens.
     fn start(home: &Home) -> Self {
-        let log = File::create(home.0.path().join("log")).unwrap();
+        let log = File::create(home.path().join("log")).unwrap();
         Self::logging_to(home, log)
     }
 
@@ -164,30 +212,33 @@ impl Serving {
             .spawn()
             .unwrap();
         let stdout = program.stdout.take().unwrap();
+        // Made before anything can fail, since dropping it ends the program.
         let mut serving = Self {
             program,
             address: String::new(),
-            certificate: PathBuf::new(),
+            identity: home.serves().join("identity.json"),
+            laptop: Arc::clone(&home.laptop),
         };
-        let mut lines = read_until(stdout, "certificate ").into_iter();
-        let mut told = |what: &str| {
-            let line = lines.next().unwrap();
-            line.strip_prefix(what)
-                .unwrap_or_else(|| panic!("not `{what}…`: {line}"))
-                .to_owned()
+        let said = read_until(stdout, "listening on ");
+        let [line] = said.as_slice() else {
+            panic!("not one line: {said:?}");
         };
-        serving.address = told("listening on ");
-        serving.certificate = told("certificate ").into();
+        line.strip_prefix("listening on ")
+            .unwrap()
+            .clone_into(&mut serving.address);
         serving
     }
 
-    /// The host as a laptop is told of it, with the certificate of the named file.
+    /// The host as the laptop is told of it.
     fn host(&self) -> HostAddress {
-        let certificate = fs::read(&self.certificate).unwrap();
+        let file = fs::read(&self.identity).unwrap();
+        let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        let certificate = BASE64.decode(file["certificate"].as_str().unwrap());
         HostAddress {
             host: HostId::new(PC),
             address: self.address.parse().unwrap(),
-            certificate: Certificate::from_der(certificate).unwrap(),
+            certificate: Certificate::from_der(certificate.unwrap()).unwrap(),
+            identity: Arc::clone(&self.laptop),
         }
     }
 
@@ -274,6 +325,11 @@ struct Laptop {
 impl Laptop {
     /// Connects to `to` and waits until it is connected.
     fn connect(to: HostAddress) -> Self {
+        Self::try_connect(to).unwrap_or_else(|reason| panic!("not connected: {reason}"))
+    }
+
+    /// Connects to `to`, or says why that is not possible.
+    fn try_connect(to: HostAddress) -> Result<Self, String> {
         let (backend, events) = unbounded();
         let (hosts, mut heard) = unbounded();
         let sinks = Sinks {
@@ -286,16 +342,16 @@ impl Laptop {
         let version = env!("CARGO_PKG_VERSION").parse().unwrap();
         let (notes, html) = (ToolNotes::default(), HtmlOffer::default());
         let host = RemoteHost::connect(to, version, notes, html, sinks).unwrap();
-        let connected = next(&mut heard, "the connection");
-        let HostEvent::Connected { facts, .. } = connected else {
-            panic!("not connected: {connected:?}");
+        let facts = match next(&mut heard, "the connection") {
+            HostEvent::Connected { facts, .. } => facts,
+            HostEvent::Lost { reason, .. } => return Err(reason),
         };
         let backends = facts.backends.into_iter().map(|backend| backend.name);
-        Self {
+        Ok(Self {
             host,
             events,
             backends: backends.collect(),
-        }
+        })
     }
 
     /// Opens a session in `folder` and waits until its agent has.
@@ -324,14 +380,92 @@ fn it_says_where_it_listens() {
 
     let port = serving.address.strip_prefix("127.0.0.1:").unwrap();
     assert_ne!(port.parse::<u16>().unwrap(), 0);
-    // The certificate is all it has written: the key is nowhere.
-    let serves = home.data_dir().join("serve");
+    // The address it names is the one that connects.
+    Laptop::connect(serving.host());
+}
+
+#[test]
+fn only_the_user_can_read_what_it_keeps() {
+    let home = Home::without_a_laptop();
+    let _serving = Serving::start(&home);
+
+    let serves = home.serves();
     let mut written = home.files();
     written.retain(|file| file.starts_with(&serves));
-    assert_eq!(written, BTreeSet::from([serving.certificate.clone()]));
+    let expected = ["identity.json", "pairings.lock", "serve.lock"];
+    assert_eq!(written, expected.map(|name| serves.join(name)).into());
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&serves), 0o700);
+    for file in written {
+        assert_eq!(mode(&file), 0o600, "{}", file.display());
+    }
+}
 
-    // The address and the certificate it names are the ones that connect.
+const UNKNOWN: &str = "pc does not know this computer; pair it again";
+
+#[test]
+fn it_lets_in_paired_laptops_only() {
+    let home = Home::new();
+    let serving = Serving::start(&home);
+    let stranger = HostAddress {
+        identity: Arc::new(Identity::generate().unwrap()),
+        ..serving.host()
+    };
+
+    let refused = Laptop::try_connect(stranger).err();
+
+    assert_eq!(refused.as_deref(), Some(UNKNOWN));
     Laptop::connect(serving.host());
+}
+
+/// The laptops know this computer by its certificate, so it has to stay the same.
+#[test]
+fn it_stays_the_same_host_after_a_restart() {
+    let home = Home::new();
+    let mut serving = Serving::start(&home);
+    let before = serving.host().certificate;
+    serving.end("-TERM");
+
+    let serving = Serving::start(&home);
+
+    assert!(serving.host().certificate == before);
+    Laptop::connect(serving.host());
+}
+
+#[test]
+fn a_second_serve_on_the_same_folder_is_refused() {
+    let home = Home::new();
+    let serving = Serving::start(&home);
+
+    for listen in ["127.0.0.1:0", &serving.address] {
+        let second = home.refused(listen);
+
+        assert_eq!(second.status.code(), Some(1));
+        let said = String::from_utf8(second.stderr).unwrap();
+        assert!(said.contains("partitur serve runs here already"), "{said}");
+    }
+    Laptop::connect(serving.host());
+}
+
+#[test]
+fn a_file_it_cannot_read_stops_the_start() {
+    let home = Home::new();
+    drop(Serving::start(&home));
+
+    for file in [home.serves().join("identity.json"), home.laptop_file()] {
+        let whole = fs::read(&file).unwrap();
+        fs::write(&file, "{ \"secret").unwrap();
+
+        let refused = home.refused("127.0.0.1:0");
+
+        assert_eq!(refused.status.code(), Some(1));
+        let said = String::from_utf8(refused.stderr).unwrap();
+        let reason = format!("{} is damaged", file.display());
+        assert!(said.contains(&reason), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+        fs::write(&file, whole).unwrap();
+    }
+    Laptop::connect(Serving::start(&home).host());
 }
 
 #[test]
@@ -339,7 +473,7 @@ fn a_start_on_an_address_in_use_leaves_the_running_one_alone() {
     let home = Home::new();
     let serving = Serving::start(&home);
 
-    let second = home.refused(&serving.address);
+    let second = Home::new().refused(&serving.address);
 
     assert_eq!(second.status.code(), Some(1));
     let said = String::from_utf8(second.stderr).unwrap();
@@ -477,10 +611,10 @@ fn it_runs_beside_the_window() {
 
     let serving = Serving::start(&home);
     let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.0.path());
+    laptop.open(home.path());
 
-    let serves = home.data_dir().join("serve");
-    let own = [home.0.path().join("log"), home.pid_file()];
+    let serves = home.serves();
+    let own = [home.path().join("log"), home.pid_file()];
     let written = home.files();
     let elsewhere: Vec<_> = written
         .difference(&before)
@@ -496,7 +630,7 @@ fn a_signal_ends_it_and_its_agents() {
         let home = Home::new();
         let mut serving = Serving::start(&home);
         let mut laptop = Laptop::connect(serving.host());
-        laptop.open(home.0.path());
+        laptop.open(home.path());
         let agent = fs::read_to_string(home.pid_file()).unwrap();
         let agent = agent.trim();
         assert!(alive(agent));
@@ -514,7 +648,7 @@ fn it_ends_in_order_when_its_terminal_is_gone() {
     let (terminal, log) = io::pipe().unwrap();
     let mut serving = Serving::logging_to(&home, log);
     let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.0.path());
+    laptop.open(home.path());
     let agent = fs::read_to_string(home.pid_file()).unwrap();
     let agent = agent.trim();
     // Its standard output is closed already. From here on it cannot write its log either.

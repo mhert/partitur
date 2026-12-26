@@ -93,9 +93,12 @@ impl Certificate {
     ///
     /// Returns [`CertificateError::Unusable`] when the bytes are no certificate.
     pub fn from_der(der: Vec<u8>) -> Result<Self, CertificateError> {
-        let certificate = Self(der.into());
-        certificate.as_only_root()?;
-        Ok(certificate)
+        let certificate = CertificateDer::from(der);
+        // Only to have it read: nobody is trusted by this.
+        RootCertStore::empty()
+            .add(certificate.clone())
+            .map_err(CertificateError::Unusable)?;
+        Ok(Self(certificate))
     }
 
     /// Its bytes, which [`from_der`](Self::from_der) reads back.
@@ -122,15 +125,6 @@ impl Certificate {
         let mut bytes = [0; 32];
         bytes.copy_from_slice(digest(&SHA256, &self.0).as_ref());
         Fingerprint(bytes)
-    }
-
-    /// The roots of a side that trusts this certificate and no other.
-    pub(crate) fn as_only_root(&self) -> Result<RootCertStore, CertificateError> {
-        let mut roots = RootCertStore::empty();
-        roots
-            .add(self.0.clone())
-            .map_err(CertificateError::Unusable)?;
-        Ok(roots)
     }
 }
 

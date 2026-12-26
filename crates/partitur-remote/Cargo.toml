@@ -25,3 +25,7 @@ tracing.workspace = true
 [dev-dependencies]
 # The tests build their paths with `partitur_core::testing::at` and serve its in-memory ports.
 partitur-core = { workspace = true, features = ["testing"] }
+# Reads back whom the log says a host refused.
+tracing-subscriber.workspace = true
+# Passes a packet on between two sides.
+tokio = { workspace = true, features = ["net"] }

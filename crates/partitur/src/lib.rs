@@ -36,11 +36,12 @@
 //!   came from the login shell. On Windows the release workflow installs the setup program,
 //!   smokes the installed `partitur.exe` with `scripts/smoke-windows.ps1` and uninstalls it
 //!   again. Any other argument is a usage error with exit status 2.
-//! - `serve [--listen <address>]` serves this computer's agents, git and files to a Partitur on
-//!   the same computer ([`serve`]), without a window, until SIGINT, SIGTERM or SIGHUP. It reads the
-//!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
-//!   beside a window. Started without a terminal it reads the login shell's environment on Linux
-//!   too. Only a development build offers it: to a release build it is a usage error. The
+//! - `serve [--listen <address>]` serves this computer's agents, git and files to the Partiturs on
+//!   the same computer that were paired with it ([`serve`]), without a window, until SIGINT, SIGTERM
+//!   or SIGHUP. It reads the user's configuration and writes only below the folder `serve` of the
+//!   data folder, so it runs beside a window, but only once on that folder. Started without a
+//!   terminal it reads the login shell's environment on Linux too. Only a development build offers
+//!   it: to a release build it is a usage error. The
 //!   `orchestrate` example runs its agents through it when `PARTITUR_E2E_SERVE` is `1`.
 //! - `import --claude` imports the sessions of the Claude Code accounts the configuration names
 //!   into the data folder ([`import`]) and prints what it did; `import --claude --dry-run` only
@@ -378,7 +379,7 @@ fn start_serving(listen: LoopbackAddr) -> anyhow::Result<()> {
     install_panic_hook(false);
     let process_env = process_env(true);
     let folders = Folders::open(false)?;
-    let (config_file, data_dir) = (folders.config_file(), folders.data_dir().to_path_buf());
+    let (config_file, data_dir) = (folders.config_file(), folders.data_dir());
     tracing::info!(config = %config_file.display(), data = %data_dir.display(), listen = %listen.get(), "serving");
     serve::serve(
         listen,

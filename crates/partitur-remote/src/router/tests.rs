@@ -6,7 +6,6 @@ use partitur_core::testing::{
 use partitur_core::{FilesAnswer, HostEvent, HtmlOffer, ProjectId, ToolNotes, ToolRole};
 
 use super::*;
-use crate::laptop::HostAddress;
 use crate::test_support::{
     Held, Side, TestHost, Told, VERSION, claude, created, drained, next, sinks, until,
 };
@@ -27,11 +26,7 @@ impl Machines {
     async fn connected() -> Self {
         let mut host = TestHost::start();
         let (sinks, mut told) = sinks();
-        let to = HostAddress {
-            host: HostId::new("pc"),
-            address: host.server.address().try_into().unwrap(),
-            certificate: host.identity.certificate().clone(),
-        };
+        let to = host.keys.address("pc", host.server.address());
         let version = VERSION.parse().unwrap();
         let (notes, html) = (ToolNotes::default(), HtmlOffer::default());
         let remote = RemoteHost::connect(to, version, notes, html, sinks.clone()).unwrap();

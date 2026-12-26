@@ -1,6 +1,17 @@
-//! The host's side: it serves this machine's agents, git and files to the laptops that connect.
+//! The host's side: it serves this machine's agents, git and files to the laptops that were paired
+//! with it.
 //!
-//! [`Server`] listens on a thread of its own. Each laptop that was greeted gets a set of
+//! [`Server`] listens on a thread of its own. Who is there is checked in the TLS handshake, and once
+//! more before the host says anything: while a code is valid, a laptop that is not paired gets
+//! through the handshake too, and is told nothing but [`NOT_PAIRED`]. A laptop that is not paired
+//! any more loses its connection at once, whatever it is doing.
+//!
+//! A connection is arriving until its laptop is greeted. Only a few may arrive at the same time,
+//! each has a limited time for it and may send little meanwhile, and none is begun before the
+//! sender has shown that its address is its own. So whoever is not paired can keep others from
+//! arriving for a moment, but costs those who are connected nothing.
+//!
+//! Each laptop that was greeted gets a set of
 //! adapters of its own, [`HostPorts`], so two laptops see nothing of each other. The control
 //! stream brings the requests of git and of the files, whose answers each go out on a new
 //! stream, and every session has a stream that brings its commands and takes its reports, for as
@@ -37,15 +48,19 @@ use partitur_core::{
 };
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinSet, spawn_blocking};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::access::Access;
 use crate::answer;
-use crate::endpoint::{CLOSING_LIMIT, LoopbackAddr, ServeError, server_endpoint};
+use crate::endpoint::{
+    CLOSING_LIMIT, CONNECTION_WINDOW, LoopbackAddr, NOT_PAIRED, Protocol, ServeError,
+    peer_certificate, server_endpoint,
+};
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
-use crate::identity::Identity;
+use crate::identity::{Certificate, Identity};
 use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
 use ended::Ended;
 use session::HostedSession;
@@ -86,11 +101,26 @@ pub struct HostPorts {
     pub tool_calls: UnboundedReceiver<ToolCall>,
 }
 
+/// What a host listens with.
+#[derive(Debug)]
+pub struct Hosting {
+    /// Where it listens.
+    pub listen: LoopbackAddr,
+    /// Who it is. The laptops know it by the certificate.
+    pub identity: Identity,
+    /// Whom it lets in. What changes there applies at once, also to who is connected.
+    pub access: Access,
+    /// The version of Partitur it runs, which its laptops have to run too.
+    pub version: Version,
+}
+
 /// What bounds a connection.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
-    /// How long a laptop has for its hello.
+    /// How long a laptop has until its hello is done, the handshake included.
     hello: Duration,
+    /// How many laptops may be on their way to that at the same time.
+    arriving: usize,
     /// The most bytes an answer of git or of the files may have.
     answer: u32,
 }
@@ -99,6 +129,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             hello: Duration::from_secs(10),
+            arriving: 16,
             answer: MAX_MESSAGE,
         }
     }
@@ -107,6 +138,7 @@ impl Default for Limits {
 /// What every connection is served with.
 struct Host {
     version: Version,
+    access: Access,
     limits: Limits,
     /// Makes the adapters of one connection. It may take long.
     ports: Box<dyn Fn() -> Result<HostPorts, Ended> + Send + Sync>,
@@ -124,10 +156,9 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens on `listen` with the certificate of `identity` for laptops that run `version`.
-    /// Each connection is served by adapters of its own, which `ports` makes on a thread where
-    /// it may take its time; an error refuses the connection, and the laptop is told it with
-    /// its causes.
+    /// Listens as `hosting` says. Each connection of a paired laptop is served by adapters of its
+    /// own, which `ports` makes on a thread where it may take its time; an error refuses the
+    /// connection, and the laptop is told it with its causes.
     ///
     /// # Errors
     ///
@@ -135,35 +166,37 @@ impl Server {
     /// when the address cannot be listened on, [`ServeError::Certificate`] when the certificate
     /// cannot be used, and [`ServeError::Spawn`] when the thread cannot be started.
     pub fn start<E>(
-        listen: LoopbackAddr,
-        identity: &Identity,
-        version: Version,
+        hosting: Hosting,
         ports: impl Fn() -> Result<HostPorts, E> + Send + Sync + 'static,
     ) -> Result<Self, ServeError>
     where
         E: Error + Send + 'static,
     {
-        Self::start_within(listen, identity, version, ports, Limits::default())
+        Self::start_within(hosting, ports, Limits::default())
     }
 
     /// [`start`](Self::start) with other limits.
     fn start_within<E>(
-        listen: LoopbackAddr,
-        identity: &Identity,
-        version: Version,
+        hosting: Hosting,
         ports: impl Fn() -> Result<HostPorts, E> + Send + Sync + 'static,
         limits: Limits,
     ) -> Result<Self, ServeError>
     where
         E: Error + Send + 'static,
     {
+        let Hosting {
+            listen,
+            identity,
+            access,
+            version,
+        } = hosting;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(ServeError::Runtime)?;
         let endpoint = {
             let _runtime = runtime.enter();
-            server_endpoint(listen, identity)?
+            server_endpoint(listen, &identity, access.clone())?
         };
         let address = listen.get();
         let address = endpoint
@@ -171,6 +204,7 @@ impl Server {
             .map_err(|error| ServeError::Listen { address, error })?;
         let host = Host {
             version,
+            access,
             limits,
             ports: Box::new(move || ports().map_err(|error| Ended::Ports(Box::new(error)))),
         };
@@ -203,15 +237,18 @@ impl Drop for Server {
     }
 }
 
-/// Serves every laptop that connects to `endpoint` until `stopped` resolves, and returns once
+/// Serves every paired laptop that connects to `endpoint` until `stopped` resolves, and returns once
 /// every connection has ended and the laptops had [`CLOSING_LIMIT`] to hear of it.
 async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Receiver<()>) {
     let mut connections = JoinSet::new();
+    let places = Arc::new(Semaphore::new(host.limits.arriving));
     loop {
         tokio::select! {
             _ = &mut stopped => break,
             Some(incoming) = endpoint.accept() => {
-                connections.spawn(serve(incoming, Arc::clone(&host)));
+                if let Some((incoming, place)) = admit(incoming, &places) {
+                    connections.spawn(serve(incoming, place, Arc::clone(&host)));
+                }
             }
             // Only forgets it: a connection logs its own end.
             Some(_) = connections.join_next() => {}
@@ -224,56 +261,131 @@ async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Recei
     let _ = timeout(CLOSING_LIMIT, endpoint.wait_idle()).await;
 }
 
-/// Serves one laptop until its connection ends.
-async fn serve(incoming: Incoming, host: Arc<Host>) {
+/// `incoming` and the place among the arriving that it holds. `None` when it was sent back to show
+/// that its address is its own, or away because no place is free.
+fn admit(incoming: Incoming, places: &Arc<Semaphore>) -> Option<(Incoming, OwnedSemaphorePermit)> {
+    if !incoming.remote_address_validated() {
+        // It can always be sent back then.
+        let _ = incoming.retry();
+        return None;
+    }
+    let Ok(place) = Arc::clone(places).try_acquire_owned() else {
+        incoming.refuse();
+        return None;
+    };
+    Some((incoming, place))
+}
+
+/// Finishes the handshake of one laptop and serves it until its connection ends. It holds its
+/// `place` among the arriving until it has said hello.
+async fn serve(incoming: Incoming, place: OwnedSemaphorePermit, host: Arc<Host>) {
     let laptop = incoming.remote_address();
-    let connection = match incoming.await {
+    let deadline = Instant::now() + host.limits.hello;
+    let connected = timeout_at(deadline, incoming).await;
+    let connection = match connected.map_or(Err(Ended::Silent), |made| made.map_err(Ended::Gone)) {
         Ok(connection) => connection,
-        Err(error) => {
-            tracing::info!(%laptop, %error, "a laptop did not connect");
+        Err(ended) => {
+            // Anybody can cause this, so the usual log does not show it.
+            tracing::debug!(%laptop, reason = ended.reason(), "a laptop did not connect");
             return;
         }
     };
-    let (control, ports) = match welcome(&connection, &host).await {
-        Ok(welcomed) => welcomed,
-        Err(ended) => return close(&connection, ended),
+    match Protocol::of(&connection) {
+        Some(Protocol::Work) => work(connection, place, deadline, &host).await,
+        // Nothing pairs two computers yet.
+        Some(Protocol::Pairing) | None => connection.close(NOT_PAIRED, b""),
+    }
+}
+
+/// Serves the laptop at the other end of `connection`, if it is paired, until the connection ends.
+/// It has until `deadline` to say hello, and gives up its `place` then.
+async fn work(
+    connection: Connection,
+    place: OwnedSemaphorePermit,
+    deadline: Instant,
+    host: &Arc<Host>,
+) {
+    let laptop = peer_certificate(&connection);
+    let Some(mut paired) = laptop.and_then(|laptop| Paired::known(&host.access, laptop)) else {
+        // Before anything else is said, the version included.
+        return connection.close(NOT_PAIRED, b"");
     };
-    tracing::info!(%laptop, "a laptop is connected");
+    let control = match timeout_at(deadline, hello(&connection, &host.version)).await {
+        Ok(Ok(control)) => control,
+        Ok(Err(ended)) => return close(&connection, &ended),
+        Err(_) => return close(&connection, &Ended::Silent),
+    };
+    connection.set_receive_window(CONNECTION_WINDOW);
+    drop(place);
+    let ports = match make_ports(host).await {
+        Ok(ports) => ports,
+        Err(ended) => return close(&connection, &ended),
+    };
+    tracing::info!(laptop = %connection.remote_address(), "a laptop is connected");
     let mut served = Served::new(connection, ports, host.limits.answer);
-    let Err(ended) = served.run(control).await;
+    let Err(ended) = served.run(control, &mut paired).await;
     // The laptop is told first, since ending the agents may take a while.
-    close(&served.connection, ended);
+    close(&served.connection, &ended);
     served.stop().await;
     served.drop_ports().await;
+}
+
+/// A connected laptop that is paired, for as long as it is.
+struct Paired {
+    access: Access,
+    laptop: Certificate,
+    changes: watch::Receiver<()>,
+}
+
+impl Paired {
+    /// `laptop`, when `access` knows it.
+    fn known(access: &Access, laptop: Certificate) -> Option<Self> {
+        // Taken before the question, so that no removal falls between the two.
+        let changes = access.changes();
+        if access.knows(&laptop) {
+            let access = access.clone();
+            return Some(Self {
+                access,
+                laptop,
+                changes,
+            });
+        }
+        // Anybody can cause this while a code is valid, so the usual log does not show it.
+        tracing::debug!(fingerprint = %laptop.fingerprint(), "a laptop that is not paired was sent away");
+        None
+    }
+
+    /// Waits until the laptop is not paired any more.
+    async fn removed(&mut self) {
+        let (access, laptop) = (&self.access, &self.laptop);
+        // It fails only without `access`, which would let nobody in either.
+        let _ = self.changes.wait_for(|()| !access.knows(laptop)).await;
+    }
 }
 
 /// The two halves of a stream that carries messages both ways.
 type BothWays = (SendStream, RecvStream);
 
-/// Greets the laptop on the control stream it opens, and makes the adapters that serve it.
-async fn welcome(
-    connection: &Connection,
-    host: &Arc<Host>,
-) -> Result<(BothWays, HostPorts), Ended> {
-    let hello = async {
-        let (mut send, mut recv) = connection.accept_bi().await.map_err(Ended::Gone)?;
-        greet(&mut send, &mut recv, &host.version).await?;
-        Ok((send, recv))
-    };
-    let control = timeout(host.limits.hello, hello)
-        .await
-        .unwrap_or(Err(Ended::Silent))?;
-    let making = Arc::clone(host);
-    let ports = spawn_blocking(move || (making.ports)()).await??;
-    Ok((control, ports))
+/// Greets the laptop on the control stream it opens.
+async fn hello(connection: &Connection, version: &Version) -> Result<BothWays, Ended> {
+    let (mut send, mut recv) = connection.accept_bi().await.map_err(Ended::Gone)?;
+    greet(&mut send, &mut recv, version).await?;
+    Ok((send, recv))
+}
+
+/// Makes the adapters that serve one connection.
+async fn make_ports(host: &Arc<Host>) -> Result<HostPorts, Ended> {
+    let host = Arc::clone(host);
+    spawn_blocking(move || (host.ports)()).await?
 }
 
 /// Closes the connection, unless it is gone already, and logs why it ended.
-fn close(connection: &Connection, ended: Ended) {
-    let ended = connection.close_reason().map_or(ended, Ended::Gone);
+fn close(connection: &Connection, ended: &Ended) {
+    let gone = connection.close_reason().map(Ended::Gone);
+    let ended = gone.as_ref().unwrap_or(ended);
     let reason = ended.reason();
     tracing::info!(laptop = %connection.remote_address(), reason, "a laptop's connection ended");
-    connection.close(0u8.into(), reason.as_bytes());
+    connection.close(ended.code(), reason.as_bytes());
 }
 
 /// What the streams' readers pass on.
@@ -321,8 +433,20 @@ impl Served {
         }
     }
 
+    /// Serves the laptop until the connection ends or the laptop is not `paired` any more, and says
+    /// which.
+    async fn run(&mut self, control: BothWays, paired: &mut Paired) -> Result<Infallible, Ended> {
+        tokio::select! {
+            // Nothing more is done for a laptop once it is removed, also when it was removed
+            // before this began.
+            biased;
+            () = paired.removed() => Err(Ended::NotPaired),
+            ended = self.talk(control) => ended,
+        }
+    }
+
     /// Serves the laptop until the connection ends, and says why it did.
-    async fn run(&mut self, control: BothWays) -> Result<Infallible, Ended> {
+    async fn talk(&mut self, control: BothWays) -> Result<Infallible, Ended> {
         // The sending half stays open to the end: that it ends would tell the laptop so.
         let (mut to_laptop, from_laptop) = control;
         let facts = encode(&Facts(self.ports.facts.clone()), MAX_MESSAGE)?;

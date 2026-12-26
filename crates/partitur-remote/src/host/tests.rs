@@ -2,6 +2,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::SystemTime;
 
 use partitur_core::testing::{Call, GitOp, at};
 use partitur_core::{
@@ -11,15 +12,23 @@ use partitur_core::{
     PermissionOptionId, ProjectId, PromptContent, RequestId, SessionFailure, SessionId,
     SessionSetup, StopReason, ToolCallId, ToolKind, ToolRole,
 };
-use quinn::ConnectionError;
+use quinn::{ConnectionError, TransportErrorCode};
+use rustls::SignatureScheme;
+use rustls::client::Resumption;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use thiserror::Error;
 
 use super::*;
-use crate::endpoint::{SERVER_NAME, client_endpoint};
+use crate::access::PairingOffer;
+use crate::code::PairingCode;
+use crate::endpoint::{SERVER_NAME, client_endpoint, client_tls, connecting_with, provider, shown};
 use crate::hello::HelloError;
 use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{
-    Pair, Side, Stream, TestLaptop, accepted, dropping, facts, pair, ports, until, within,
+    Keys, Pair, Side, Stream, TestLaptop, accepted, capture_the_log, dropping, facts, hosting,
+    laptop_with, logged, pair, ports, until, within, without_its_key,
 };
 
 const VERSION: &str = "0.9.0";
@@ -40,7 +49,7 @@ struct NoAgents(#[source] std::io::Error);
 /// A host under test, whose ports are [`ports`].
 struct TestHost {
     server: Server,
-    identity: Identity,
+    keys: Keys,
     /// The test's hold on the ports of each connection, in the order they were made.
     sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
 }
@@ -57,10 +66,10 @@ impl TestHost {
             told.send(side).unwrap();
             Ok::<_, NoAgents>(ports)
         };
-        let identity = Identity::generate().unwrap();
+        let (server, keys) = serving(make, limits);
         Self {
-            server: serving(&identity, make, limits),
-            identity,
+            server,
+            keys,
             sides,
         }
     }
@@ -74,7 +83,7 @@ impl TestHost {
     }
 
     async fn connect(&self) -> TestLaptop {
-        connect(&self.server, &self.identity).await
+        connect(&self.server, &self.keys).await
     }
 
     async fn side(&mut self) -> Side {
@@ -83,19 +92,15 @@ impl TestHost {
 }
 
 fn serving<E: Error + Send + 'static>(
-    identity: &Identity,
     ports: impl Fn() -> Result<HostPorts, E> + Send + Sync + 'static,
     limits: Limits,
-) -> Server {
-    let listen = "127.0.0.1:0".parse().unwrap();
-    let version = VERSION.parse().unwrap();
-    Server::start_within(listen, identity, version, ports, limits).unwrap()
+) -> (Server, Keys) {
+    let (hosting, keys) = hosting();
+    (Server::start_within(hosting, ports, limits).unwrap(), keys)
 }
 
-async fn connect(server: &Server, identity: &Identity) -> TestLaptop {
-    TestLaptop::connect(server.address(), identity.certificate())
-        .await
-        .unwrap()
+async fn connect(server: &Server, keys: &Keys) -> TestLaptop {
+    TestLaptop::connect(server.address(), keys).await.unwrap()
 }
 
 fn list_sessions() -> PartiturTool {
@@ -206,7 +211,7 @@ async fn a_session_runs_over_its_lane() {
 #[tokio::test]
 async fn a_closed_sessions_last_reports_come_before_its_next_opening() {
     for again in [new(2), load(2)] {
-        let Pair { host, laptop } = pair().await;
+        let Pair { host, laptop, .. } = pair().await;
         let (reports, _commands) = host.open_bi().await.unwrap();
         let (ports, side) = ports();
         let mut served = Served::new(host, ports, MAX_MESSAGE);
@@ -631,7 +636,7 @@ async fn what_concerns_a_session_without_a_lane_is_dropped() {
 
 #[tokio::test]
 async fn reports_are_written_in_order_until_there_are_no_more() {
-    let Pair { host, laptop } = pair().await;
+    let Pair { host, laptop, .. } = pair().await;
     let (reports, to_write) = mpsc::unbounded_channel();
     for opening in 1..=3 {
         let report = SessionReport::Opening(OpeningId(opening));
@@ -834,9 +839,8 @@ async fn ports_made_for_a_laptop_that_is_gone_are_dropped() {
             Ok::<_, NoAgents>(ports)
         }
     };
-    let identity = Identity::generate().unwrap();
-    let server = serving(&identity, make, Limits::default());
-    let laptop = connect(&server, &identity).await;
+    let (server, keys) = serving(make, Limits::default());
+    let laptop = connect(&server, &keys).await;
     let _control = laptop.greet(VERSION).await.unwrap();
     within(making.recv()).await.unwrap();
 
@@ -851,7 +855,7 @@ async fn ports_made_for_a_laptop_that_is_gone_are_dropped() {
 #[tokio::test]
 async fn a_silent_laptop_is_not_waited_for() {
     let mut host = TestHost::with_limits(Limits {
-        hello: Duration::from_millis(200),
+        hello: Duration::from_secs(1),
         ..Limits::default()
     });
 
@@ -877,11 +881,12 @@ async fn a_silent_laptop_is_not_waited_for() {
 }
 
 #[test]
-fn a_hello_has_ten_seconds_and_an_answer_256_mib() {
+fn a_hello_has_ten_seconds_an_answer_256_mib_and_16_may_arrive() {
     let limits = Limits::default();
 
     assert_eq!(limits.hello, Duration::from_secs(10));
     assert_eq!(limits.answer, 256 * 1024 * 1024);
+    assert_eq!(limits.arriving, 16);
 }
 
 #[tokio::test]
@@ -905,9 +910,14 @@ async fn a_laptop_of_another_version_is_refused() {
 #[tokio::test]
 async fn a_laptop_that_trusts_another_host_ends_nothing() {
     let mut host = TestHost::start();
-    let other = Identity::generate().unwrap();
+    let (_, others) = hosting();
+    let mistaken = Keys {
+        host: others.host,
+        laptop: Arc::clone(&host.keys.laptop),
+        access: others.access,
+    };
 
-    let refused = TestLaptop::connect(host.server.address(), other.certificate()).await;
+    let refused = TestLaptop::connect(host.server.address(), &mistaken).await;
 
     assert!(matches!(refused, Err(ConnectionError::TransportError(_))));
     let _greeted = host.greeted().await;
@@ -947,11 +957,10 @@ async fn two_laptops_do_not_see_each_other() {
 
 #[tokio::test]
 async fn ports_that_do_not_start_refuse_the_connection() {
-    let identity = Identity::generate().unwrap();
     let make = || Err(NoAgents(std::io::Error::other("no such program")));
-    let server = serving(&identity, make, Limits::default());
+    let (server, keys) = serving(make, Limits::default());
 
-    let laptop = connect(&server, &identity).await;
+    let laptop = connect(&server, &keys).await;
     let _control = laptop.greet(VERSION).await.unwrap();
 
     assert_eq!(
@@ -962,26 +971,25 @@ async fn ports_that_do_not_start_refuse_the_connection() {
 
 #[tokio::test]
 async fn ports_that_panic_refuse_the_connection_alone() {
-    let identity = Identity::generate().unwrap();
     let asked = AtomicUsize::new(0);
     let make = move || {
         assert_ne!(asked.fetch_add(1, Ordering::Relaxed), 0, "the first try");
         Ok::<_, NoAgents>(ports().0)
     };
-    let server = serving(&identity, make, Limits::default());
+    let (server, keys) = serving(make, Limits::default());
 
-    let laptop = connect(&server, &identity).await;
+    let laptop = connect(&server, &keys).await;
     let _control = laptop.greet(VERSION).await.unwrap();
     assert!(laptop.closed().await.starts_with("the host failed: "));
 
-    let laptop = connect(&server, &identity).await;
+    let laptop = connect(&server, &keys).await;
     let mut control = laptop.greet(VERSION).await.unwrap();
     assert_eq!(control.next::<Facts>().await, Facts(facts()));
 }
 
 #[tokio::test]
 async fn no_task_outlives_its_connection() {
-    let Pair { host, laptop } = pair().await;
+    let Pair { host, laptop, keys } = pair().await;
     let laptop = TestLaptop { connection: laptop };
     let (send, recv) = laptop.connection.open_bi().await.unwrap();
     let mut control = Stream { send, recv };
@@ -989,6 +997,7 @@ async fn no_task_outlives_its_connection() {
     let hosts_control = accepted(&host).await;
     let (ports, mut side) = ports();
     let mut served = Served::new(host, ports, MAX_MESSAGE);
+    let mut paired = Paired::known(&keys.access, keys.laptop.certificate().clone()).unwrap();
 
     let talk = async {
         let (mut lanes, mut replies) = (Vec::new(), Vec::new());
@@ -1001,7 +1010,8 @@ async fn no_task_outlives_its_connection() {
         laptop.connection.close(0u8.into(), b"");
         replies
     };
-    let (ended, replies) = within(async { tokio::join!(served.run(hosts_control), talk) }).await;
+    let (ended, replies) =
+        within(async { tokio::join!(served.run(hosts_control, &mut paired), talk) }).await;
 
     // Whichever task sees first that the connection is gone ends it.
     let Err(_) = ended;
@@ -1035,7 +1045,8 @@ async fn a_server_that_is_dropped_has_ended_its_connections() {
 async fn a_server_that_is_dropped_does_not_wait_for_a_laptop_that_gave_up_at_once() {
     let mut host = TestHost::start();
     let address = host.server.address();
-    let laptop = client_endpoint(address.try_into().unwrap(), host.identity.certificate()).unwrap();
+    let to = address.try_into().unwrap();
+    let laptop = client_endpoint(to, &host.keys.host, &host.keys.laptop).unwrap();
     // Dropped before anything was sent, so all that the host hears is that it is closed.
     drop(laptop.connect(address, SERVER_NAME).unwrap());
     // The host has heard it when it serves the next laptop.
@@ -1068,9 +1079,8 @@ async fn a_server_that_is_dropped_waits_for_its_ports_however_long_they_take() {
         gone.lock().unwrap().recv().unwrap();
         Ok::<_, NoAgents>(ports().0)
     };
-    let identity = Identity::generate().unwrap();
-    let server = serving(&identity, make, Limits::default());
-    let laptop = connect(&server, &identity).await;
+    let (server, keys) = serving(make, Limits::default());
+    let laptop = connect(&server, &keys).await;
     let _control = laptop.greet(VERSION).await.unwrap();
     within(making.recv()).await.unwrap();
 
@@ -1084,19 +1094,531 @@ async fn a_server_that_is_dropped_waits_for_its_ports_however_long_they_take() {
 
 #[test]
 fn an_address_in_use_is_named() {
-    let identity = Identity::generate().unwrap();
     let make = || Err::<HostPorts, _>(NoAgents(std::io::Error::other("not asked")));
-    let first = serving(&identity, make, Limits::default());
+    let (first, _) = serving(make, Limits::default());
+    let (mut hosting, _) = hosting();
+    hosting.listen = first.address().try_into().unwrap();
 
-    let second = Server::start(
-        first.address().try_into().unwrap(),
-        &identity,
-        VERSION.parse().unwrap(),
-        make,
-    );
+    let second = Server::start(hosting, make);
 
     assert!(matches!(
         second,
         Err(ServeError::Listen { address, .. }) if address == first.address()
     ));
+}
+
+/// The code of a connection that was closed because one side refused the other's certificate.
+fn refused_certificate() -> TransportErrorCode {
+    // The TLS alert `access_denied`.
+    TransportErrorCode::crypto(49)
+}
+
+/// Whether the host refused the laptop's certificate in the handshake.
+fn is_refusal(ended: &ConnectionError) -> bool {
+    matches!(ended, ConnectionError::ConnectionClosed(close)
+        if close.error_code == refused_certificate())
+}
+
+/// Why the connection of a laptop that is not let in ended. The laptop may hear of a refusal in the
+/// handshake only once its own part of that is done.
+async fn ended(connected: Result<TestLaptop, ConnectionError>) -> ConnectionError {
+    match connected {
+        Ok(laptop) => within(laptop.connection.closed()).await,
+        Err(error) => error,
+    }
+}
+
+/// `keys` for a laptop that nobody paired.
+fn strangers(keys: &Keys) -> Keys {
+    let (_, others) = hosting();
+    Keys {
+        host: keys.host.clone(),
+        ..others
+    }
+}
+
+/// Offers a code that is valid from now on.
+fn offer_a_code(access: &Access) {
+    let code = PairingCode::generate().unwrap();
+    access.set_offer(Some(PairingOffer::starting(code, SystemTime::now())));
+}
+
+/// Connects to the host at `address` with `keys`, once `change` was made to what TLS is told.
+async fn connect_with(
+    address: SocketAddr,
+    keys: &Keys,
+    change: impl FnOnce(&mut rustls::ClientConfig),
+) -> Result<TestLaptop, ConnectionError> {
+    let mut tls = client_tls(&keys.host, &keys.laptop).unwrap();
+    change(&mut tls);
+    let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+    TestLaptop::through(&endpoint, address).await
+}
+
+#[tokio::test]
+async fn a_paired_laptop_connects() {
+    let mut host = TestHost::start();
+
+    let (laptop, _control, side) = host.greeted().await;
+
+    opened(&laptop, &SessionId::new()).await;
+    assert_eq!(side.backend.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn a_laptop_nobody_paired_is_refused() {
+    capture_the_log();
+    let mut host = TestHost::start();
+    let address = host.server.address();
+    let stranger = strangers(&host.keys);
+
+    let refused = ended(TestLaptop::connect(address, &stranger).await).await;
+    assert!(is_refusal(&refused), "{refused:?}");
+    let nobody = connect_with(address, &host.keys, |tls| {
+        tls.client_auth_cert_resolver = Arc::new(NoCertificate);
+    });
+    let nobody = ended(nobody.await).await;
+
+    assert!(
+        matches!(&nobody, ConnectionError::ConnectionClosed(close)
+            // The TLS alert `certificate_required`.
+            if close.error_code == TransportErrorCode::crypto(116)),
+        "{nobody:?}"
+    );
+    let fingerprint = stranger.laptop.certificate().fingerprint().to_string();
+    until(|| !logged(&fingerprint).is_empty()).await;
+    let lines = logged(&fingerprint);
+    assert!(
+        matches!(lines.as_slice(), [line] if line.contains("DEBUG")),
+        "{lines:?}"
+    );
+    // The first ports the host makes are those of the laptop it knows.
+    let _greeted = host.greeted().await;
+    assert!(host.sides.try_recv().is_err());
+}
+
+/// A laptop that shows no certificate.
+#[derive(Debug)]
+struct NoCertificate;
+
+impl rustls::client::ResolvesClientCert for NoCertificate {
+    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        None
+    }
+
+    fn has_certs(&self) -> bool {
+        false
+    }
+}
+
+/// A certificate is public: that somebody shows it proves nothing.
+#[tokio::test]
+async fn a_known_certificate_without_its_key_is_refused() {
+    let mut host = TestHost::start();
+    let address = host.server.address();
+    let paired = host.keys.laptop.certificate();
+
+    let impostor = connect_with(address, &host.keys, |tls| {
+        let shown = SingleCertAndKey::from(without_its_key(paired));
+        tls.client_auth_cert_resolver = Arc::new(shown);
+    });
+    let ended = ended(impostor.await).await;
+
+    assert!(
+        matches!(&ended, ConnectionError::ConnectionClosed(close)
+            // The TLS alert `decrypt_error`.
+            if close.error_code == TransportErrorCode::crypto(51)),
+        "{ended:?}"
+    );
+    assert!(host.sides.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn an_unpaired_laptop_is_cut_off_and_stays_out() {
+    let mut host = TestHost::start();
+    let address = host.server.address();
+    let to = address.try_into().unwrap();
+    let endpoint = client_endpoint(to, &host.keys.host, &host.keys.laptop).unwrap();
+    let laptop = TestLaptop::through(&endpoint, address).await.unwrap();
+    let mut control = laptop.greet(VERSION).await.unwrap();
+    control.next::<Facts>().await;
+    let side = host.side().await;
+
+    host.keys.unpair();
+
+    let closed = within(laptop.connection.closed()).await;
+    assert!(is_not_paired(&closed), "{closed:?}");
+    side.assert_dropped().await;
+    let again = ended(TestLaptop::through(&endpoint, address).await).await;
+    assert!(is_refusal(&again), "{again:?}");
+    assert!(host.sides.try_recv().is_err());
+}
+
+fn is_not_paired(closed: &ConnectionError) -> bool {
+    matches!(closed, ConnectionError::ApplicationClosed(close) if close.error_code == NOT_PAIRED)
+}
+
+/// A laptop that is removed while it is greeted, or while its ports are made, is told nothing.
+#[tokio::test]
+async fn a_laptop_unpaired_before_it_is_served_learns_nothing() {
+    let (asked, mut making) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, gone) = std::sync::mpsc::channel::<()>();
+    let gone = Mutex::new(gone);
+    let make = move || {
+        asked.send(()).unwrap();
+        gone.lock().unwrap().recv().unwrap();
+        Ok::<_, NoAgents>(ports().0)
+    };
+    let (server, keys) = serving(make, Limits::default());
+    let laptop = connect(&server, &keys).await;
+    let mut control = laptop.greet(VERSION).await.unwrap();
+    within(making.recv()).await.unwrap();
+
+    keys.unpair();
+    go_on.send(()).unwrap();
+
+    let facts = within(read::<Facts>(&mut control.recv, MAX_MESSAGE)).await;
+    assert!(facts.is_err(), "{facts:?}");
+    let closed = within(laptop.connection.closed()).await;
+    assert!(is_not_paired(&closed), "{closed:?}");
+}
+
+/// Not even what could be said at once is said then.
+#[tokio::test]
+async fn a_removal_goes_before_all_else() {
+    let Pair { host, laptop, keys } = pair().await;
+    let (mut send, mut recv) = laptop.open_bi().await.unwrap();
+    send.write_all(&[0]).await.unwrap();
+    let control = accepted(&host).await;
+    let mut paired = Paired::known(&keys.access, keys.laptop.certificate().clone()).unwrap();
+    let (ports, _side) = ports();
+    let mut served = Served::new(host, ports, MAX_MESSAGE);
+    keys.unpair();
+
+    let Err(ended) = within(served.run(control, &mut paired)).await;
+
+    assert!(matches!(ended, Ended::NotPaired), "{ended:?}");
+    let told: Option<Facts> = within(read(&mut recv, MAX_MESSAGE)).await.unwrap();
+    assert_eq!(told, None);
+}
+
+/// Other laptops come and go without a paired one noticing.
+#[tokio::test]
+async fn another_laptop_that_is_unpaired_ends_nothing() {
+    let mut host = TestHost::start();
+    let known = laptop_with(host.keys.laptop.certificate());
+    let (laptop, _control, _side) = host.greeted().await;
+    let other = laptop_with(Identity::generate().unwrap().certificate());
+
+    host.keys.access.set_laptops(vec![known.clone(), other]);
+    host.keys.access.set_laptops(vec![known]);
+
+    opened(&laptop, &SessionId::new()).await;
+}
+
+/// Shows a certificate and counts how often the host asks for it. A host that resumes a session
+/// takes over the certificate of the first one and does not ask.
+#[derive(Debug)]
+struct Counting {
+    shown: Arc<CertifiedKey>,
+    asked: Arc<AtomicUsize>,
+}
+
+impl rustls::client::ResolvesClientCert for Counting {
+    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        Some(Arc::clone(&self.shown))
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn every_connection_is_checked_anew() {
+    let mut host = TestHost::start();
+    let address = host.server.address();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (chain, key) = shown(&host.keys.laptop);
+    let certificate = Arc::new(CertifiedKey::from_der(chain, key, &provider()).unwrap());
+    let mut tls = client_tls(&host.keys.host, &host.keys.laptop).unwrap();
+    tls.resumption = Resumption::in_memory_sessions(8);
+    tls.client_auth_cert_resolver = Arc::new(Counting {
+        shown: certificate,
+        asked: Arc::clone(&asked),
+    });
+    let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+
+    for connections in 1..=2 {
+        let laptop = TestLaptop::through(&endpoint, address).await.unwrap();
+        // What the laptop could resume with would have come before the answer.
+        let mut control = laptop.greet(VERSION).await.unwrap();
+        control.next::<Facts>().await;
+        let _side = host.side().await;
+        assert_eq!(asked.load(Ordering::Relaxed), connections);
+    }
+    host.keys.unpair();
+
+    let third = ended(TestLaptop::through(&endpoint, address).await).await;
+    assert!(is_refusal(&third), "{third:?}");
+    assert_eq!(asked.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn while_a_code_is_valid_a_stranger_can_only_pair() {
+    capture_the_log();
+    let mut host = TestHost::start();
+    let address = host.server.address();
+    let stranger = strangers(&host.keys);
+    offer_a_code(&host.keys.access);
+
+    let laptop = TestLaptop::connect(address, &stranger).await.unwrap();
+    let closed = within(laptop.connection.closed()).await;
+
+    assert!(is_not_paired(&closed), "{closed:?}");
+    assert_eq!(laptop.connection.stats().frame_rx.stream, 0);
+    let fingerprint = stranger.laptop.certificate().fingerprint().to_string();
+    until(|| !logged(&fingerprint).is_empty()).await;
+
+    // Nothing pairs yet, whoever asks for it.
+    for keys in [&stranger, &host.keys] {
+        let pairing = connect_with(address, keys, |tls| {
+            tls.alpn_protocols = vec![b"partitur-pairing-1".to_vec()];
+        });
+        let laptop = pairing.await.unwrap();
+        let closed = within(laptop.connection.closed()).await;
+        assert!(is_not_paired(&closed), "{closed:?}");
+        assert_eq!(laptop.connection.stats().frame_rx.stream, 0);
+    }
+
+    host.keys.access.set_offer(None);
+    let refused = ended(TestLaptop::connect(address, &stranger).await).await;
+    assert!(is_refusal(&refused), "{refused:?}");
+    let _greeted = host.greeted().await;
+    assert!(host.sides.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn another_protocol_is_refused() {
+    let host = TestHost::start();
+
+    let other = connect_with(host.server.address(), &host.keys, |tls| {
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+    });
+
+    let ended = ended(other.await).await;
+    assert!(
+        matches!(&ended, ConnectionError::ConnectionClosed(close)
+            // The TLS alert `no_application_protocol`.
+            if close.error_code == TransportErrorCode::crypto(120)),
+        "{ended:?}"
+    );
+}
+
+#[tokio::test]
+async fn strangers_do_not_fill_the_host() {
+    let mut host = TestHost::with_limits(Limits {
+        hello: Duration::from_secs(3600),
+        ..Limits::default()
+    });
+    let (connected, _control, side) = host.greeted().await;
+    let mut silent = Vec::new();
+    for _ in 0..16 {
+        silent.push(host.connect().await);
+    }
+
+    let refused = ended(TestLaptop::connect(host.server.address(), &host.keys).await).await;
+
+    assert!(
+        matches!(&refused, ConnectionError::ConnectionClosed(close)
+            if close.error_code == TransportErrorCode::CONNECTION_REFUSED),
+        "{refused:?}"
+    );
+    assert!(
+        silent
+            .iter()
+            .all(|one| one.connection.close_reason().is_none())
+    );
+    opened(&connected, &SessionId::new()).await;
+    assert_eq!(side.backend.calls().len(), 1);
+
+    // One that is done with its hello makes room, and so does one that goes.
+    silent[0].greet(VERSION).await.unwrap();
+    silent.push(arrives(&host).await);
+    silent[1].connection.close(0u8.into(), b"");
+    arrives(&host).await;
+}
+
+/// The laptop of `host`, connected as soon as there is room for it.
+async fn arrives(host: &TestHost) -> TestLaptop {
+    within(async {
+        loop {
+            if let Ok(laptop) = TestLaptop::connect(host.server.address(), &host.keys).await {
+                return laptop;
+            }
+        }
+    })
+    .await
+}
+
+/// Until then the host keeps nothing of it, so nobody takes a place in another's name.
+#[tokio::test]
+async fn a_sender_has_to_show_its_address_first() {
+    let host = TestHost::start();
+    let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let relays = relay.local_addr().unwrap();
+    let to = relays.try_into().unwrap();
+    let endpoint = client_endpoint(to, &host.keys.host, &host.keys.laptop).unwrap();
+    let _connecting = endpoint.connect(relays, SERVER_NAME).unwrap();
+    let mut packet = [0; 2048];
+
+    let size = within(relay.recv(&mut packet)).await.unwrap();
+    let host = host.server.address();
+    relay.send_to(&packet[..size], host).await.unwrap();
+    while within(relay.recv_from(&mut packet)).await.unwrap().1 != host {}
+
+    // The first byte of a Retry packet, whose last four bits may be anything.
+    assert_eq!(packet[0] & 0xf0, 0xf0);
+}
+
+/// Tells when it is asked for the host's certificate, and answers once the other end of its channel
+/// is dropped.
+#[derive(Debug)]
+struct Stalling {
+    asked: tokio::sync::mpsc::UnboundedSender<()>,
+    go_on: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ServerCertVerifier for Stalling {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        self.asked.send(()).unwrap();
+        let _ = self.go_on.lock().unwrap().recv();
+        Err(rustls::Error::General("too late".into()))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        unreachable!()
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        unreachable!()
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+/// Both a laptop that says nothing and one that never ends the handshake give up their place.
+#[tokio::test]
+async fn whoever_takes_too_long_makes_room() {
+    let mut host = TestHost::with_limits(Limits {
+        hello: Duration::from_millis(500),
+        arriving: 1,
+        ..Limits::default()
+    });
+    let address = host.server.address();
+
+    let _silent = host.connect().await;
+    let _next = arrives(&host).await;
+
+    // It holds up its whole thread, so it has one of its own.
+    let (stalled, go_on) = std::sync::mpsc::channel();
+    let (asked, mut stalls) = tokio::sync::mpsc::unbounded_channel();
+    let mut tls = client_tls(&host.keys.host, &host.keys.laptop).unwrap();
+    let verifier = Arc::new(Stalling {
+        asked,
+        go_on: Mutex::new(go_on),
+    });
+    tls.dangerous().set_certificate_verifier(verifier);
+    let stalling = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+            // It may have to wait for its place first.
+            while !matches!(
+                endpoint.connect(address, SERVER_NAME).unwrap().await,
+                Err(ConnectionError::TransportError(_))
+            ) {}
+        });
+    });
+    within(stalls.recv()).await.unwrap();
+    let _last = arrives(&host).await;
+
+    drop(stalled);
+    within(async {
+        while !stalling.is_finished() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(host.sides.try_recv().is_err());
+}
+
+/// Sends `bytes` on streams that the host does not read. Each takes less than one stream may.
+async fn send_unread(connection: &Connection, mut bytes: usize) {
+    let chunk = vec![b' '; 1024 * 1024];
+    while bytes > 0 {
+        let part = &chunk[..bytes.min(chunk.len())];
+        let (mut stream, _recv) = within(connection.open_bi()).await.unwrap();
+        within(stream.write_all(part)).await.unwrap();
+        bytes -= part.len();
+    }
+}
+
+/// Whether the host takes no more bytes now.
+async fn is_full(connection: &Connection) -> bool {
+    let (mut stream, _recv) = within(connection.open_bi()).await.unwrap();
+    let more = timeout(Duration::from_millis(200), stream.write_all(b" "));
+    more.await.is_err()
+}
+
+#[tokio::test]
+async fn a_laptop_can_send_little_before_its_hello() {
+    let (asked, mut making) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, gone) = std::sync::mpsc::channel::<()>();
+    let gone = Mutex::new(gone);
+    let make = move || {
+        asked.send(()).unwrap();
+        // The host reads no stream but the first before it has its ports.
+        let _ = gone.lock().unwrap().recv();
+        Ok::<_, NoAgents>(ports().0)
+    };
+    let (server, keys) = serving(make, Limits::default());
+    // Dropped before the server, which waits for the ports.
+    let _go_on = go_on;
+
+    let silent = connect(&server, &keys).await.connection;
+    let _hellos = silent.open_bi().await.unwrap();
+    send_unread(&silent, 64 * 1024).await;
+    assert!(is_full(&silent).await);
+
+    let laptop = connect(&server, &keys).await;
+    let _control = laptop.greet(VERSION).await.unwrap();
+    within(making.recv()).await.unwrap();
+    send_unread(&laptop.connection, 32 * 1024 * 1024).await;
+    assert!(is_full(&laptop.connection).await);
 }

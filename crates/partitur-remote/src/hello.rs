@@ -138,6 +138,7 @@ mod tests {
         let Pair {
             host: host_side,
             laptop: laptop_side,
+            ..
         } = pair().await;
         let (laptop, host) = (version(laptop), version(host));
         let laptop = async move {

@@ -10,17 +10,17 @@ use partitur_core::{
     ProjectId, SessionFailure, ToolRole,
 };
 use quinn::{Connection, ConnectionError, Endpoint};
+use rustls::sign::SingleCertAndKey;
 use tokio::sync::oneshot;
 
 use super::*;
-use crate::endpoint::server_endpoint;
+use crate::endpoint::{NOT_PAIRED, listening_with, server_endpoint, server_tls};
 use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
 use crate::hello::greet;
-use crate::identity::Identity;
 use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
 use crate::test_support::{
-    Held, Side, Stream, TestHost, Told, VERSION, accepted, claude, created, drained, facts, next,
-    pair, sinks, until, within,
+    Held, Keys, Side, Stream, TestHost, Told, VERSION, accepted, claude, created, drained, facts,
+    hosting, next, pair, sinks, until, within, without_its_key,
 };
 
 /// The app's end: a connection to the host `pc`, and what it feeds into the app's channels.
@@ -57,14 +57,10 @@ impl Default for Setup {
 }
 
 impl Setup {
-    /// Starts to connect to the host at `address` that shows the certificate of `identity`.
-    fn connect(self, address: SocketAddr, identity: &Identity) -> Window {
+    /// Starts to connect to the host at `address` with `keys`.
+    fn connect(self, address: SocketAddr, keys: &Keys) -> Window {
         let (sinks, told) = sinks();
-        let to = HostAddress {
-            host: HostId::new("pc"),
-            address: address.try_into().unwrap(),
-            certificate: identity.certificate().clone(),
-        };
+        let to = keys.address("pc", address);
         let version = self.version.parse().unwrap();
         let (notes, html) = (self.notes.clone(), self.html.clone());
         let remote =
@@ -177,7 +173,7 @@ fn not_connected(error: &impl ToString) -> bool {
 
 impl TestHost {
     async fn connected(&mut self, setup: Setup) -> (Window, Side) {
-        let mut window = setup.connect(self.server.address(), &self.identity);
+        let mut window = setup.connect(self.server.address(), &self.keys);
         window.connected().await;
         (window, self.side().await)
     }
@@ -195,21 +191,20 @@ async fn open(window: &mut Window, side: &Side, session: &SessionId, request: u6
 /// A host that speaks the messages itself.
 struct ScriptedHost {
     endpoint: Endpoint,
-    identity: Identity,
+    keys: Keys,
 }
 
 impl ScriptedHost {
     fn listen() -> Self {
-        let identity = Identity::generate().unwrap();
-        let listen = "127.0.0.1:0".parse().unwrap();
+        let (host, keys) = hosting();
         Self {
-            endpoint: server_endpoint(listen, &identity).unwrap(),
-            identity,
+            endpoint: server_endpoint(host.listen, &host.identity, host.access).unwrap(),
+            keys,
         }
     }
 
     fn connect(&self, setup: Setup) -> Window {
-        setup.connect(self.endpoint.local_addr().unwrap(), &self.identity)
+        setup.connect(self.endpoint.local_addr().unwrap(), &self.keys)
     }
 
     /// The connection of the next laptop and the control stream it opened.
@@ -283,7 +278,7 @@ async fn send_answer(connection: &Connection, answer: &Answer) {
 #[tokio::test]
 async fn connecting_reports_what_the_host_offers() {
     let host = TestHost::start();
-    let mut window = Setup::default().connect(host.server.address(), &host.identity);
+    let mut window = Setup::default().connect(host.server.address(), &host.keys);
 
     let told = facts();
     assert_eq!(
@@ -304,13 +299,13 @@ async fn connecting_reports_what_the_host_offers() {
 async fn a_host_that_does_not_answer_is_lost_with_a_reason() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = silent.local_addr().unwrap();
-    let identity = Identity::generate().unwrap();
+    let (_, keys) = hosting();
     let setup = Setup {
         limit: Duration::from_millis(200),
         ..Setup::default()
     };
 
-    let mut window = setup.connect(address, &identity);
+    let mut window = setup.connect(address, &keys);
 
     let error = window.new_session(&SessionId::new(), 1).unwrap_err();
     assert!(not_connected(&error), "{error}");
@@ -367,7 +362,7 @@ async fn a_host_of_another_version_is_lost_with_both_versions() {
         ..Setup::default()
     };
 
-    let mut window = setup.connect(host.server.address(), &host.identity);
+    let mut window = setup.connect(host.server.address(), &host.keys);
 
     assert_eq!(
         window.lost().await,
@@ -410,22 +405,91 @@ async fn a_host_whose_version_is_no_version_is_lost_with_a_short_reason() {
 }
 
 #[tokio::test]
-async fn a_host_with_another_certificate_is_not_connected() {
+async fn another_host_is_named_as_such() {
     let host = TestHost::start();
-    let other = Identity::generate().unwrap();
+    let address = host.server.address();
+    let (_, other) = hosting();
 
-    let mut window = Setup::default().connect(host.server.address(), &other);
+    let mut window = Setup::default().connect(address, &other);
 
+    assert_eq!(
+        window.lost().await,
+        format!("the computer at {address} is not the pc that was paired")
+    );
+}
+
+/// The host's certificate is shown to everybody who connects, so it alone proves nothing.
+#[tokio::test]
+async fn a_host_that_shows_the_certificate_without_its_key_is_refused() {
+    let (host, keys) = hosting();
+    let mut tls = server_tls(&host.identity, host.access).unwrap();
+    let shown = SingleCertAndKey::from(without_its_key(&keys.host));
+    tls.cert_resolver = Arc::new(shown);
+    let impostor = listening_with(host.listen, tls).unwrap();
+
+    let mut window = Setup::default().connect(impostor.local_addr().unwrap(), &keys);
+    let refused = within(async { impostor.accept().await.unwrap().await }).await;
+
+    assert!(refused.is_err());
     let reason = window.lost().await;
     assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
-    assert!(reason.contains("certificate"), "{reason}");
+    assert!(reason.contains("BadSignature"), "{reason}");
+}
+
+const UNKNOWN: &str = "pc does not know this computer; pair it again";
+
+#[tokio::test]
+async fn a_host_that_does_not_know_the_laptop_says_so() {
+    let host = TestHost::start();
+    host.keys.unpair();
+
+    let mut window = Setup::default().connect(host.server.address(), &host.keys);
+
+    assert_eq!(window.lost().await, UNKNOWN);
+}
+
+/// As a host does while it offers a code: it lets a stranger through the handshake alone.
+#[tokio::test]
+async fn a_host_that_refuses_the_laptop_after_the_handshake_says_so_too() {
+    for greets in [false, true] {
+        let host = ScriptedHost::listen();
+        let mut window = host.connect(Setup::default());
+        let (connection, mut control) = host.accept().await;
+        if greets {
+            greeted(&mut control).await;
+        }
+
+        connection.close(NOT_PAIRED, b"");
+
+        assert_eq!(window.lost().await, UNKNOWN);
+    }
+}
+
+#[tokio::test]
+async fn a_laptop_that_is_unpaired_while_it_is_connected_is_told() {
+    let mut host = TestHost::start();
+    let (mut window, side) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    open(&mut window, &side, &session, 1).await;
+
+    host.keys.unpair();
+
+    assert_eq!(window.lost().await, UNKNOWN);
+    assert_eq!(
+        drained(&mut window.backend),
+        [BackendEvent::SessionClosed {
+            session,
+            error: SessionFailure::RequestFailed("the connection to pc was lost".into()),
+        }]
+    );
+    within(side.dropped).await.unwrap();
 }
 
 #[tokio::test]
 async fn an_address_nothing_can_listen_on_is_lost_at_once() {
-    let identity = Identity::generate().unwrap();
+    let (_, keys) = hosting();
 
-    let mut window = Setup::default().connect("127.0.0.1:0".parse().unwrap(), &identity);
+    let mut window = Setup::default().connect("127.0.0.1:0".parse().unwrap(), &keys);
 
     assert_eq!(
         window.lost().await,
@@ -436,13 +500,9 @@ async fn an_address_nothing_can_listen_on_is_lost_at_once() {
 /// A thread's name must not hold a null byte.
 #[tokio::test]
 async fn a_host_may_have_any_name() {
-    let identity = Identity::generate().unwrap();
+    let (_, keys) = hosting();
     let (sinks, mut told) = sinks();
-    let to = HostAddress {
-        host: HostId::new("p\0c"),
-        address: "127.0.0.1:0".parse().unwrap(),
-        certificate: identity.certificate().clone(),
-    };
+    let to = keys.address("p\0c", "127.0.0.1:0".parse().unwrap());
     let version = VERSION.parse().unwrap();
     let _remote = RemoteHost::connect(
         to,
@@ -1203,12 +1263,12 @@ async fn a_dropped_host_closes_its_connection() {
 #[tokio::test]
 async fn a_host_can_be_dropped_while_it_is_connecting() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let identity = Identity::generate().unwrap();
+    let (_, keys) = hosting();
     let setup = Setup {
         limit: Duration::from_secs(60),
         ..Setup::default()
     };
-    let mut window = setup.connect(silent.local_addr().unwrap(), &identity);
+    let mut window = setup.connect(silent.local_addr().unwrap(), &keys);
     // Changes meanwhile are read once the host is connected.
     window.notes.replace([].into());
     window.html.enable();

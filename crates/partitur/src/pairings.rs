@@ -163,12 +163,16 @@ pub(crate) struct ServeLock {
     _file: File,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "`serve` does not use them yet"))]
 impl HostFiles {
     /// The files below `data_dir`. Nothing is read or made yet.
     pub(crate) fn under(data_dir: &Path) -> Self {
         let folder = Folder::new(data_dir.join(HOST));
         Self { folder }
+    }
+
+    /// The folder that holds them.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder.path
     }
 
     /// The lock that `serve` holds while it runs. Waits up to a second for it, since
@@ -193,6 +197,10 @@ impl HostFiles {
     /// # Errors
     ///
     /// Returns [`PairingsError::Io`] when the lock cannot be opened or tried.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing asks yet whether `serve` runs")
+    )]
     pub(crate) fn is_served(&self) -> Result<bool, PairingsError> {
         let path = self.folder.file(SERVE_LOCK);
         let Some(file) = if_there(File::open(&path), &path)? else {
@@ -242,6 +250,7 @@ impl HostFiles {
     ///
     /// Fails as [`laptops`](Self::laptops) does, when the file cannot be written, and with
     /// [`PairingsError::Busy`] when another change does not end.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no laptop pairs yet"))]
     pub(crate) fn remember(
         &self,
         name: &LaptopName,
@@ -275,6 +284,7 @@ impl HostFiles {
     ///
     /// Fails as [`laptops`](Self::laptops) does, when the file cannot be removed, and with
     /// [`PairingsError::Busy`] when another change does not end.
+    #[cfg_attr(not(test), expect(dead_code, reason = "nothing removes a laptop yet"))]
     pub(crate) fn forget(&self, name: &LaptopName) -> Result<bool, PairingsError> {
         let _turn = self.folder.turn()?;
         let mut laptops = self.laptops()?;
@@ -302,6 +312,7 @@ impl HostFiles {
     ///
     /// Fails when the file cannot be written, and with [`PairingsError::Busy`] when another change
     /// does not end.
+    #[cfg_attr(not(test), expect(dead_code, reason = "nothing offers a code yet"))]
     pub(crate) fn set_offer(&self, offer: &PairingOffer) -> Result<(), PairingsError> {
         let _turn = self.folder.turn()?;
         // A time before 1970 becomes 1970, which is over too.
@@ -319,6 +330,7 @@ impl HostFiles {
     ///
     /// Fails as [`offer`](Self::offer) does, when the file cannot be removed, and with
     /// [`PairingsError::Busy`] when another change does not end.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no code is spent yet"))]
     pub(crate) fn withdraw(&self, code: &PairingCode) -> Result<(), PairingsError> {
         let _turn = self.folder.turn()?;
         let offer = self.offer()?;

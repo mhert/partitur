@@ -242,10 +242,6 @@ impl Access {
 
     /// Whether `certificate` is that of a paired laptop. It says nothing about who shows it: that
     /// the other side has its key is for the TLS handshake to check.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no connection asks yet who may connect")
-    )]
     pub(crate) fn knows(&self, certificate: &Certificate) -> bool {
         let state = self.state();
         let mut laptops = state.laptops.iter();
@@ -253,10 +249,6 @@ impl Access {
     }
 
     /// Whether a code is valid at `now`, so that a laptop nobody knows may try to pair.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no connection asks yet who may connect")
-    )]
     pub(crate) fn takes_codes(&self, now: SystemTime) -> bool {
         self.state().valid_code(now).is_some()
     }
@@ -296,10 +288,6 @@ impl Access {
     /// or got another name. It does not say what changed, so whoever waits asks
     /// [`knows`](Self::knows) again. A connection has to take its receiver before it asks for the
     /// first time, or it misses a removal in between. The offered code is no part of this.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no connection asks yet who may connect")
-    )]
     pub(crate) fn changes(&self) -> watch::Receiver<()> {
         self.0.changes.subscribe()
     }

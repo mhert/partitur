@@ -1,13 +1,14 @@
-//! What the tests of a connection share: two sides joined over real loopback sockets, a laptop
-//! that speaks the messages itself, a host that serves in-memory ports, the app's channels, and a
-//! limit on how long a test waits.
+//! What the tests of a connection share: two sides that are paired and joined over real loopback
+//! sockets, a laptop that speaks the messages itself, a host that serves in-memory ports, the app's
+//! channels, what the crate logs, and a limit on how long a test waits.
 #![allow(clippy::unwrap_used)]
 
 use std::future::pending;
+use std::io;
 use std::net::SocketAddr;
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -17,23 +18,25 @@ use partitur_core::testing::{
 };
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
-    FilesEvent, GitEvent, HostEvent, HostFacts, HtmlOffer, MachinePath, PartiturTool, PeerTool,
-    PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup, ToolCall,
-    ToolNotes,
+    FilesEvent, GitEvent, HostEvent, HostFacts, HostId, HtmlOffer, MachinePath, PartiturTool,
+    PeerTool, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup,
+    ToolCall, ToolNotes,
 };
-use quinn::{Connection, ConnectionError, RecvStream, SendStream};
+use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
+use rustls::sign::CertifiedKey;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
-use crate::endpoint::{SERVER_NAME, client_endpoint, server_endpoint};
+use crate::access::{Access, PairedLaptop};
+use crate::endpoint::{SERVER_NAME, client_endpoint, provider, server_endpoint, shown};
 use crate::frame::{MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
-use crate::host::{HostPorts, Server};
+use crate::host::{HostPorts, Hosting, Server};
 use crate::identity::{Certificate, Identity};
-use crate::laptop::Sinks;
+use crate::laptop::{HostAddress, Sinks};
 use crate::message::{Answer, Lane};
 
 /// The version both sides run.
@@ -137,28 +140,96 @@ impl<T: Send + 'static> Drop for Held<T> {
     }
 }
 
+/// The laptop called `laptop` that shows `certificate`.
+pub(crate) fn laptop_with(certificate: &Certificate) -> PairedLaptop {
+    PairedLaptop {
+        name: "laptop".parse().unwrap(),
+        certificate: certificate.clone(),
+    }
+}
+
+/// What the laptop of a test needs to connect to a host it is paired with, and the test's hold on
+/// whom that host lets in.
+pub(crate) struct Keys {
+    /// The host's certificate.
+    pub(crate) host: Certificate,
+    /// The laptop's identity.
+    pub(crate) laptop: Arc<Identity>,
+    pub(crate) access: Access,
+}
+
+impl Keys {
+    /// The host `name` at `address`, as the laptop is told of it.
+    pub(crate) fn address(&self, name: &str, address: SocketAddr) -> HostAddress {
+        HostAddress {
+            host: HostId::new(name),
+            address: address.try_into().unwrap(),
+            certificate: self.host.clone(),
+            identity: Arc::clone(&self.laptop),
+        }
+    }
+
+    /// Removes the laptop from those the host knows.
+    pub(crate) fn unpair(&self) {
+        self.access.set_laptops(Vec::new());
+    }
+}
+
+/// What a new host listens with on a free port, and the keys of the one laptop it knows.
+pub(crate) fn hosting() -> (Hosting, Keys) {
+    let identity = Identity::generate().unwrap();
+    let laptop = Identity::generate().unwrap();
+    let access = Access::new(vec![laptop_with(laptop.certificate())]);
+    let keys = Keys {
+        host: identity.certificate().clone(),
+        laptop: Arc::new(laptop),
+        access: access.clone(),
+    };
+    let hosting = Hosting {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        identity,
+        access,
+        version: VERSION.parse().unwrap(),
+    };
+    (hosting, keys)
+}
+
+/// The certificate of `identity` with the key of another one, as somebody shows it who has only
+/// seen the certificate.
+pub(crate) fn without_its_key(identity: &Certificate) -> CertifiedKey {
+    let (_, other_key) = shown(&Identity::generate().unwrap());
+    let key = provider().key_provider.load_private_key(other_key);
+    CertifiedKey::new(vec![identity.as_der().to_vec().into()], key.unwrap())
+}
+
 /// What each end makes of one attempt to connect.
 pub(crate) struct Attempt {
     pub(crate) host: Result<Connection, ConnectionError>,
     pub(crate) laptop: Result<Connection, ConnectionError>,
+    pub(crate) keys: Keys,
 }
 
-/// Connects to a host listening on `listen` that shows `identity`, trusting `trusted` alone.
+/// Connects to a host listening on `listen` that shows `identity`, trusting `trusted` alone. The
+/// host knows the laptop.
 pub(crate) async fn attempt(listen: &str, identity: &Identity, trusted: &Certificate) -> Attempt {
-    let server = server_endpoint(listen.parse().unwrap(), identity).unwrap();
+    let (_, keys) = hosting();
+    let access = keys.access.clone();
+    let server = server_endpoint(listen.parse().unwrap(), identity, access).unwrap();
     let address = server.local_addr().unwrap();
-    let client = client_endpoint(address.try_into().unwrap(), trusted).unwrap();
+    let client = client_endpoint(address.try_into().unwrap(), trusted, &keys.laptop).unwrap();
     let connecting = client.connect(address, SERVER_NAME).unwrap();
     let (host, laptop) =
         within(async { tokio::join!(async { server.accept().await.unwrap().await }, connecting) })
             .await;
-    Attempt { host, laptop }
+    Attempt { host, laptop, keys }
 }
 
-/// A connection whose laptop trusts its host.
+/// A connection between two sides that are paired.
 pub(crate) struct Pair {
     pub(crate) host: Connection,
     pub(crate) laptop: Connection,
+    /// Those of the laptop. The host they name is not this one.
+    pub(crate) keys: Keys,
 }
 
 pub(crate) async fn pair() -> Pair {
@@ -167,6 +238,7 @@ pub(crate) async fn pair() -> Pair {
     Pair {
         host: attempt.host.unwrap(),
         laptop: attempt.laptop.unwrap(),
+        keys: attempt.keys,
     }
 }
 
@@ -187,12 +259,18 @@ pub(crate) struct Stream {
 }
 
 impl TestLaptop {
-    /// Connects to the host at `address`, trusting `trusted` alone.
-    pub(crate) async fn connect(
+    /// Connects to the host at `address` with `keys`.
+    pub(crate) async fn connect(address: SocketAddr, keys: &Keys) -> Result<Self, ConnectionError> {
+        let to = address.try_into().unwrap();
+        let endpoint = client_endpoint(to, &keys.host, &keys.laptop).unwrap();
+        Self::through(&endpoint, address).await
+    }
+
+    /// Connects to the host at `address` through `endpoint`.
+    pub(crate) async fn through(
+        endpoint: &Endpoint,
         address: SocketAddr,
-        trusted: &Certificate,
     ) -> Result<Self, ConnectionError> {
-        let endpoint = client_endpoint(address.try_into().unwrap(), trusted).unwrap();
         let connecting = endpoint.connect(address, SERVER_NAME).unwrap();
         Ok(Self {
             connection: within(connecting).await?,
@@ -406,6 +484,42 @@ pub(crate) fn ports() -> (HostPorts, Side) {
     (ports, side)
 }
 
+/// All that this crate logged since [`capture_the_log`].
+static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+struct Log;
+
+impl io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+        logged.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Keeps what this crate logs from `debug` on, on every thread and for the rest of the run.
+pub(crate) fn capture_the_log() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_env_filter("partitur_remote=debug")
+            .with_ansi(false)
+            .with_writer(|| Log)
+            .init();
+    });
+}
+
+/// The logged lines that hold `text`.
+pub(crate) fn logged(text: &str) -> Vec<String> {
+    let logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
+    let logged = String::from_utf8_lossy(&logged);
+    let lines = logged.lines().filter(|line| line.contains(text));
+    lines.map(str::to_owned).collect()
+}
+
 /// Waits until `done` holds, for what a fake records without telling anybody.
 pub(crate) async fn until(done: impl Fn() -> bool) {
     within(async {
@@ -419,7 +533,7 @@ pub(crate) async fn until(done: impl Fn() -> bool) {
 /// A host with in-memory ports.
 pub(crate) struct TestHost {
     pub(crate) server: Held<Server>,
-    pub(crate) identity: Identity,
+    pub(crate) keys: Keys,
     sides: tokio::sync::mpsc::UnboundedReceiver<Side>,
 }
 
@@ -429,14 +543,12 @@ impl TestHost {
         let make = move || {
             let (ports, side) = ports();
             told.send(side).unwrap();
-            Ok::<HostPorts, std::io::Error>(ports)
+            Ok::<HostPorts, io::Error>(ports)
         };
-        let identity = Identity::generate().unwrap();
-        let listen = "127.0.0.1:0".parse().unwrap();
-        let version = VERSION.parse().unwrap();
+        let (hosting, keys) = hosting();
         Self {
-            server: Held::new(Server::start(listen, &identity, version, make).unwrap()),
-            identity,
+            server: Held::new(Server::start(hosting, make).unwrap()),
+            keys,
             sides,
         }
     }

@@ -3,10 +3,11 @@
 use std::error::Error;
 
 use partitur_core::SessionId;
-use quinn::ConnectionError;
+use quinn::{ConnectionError, VarInt};
 use thiserror::Error;
 use tokio::task::JoinError;
 
+use crate::endpoint::NOT_PAIRED;
 use crate::frame::FrameError;
 use crate::hello::HelloError;
 use crate::reason::reason;
@@ -18,7 +19,10 @@ pub(super) enum Ended {
     /// was stopped.
     #[error("the connection is gone")]
     Gone(#[source] ConnectionError),
-    /// The laptop did not send its hello in time.
+    /// The laptop was paired, and is not any more.
+    #[error("the laptop is not paired any more")]
+    NotPaired,
+    /// The laptop did not end the handshake or send its hello in time.
     #[error("no hello came in time")]
     Silent,
     /// The two sides did not greet each other.
@@ -45,6 +49,14 @@ impl Ended {
     /// The [reason](reason) in words.
     pub(super) fn reason(&self) -> String {
         reason(self)
+    }
+
+    /// The code the connection is closed with.
+    pub(super) fn code(&self) -> VarInt {
+        match self {
+            Self::NotPaired => NOT_PAIRED,
+            _ => VarInt::from_u32(0),
+        }
     }
 }
 

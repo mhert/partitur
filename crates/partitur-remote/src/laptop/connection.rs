@@ -19,7 +19,7 @@ use partitur_core::{
     FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, SessionId, ToolCall, ToolNotes,
     Version,
 };
-use quinn::{Connection, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -73,7 +73,7 @@ impl Connector {
         let why = used
             .catch_unwind()
             .await
-            .unwrap_or_else(|_| format!("{}: {}", lost(&self.host), Ended::Failed));
+            .unwrap_or_else(|_| Ended::Failed.disconnected(&self.host));
         self.lose(why);
         // Lets the host hear of it. One that does not answer is not waited for any longer.
         let _ = timeout(CLOSING_LIMIT, endpoint.wait_idle()).await;
@@ -100,16 +100,38 @@ impl Connector {
 
     /// Connects, greets the host on the control stream and reads what the host offers.
     async fn greet(&self, endpoint: &Endpoint) -> Result<Greeted, Ended> {
-        let connection = endpoint.connect(self.address, SERVER_NAME)?.await?;
+        let connecting = endpoint.connect(self.address, SERVER_NAME)?;
+        let connection = connecting.await.map_err(|error| self.gone(error))?;
+        match self.welcomed(&connection).await {
+            Ok((to_host, from_host, facts)) => Ok(Greeted {
+                connection,
+                to_host,
+                from_host,
+                facts,
+            }),
+            // A host refuses this computer only after this side of the handshake is done, so it is
+            // heard of in whatever is done next.
+            Err(ended) => match connection.close_reason().map(|error| self.gone(error)) {
+                Some(Ended::NotPaired) => Err(Ended::NotPaired),
+                _ => Err(ended),
+            },
+        }
+    }
+
+    /// The control stream, once the host was greeted on it, and what the host offers.
+    async fn welcomed(
+        &self,
+        connection: &Connection,
+    ) -> Result<(SendStream, RecvStream, HostFacts), Ended> {
         let (mut to_host, mut from_host) = connection.open_bi().await?;
         greet(&mut to_host, &mut from_host, &self.version).await?;
         let Facts(facts) = next(&mut from_host).await?;
-        Ok(Greeted {
-            connection,
-            to_host,
-            from_host,
-            facts,
-        })
+        Ok((to_host, from_host, facts))
+    }
+
+    /// Why a connection ended with `error`.
+    fn gone(&self, error: ConnectionError) -> Ended {
+        Ended::gone(error, self.address)
     }
 
     /// Serves the ports over a connection until it ends, and closes it. Returns why it ended, in
@@ -129,8 +151,7 @@ impl Connector {
         self.tell(HostEvent::Connected { host, facts });
         let mut link = Link::new(self, connection, to_host, from_host);
         let ended = link.run(orders).await;
-        let why = link.close(ended).await;
-        format!("{}: {why}", lost(&self.host))
+        link.close(ended).await.disconnected(&self.host)
     }
 
     /// Ends all that is open and says last that the host is lost because of `why`.
@@ -399,13 +420,13 @@ impl<'a> Link<'a> {
 
     /// Closes the connection, unless it is gone already, and ends every task. Returns why it
     /// ended.
-    async fn close(mut self, ended: Ended) -> String {
-        let ended = self.connection.close_reason().map_or(ended, Ended::Gone);
-        let why = reason(&ended);
+    async fn close(mut self, ended: Ended) -> Ended {
+        let gone = self.connection.close_reason();
+        let ended = gone.map_or(ended, |error| self.connector.gone(error));
         // Before a stream is dropped, which would end that stream first.
-        self.connection.close(0u8.into(), why.as_bytes());
+        self.connection.close(0u8.into(), reason(&ended).as_bytes());
         self.tasks.shutdown().await;
-        why
+        ended
     }
 }
 

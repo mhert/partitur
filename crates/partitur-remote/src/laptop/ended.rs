@@ -3,13 +3,18 @@
 use std::net::SocketAddr;
 
 use partitur_core::HostId;
-use quinn::{ConnectError, ConnectionError};
+use quinn::{ConnectError, ConnectionError, TransportErrorCode};
 use thiserror::Error;
 use tokio::task::JoinError;
 
+use crate::endpoint::NOT_PAIRED;
 use crate::frame::FrameError;
 use crate::hello::{HelloError, versions_differ};
 use crate::reason::reason;
+
+/// The TLS alert `access_denied`, which a side ends the handshake with that refuses the other's
+/// certificate.
+const ACCESS_DENIED: u8 = 49;
 
 /// Why the connection to a host ended or was not made.
 #[derive(Debug, Error)]
@@ -20,6 +25,12 @@ pub(super) enum Ended {
     /// The host did not answer in time, or not all that comes before it is connected.
     #[error("nothing answers at {0}")]
     NoAnswer(SocketAddr),
+    /// The host at this address shows another certificate than the one that was paired.
+    #[error("another computer answers at {0}")]
+    OtherHost(SocketAddr),
+    /// The host does not know this computer, or not any more.
+    #[error("the host does not know this computer")]
+    NotPaired,
     /// The address is none that can be connected to.
     #[error(transparent)]
     Address(#[from] ConnectError),
@@ -47,17 +58,50 @@ pub(super) enum Ended {
 }
 
 impl Ended {
+    /// Why the connection to the host at `address` ended with `error`. Which side refused the
+    /// other's certificate shows in who closed the connection.
+    pub(super) fn gone(error: ConnectionError, address: SocketAddr) -> Self {
+        let denied = TransportErrorCode::crypto(ACCESS_DENIED);
+        match error {
+            ConnectionError::TransportError(own) if own.code == denied => Self::OtherHost(address),
+            ConnectionError::ConnectionClosed(hosts) if hosts.error_code == denied => {
+                Self::NotPaired
+            }
+            ConnectionError::ApplicationClosed(hosts) if hosts.error_code == NOT_PAIRED => {
+                Self::NotPaired
+            }
+            other => Self::Gone(other),
+        }
+    }
+
     /// What the user is told when `host` was not connected yet.
     #[must_use]
     pub(super) fn not_connected(&self, host: &HostId) -> String {
         match self {
             Self::NoAnswer(address) => format!("{host} does not answer at {address}"),
+            Self::OtherHost(address) => {
+                format!("the computer at {address} is not the {host} that was paired")
+            }
+            Self::NotPaired => not_paired(host),
             Self::Hello(HelloError::VersionsDiffer { ours, theirs }) => {
                 versions_differ(host, ours, theirs)
             }
             other => format!("cannot connect to {host}: {}", reason(other)),
         }
     }
+
+    /// What the user is told when `host` was connected.
+    #[must_use]
+    pub(super) fn disconnected(&self, host: &HostId) -> String {
+        match self {
+            Self::NotPaired => not_paired(host),
+            other => format!("{}: {}", lost(host), reason(other)),
+        }
+    }
+}
+
+fn not_paired(host: &HostId) -> String {
+    format!("{host} does not know this computer; pair it again")
 }
 
 /// What the user is told of all that was open on `host` when its connection was lost.
