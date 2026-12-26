@@ -4914,6 +4914,7 @@ fn a_connected_host_applies_only_the_settings_that_waited_for_it() {
     family.fixture.app.apply_host_event(HostEvent::Connected {
         host: crate::testing::host("elsewhere"),
         facts: HostFacts {
+            config_error: None,
             home: None,
             temp_dirs: Vec::new(),
             backends: Vec::new(),

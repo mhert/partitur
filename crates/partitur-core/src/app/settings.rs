@@ -68,6 +68,7 @@ impl Settings {
         Self {
             global: layer,
             local: HostFacts {
+                config_error: None,
                 home,
                 temp_dirs,
                 backends,

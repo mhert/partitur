@@ -20,10 +20,12 @@ partitur serve
 
 It opens no window and runs until Ctrl-C or SIGTERM, or until its terminal is closed. The agents
 are those of the host's own `config.toml` ([configuration](configuration.md)), which is read anew
-for each connection. It may run beside a window of Partitur, but only once per user.
+for each connection. While that file is broken, the built-in agent takes their place, and `serve`
+does not start without `--listen`. It may run beside a window of Partitur, but only once per user.
 
-`serve` listens on UDP port 7411 on every IPv4 address of the computer. `--listen` names another
-address and port:
+`serve` listens on UDP port 7411 on every IPv4 address of the computer. `listen` in the table
+`serve` of its `config.toml` names another IP address and port
+([configuration](configuration.md#hosts)), and `--listen` wins over both:
 
 ```sh
 partitur serve --listen 192.168.1.20:7411

@@ -611,6 +611,7 @@ impl Side {
 pub(crate) fn facts() -> HostFacts {
     let (backends, default) = single_claude();
     HostFacts {
+        config_error: None,
         home: Some(at("/home/pc")),
         temp_dirs: vec![at("/tmp")],
         backends,

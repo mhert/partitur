@@ -204,18 +204,25 @@ fn connect(to: HostAddress, machine: &MachinePorts, sinks: &Sinks) -> anyhow::Re
 /// The start goes on with the built-in one, and whoever asks for it may show the error, as the
 /// settings dialog does.
 pub(crate) fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
-    let loaded = Config::load(path).and_then(|config| {
-        let layer = global_settings(&config, path)?;
-        hosts(&config, path)?;
-        Ok((config, layer))
-    });
-    match loaded {
+    match usable_config(path) {
         Ok((config, layer)) => (config, layer, None),
         Err(error) => {
             tracing::error!(error = %chain(&error), "the configuration cannot be used, so the built-in one runs");
             (Config::builtin(), SettingsLayer::default(), Some(error))
         }
     }
+}
+
+/// The configuration `path` holds and the global settings layer it sets.
+///
+/// # Errors
+///
+/// Fails when the file cannot be read or holds anything that cannot be used.
+pub(crate) fn usable_config(path: &Path) -> Result<(Config, SettingsLayer), ConfigError> {
+    let config = Config::load(path)?;
+    let layer = global_settings(&config, path)?;
+    hosts(&config, path)?;
+    Ok((config, layer))
 }
 
 /// `error` and each error that caused it, joined by colons.

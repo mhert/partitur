@@ -5,11 +5,14 @@
 //! with `nohup`. It opens no window and has no app: the Partitur that connects has both, and keeps the
 //! projects and the conversations. Each connection gets adapters of its own, started by
 //! [`machine`], which end with it. `config.toml` is read anew for each, so a changed one applies
-//! from the next connection on. One that cannot be used is logged, and the built-in
-//! configuration takes its place.
+//! from the next connection on. One that cannot be used is logged, the built-in configuration takes
+//! its place, and the laptop is told why.
 //!
-//! It listens in the network, on every IPv4 address of this computer unless it is given one, so
-//! anybody there can knock. It lets in the laptops that were paired with it and nobody else. Which
+//! It listens in the network: where the command line says, else on what `listen` in the table
+//! `serve` of `config.toml` names, else on every IPv4 address of this computer. The file is read for
+//! that once, at the start, and only when the command line names no address. One that cannot be used
+//! stops the start then, so that nobody is served on an address the user did not mean. Anybody in the
+//! network can knock. It lets in the laptops that were paired with it and nobody else. Which
 //! these are, and the identity the laptops know this computer by, is in the files of [`HostFiles`].
 //! One that cannot be read stops the start.
 //!
@@ -31,7 +34,7 @@
 
 use std::future::Future;
 use std::io::{self, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -41,37 +44,45 @@ use std::time::Duration;
 
 use anyhow::Context;
 use futures::channel::mpsc::unbounded;
-use partitur_core::Version;
+use partitur_config::ConfigError;
+use partitur_core::{HostFacts, Version};
 use partitur_process::ProcessEnv;
 use partitur_remote::{
-    Access, Certificate, HostPorts, Hosting, LaptopName, PairingCode, PairingRecords, RecordsError,
-    Server, Sinks,
+    Access, Certificate, DEFAULT_PORT, HostPorts, Hosting, LaptopName, PairingCode, PairingRecords,
+    RecordsError, Server, Sinks,
 };
 use partitur_store::StatePaths;
 
-use crate::compose::{chain, load_config};
+use crate::compose::{chain, load_config, usable_config};
 use crate::machine::{self, MachineError, MachineSetup};
 use crate::pairings::{HostFiles, PairingsError};
+
+/// Where the program listens unless it is told another address: on every IPv4 address of this
+/// computer.
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT);
 
 /// How long the [`Follower`] waits between two looks at the files.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Serves this computer's agents on `listen` until the process is asked to stop, and returns once
-/// they have ended. The agents are those `config_file` names and run in `process_env`, which may
-/// still be pending; `exe` is the running executable, as [`MachineSetup`] has it.
+/// Serves this computer's agents until the process is asked to stop, and returns once they have
+/// ended. It listens on `listen`, or else where [`where_to_listen`] says. The agents are those
+/// `config_file` names and run in `process_env`, which may still be pending; `exe` is the running
+/// executable, as [`MachineSetup`] has it.
 ///
 /// # Errors
 ///
-/// Fails when another `serve` runs on `data_dir`, when the identity or a paired laptop cannot be read
-/// from there, when the signals cannot be listened for, when `listen` cannot be listened on, when a
-/// thread cannot be started, and when standard output is closed.
+/// Fails when no address is given and `config_file` cannot be used, when another `serve` runs on
+/// `data_dir`, when the identity or a paired laptop cannot be read from there, when the signals
+/// cannot be listened for, when the address cannot be listened on, when a thread cannot be started,
+/// and when standard output is closed.
 pub(crate) fn serve(
-    listen: SocketAddr,
+    listen: Option<SocketAddr>,
     config_file: PathBuf,
     data_dir: &Path,
     process_env: ProcessEnv,
     exe: Option<PathBuf>,
 ) -> anyhow::Result<()> {
+    let listen = where_to_listen(listen, &config_file)?;
     let files = HostFiles::under(data_dir);
     // Before anything else is written there, since this makes the folder for the user alone. Held
     // until the last agent has ended.
@@ -105,10 +116,28 @@ pub(crate) fn serve(
         .context("failed to say where the program listens")?;
     runtime.block_on(stopped);
     tracing::info!("asked to stop");
+    // Whoever started it may be gone, which must not keep it from ending in order.
+    let _ = writeln!(io::stdout(), "Ending the agents…");
     drop(follower);
     // Waits until every agent has ended.
     drop(server);
     Ok(())
+}
+
+/// `asked`, or else the address `config_file` names for this program, or else [`DEFAULT_LISTEN`].
+///
+/// # Errors
+///
+/// Fails when nothing was asked for and `config_file` cannot be used.
+fn where_to_listen(
+    asked: Option<SocketAddr>,
+    config_file: &Path,
+) -> Result<SocketAddr, ConfigError> {
+    if let Some(asked) = asked {
+        return Ok(asked);
+    }
+    let (config, _) = usable_config(config_file)?;
+    Ok(config.serve.listen.unwrap_or(DEFAULT_LISTEN))
 }
 
 /// The files of the pairings and what the server knows of them.
@@ -252,7 +281,7 @@ fn ports(
     exe: Option<&Path>,
 ) -> Result<HostPorts, MachineError> {
     // The settings a configuration sets for all projects are the laptop's own.
-    let (config, _, _) = load_config(config_file);
+    let (config, _, unusable) = load_config(config_file);
     let (backend, backend_events) = unbounded();
     let (git, git_events) = unbounded();
     let (files, files_events) = unbounded();
@@ -279,7 +308,10 @@ fn ports(
         files: machine.local.files,
         notes: machine.notes,
         html: machine.html,
-        facts: machine.facts,
+        facts: HostFacts {
+            config_error: unusable.map(|error| chain(&error)),
+            ..machine.facts
+        },
         backend_events,
         git_events,
         files_events,
@@ -362,6 +394,30 @@ mod tests {
         let mut names: Vec<_> = laptops.iter().map(|one| one.name.to_string()).collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn it_listens_where_it_is_told_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("config.toml");
+        let asked: SocketAddr = "127.0.0.1:1".parse().unwrap();
+        let everywhere = "0.0.0.0:7411".parse().unwrap();
+        assert_eq!(where_to_listen(Some(asked), &file).unwrap(), asked);
+        assert_eq!(where_to_listen(None, &file).unwrap(), everywhere);
+
+        fs::write(&file, "[serve]\nlisten = \"127.0.0.1:2\"\n").unwrap();
+        assert_eq!(where_to_listen(Some(asked), &file).unwrap(), asked);
+        let configured = "127.0.0.1:2".parse().unwrap();
+        assert_eq!(where_to_listen(None, &file).unwrap(), configured);
+
+        fs::write(&file, "[backends.a]\ncommand = \"a\"\n").unwrap();
+        assert_eq!(where_to_listen(None, &file).unwrap(), everywhere);
+
+        for broken in ["a = ", "notify = [\"x\"]\n"] {
+            fs::write(&file, broken).unwrap();
+            assert_eq!(where_to_listen(Some(asked), &file).unwrap(), asked);
+            assert!(where_to_listen(None, &file).is_err(), "{broken}");
+        }
     }
 
     #[test]

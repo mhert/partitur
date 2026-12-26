@@ -113,6 +113,7 @@ pub(crate) fn start(setup: &MachineSetup<'_>, sinks: &Sinks) -> Result<MachinePo
             temp_dirs: both_spellings(std::env::temp_dir()),
             backends,
             default,
+            config_error: None,
         },
         notes,
         html,

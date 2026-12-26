@@ -715,6 +715,7 @@ fn plain_of(
     let folder = on(dir.path());
     if let Machine::Host(host) = folder.machine() {
         let facts = HostFacts {
+            config_error: None,
             home: None,
             temp_dirs: Vec::new(),
             backends: state.app.backends().to_vec(),

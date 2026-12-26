@@ -381,6 +381,7 @@ mod tests {
         })
         .await;
         assert_survives(Facts(HostFacts {
+            config_error: None,
             home: Some(at("/home/pc")),
             temp_dirs: vec![at("/tmp")],
             backends: Vec::new(),

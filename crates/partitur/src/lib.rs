@@ -38,8 +38,8 @@
 //!   again. Any other argument is a usage error with exit status 2.
 //! - `serve [--listen <address>]` serves this computer's agents, git and files to the Partiturs
 //!   that were paired with it ([`serve`]), without a window, until SIGINT, SIGTERM or SIGHUP. It
-//!   listens on every IPv4 address of this computer, or on the one that is given. It reads the
-//!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
+//!   listens on the address that is given, else on the one its configuration names, else on every
+//!   IPv4 address of this computer. It reads the user's configuration and writes only below the folder `serve` of the data folder, so it runs
 //!   beside a window, but only once on that folder. Started without a terminal it reads the login
 //!   shell's environment on Linux too. A release offers it on Linux alone: on macOS and
 //!   Windows it is a usage error there. The `orchestrate` example pairs with it and runs its
@@ -384,14 +384,15 @@ fn process_env(serves: bool) -> ProcessEnv {
     shell_env::start(asked)
 }
 
-/// Runs `partitur serve` on the user's folders, listening on `listen`, until it is asked to stop.
-fn start_serving(listen: SocketAddr) -> anyhow::Result<()> {
+/// Runs `partitur serve` on the user's folders until it is asked to stop. It listens on `listen`, or
+/// else where the configuration says.
+fn start_serving(listen: Option<SocketAddr>) -> anyhow::Result<()> {
     init_log();
     install_panic_hook(false);
     let process_env = process_env(true);
     let folders = Folders::open(false)?;
     let (config_file, data_dir) = (folders.config_file(), folders.data_dir());
-    tracing::info!(config = %config_file.display(), data = %data_dir.display(), listen = %listen, "serving");
+    tracing::info!(config = %config_file.display(), data = %data_dir.display(), "serving");
     serve::serve(
         listen,
         config_file,

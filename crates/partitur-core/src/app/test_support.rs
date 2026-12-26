@@ -528,6 +528,7 @@ pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
     app.apply_host_event(HostEvent::Connected {
         host: crate::testing::host("pc"),
         facts: HostFacts {
+            config_error: None,
             home: Some(on_pc("/home/pc")),
             temp_dirs: vec![on_pc("/scratch")],
             backends: backends

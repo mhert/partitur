@@ -77,6 +77,7 @@ fn ports(agent: AcpConfig) -> Result<HostPorts, AcpError> {
         notes,
         html,
         facts: HostFacts {
+            config_error: None,
             home: None,
             temp_dirs: Vec::new(),
             backends: vec![BackendInfo {

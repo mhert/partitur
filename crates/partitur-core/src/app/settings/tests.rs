@@ -339,6 +339,7 @@ fn pc() -> Machine {
 /// What `pc` offers: the backend `remote`, its home and its temporary folder.
 fn pc_facts() -> HostFacts {
     HostFacts {
+        config_error: None,
         home: Some(at_host("pc", "/home/pc")),
         temp_dirs: vec![at_host("pc", "/scratch")],
         backends: vec![backend("remote")],

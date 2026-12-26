@@ -143,6 +143,17 @@ impl Home {
         self.partitur(&["serve", "--listen", listen])
     }
 
+    /// `partitur serve` on this home, listening where the configuration says.
+    fn serve_as_configured(&self) -> Command {
+        self.partitur(&["serve"])
+    }
+
+    /// Writes `text` before what the configuration says.
+    fn configure(&self, text: &str) {
+        let config = fs::read_to_string(self.config_file()).unwrap();
+        fs::write(self.config_file(), format!("{text}\n{config}")).unwrap();
+    }
+
     /// The program with `args` on this home.
     fn partitur(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_partitur"));
@@ -195,21 +206,9 @@ impl Home {
         first.strip_prefix("Pairing code: ").unwrap().to_owned()
     }
 
-    /// What `partitur serve` says on an address it refuses. One that runs all the same is ended,
-    /// and the test fails.
+    /// What `partitur serve` says on an address it refuses.
     fn refused(&self, listen: &str) -> Output {
-        let mut program = self
-            .serve(listen)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if ended(&mut program).is_none() {
-            program.kill().unwrap();
-            program.wait().unwrap();
-            panic!("the program runs on {listen}");
-        }
-        program.wait_with_output().unwrap()
+        refused(self.serve(listen))
     }
 
     /// Every file in this home.
@@ -228,6 +227,22 @@ impl Home {
         collect(self.path(), &mut files);
         files
     }
+}
+
+/// What `program` says that refuses to start. One that runs all the same is ended, and the test
+/// fails.
+fn refused(mut program: Command) -> Output {
+    let mut program = program
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    if ended(&mut program).is_none() {
+        program.kill().unwrap();
+        program.wait().unwrap();
+        panic!("the program runs");
+    }
+    program.wait_with_output().unwrap()
 }
 
 /// Writes `text` to `path`. A program that runs finds the whole file or the one before.
@@ -390,6 +405,8 @@ struct Laptop {
     heard: UnboundedReceiver<HostEvent>,
     /// The names of the backends the host offers.
     backends: Vec<String>,
+    /// Why the configuration of the host cannot be used.
+    config_error: Option<String>,
 }
 
 impl Laptop {
@@ -422,6 +439,7 @@ impl Laptop {
             events,
             heard,
             backends: backends.collect(),
+            config_error: facts.config_error,
         })
     }
 
@@ -719,7 +737,49 @@ fn a_changed_configuration_applies_from_the_next_connection() {
 
     // One that cannot be used gives way to the built-in one.
     fs::write(home.config_file(), "a = ").unwrap();
-    assert_eq!(Laptop::connect(serving.host()).backends, ["claude"]);
+    let laptop = Laptop::connect(serving.host());
+    assert_eq!(laptop.backends, ["claude"]);
+    // The laptop is told why.
+    let error = laptop.config_error.unwrap();
+    let file = home.config_file();
+    assert!(error.contains(&file.display().to_string()), "{error}");
+
+    fs::write(&file, changed).unwrap();
+    assert_eq!(Laptop::connect(serving.host()).config_error, None);
+}
+
+#[test]
+fn it_listens_where_the_configuration_says() {
+    let home = Home::new();
+    home.configure("serve = { listen = \"127.0.0.1:0\" }");
+    let mut command = home.serve_as_configured();
+    command.stderr(File::create(home.path().join("log")).unwrap());
+
+    let serving = Serving::run(&home, command);
+
+    assert!(
+        serving.address.starts_with("127.0.0.1:"),
+        "{}",
+        serving.address
+    );
+    Laptop::connect(serving.host());
+}
+
+#[test]
+fn a_broken_configuration_stops_it_unless_an_address_is_given() {
+    let home = Home::new();
+    home.configure("serve = { listen = \"127.0.0.1:0\" }\nnotify = [\"x\"]");
+
+    let refused = refused(home.serve_as_configured());
+
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let said = String::from_utf8(refused.stderr).unwrap();
+    let file = home.config_file();
+    assert!(said.contains(&file.display().to_string()), "{said}");
+    // It has not touched its own folder either.
+    assert!(!home.serves().join("serve.lock").exists());
+    Laptop::connect(Serving::start(&home).host());
 }
 
 #[test]
@@ -876,6 +936,44 @@ fn a_signal_ends_it_and_its_agents() {
         assert!(status.success(), "{signal}: {status}");
         assert!(!alive(agent), "{signal}: the agent still runs");
     }
+}
+
+#[test]
+fn it_ends_although_an_agent_ignores_the_signal() {
+    let home = Home::new();
+    // What a shell ignores, the program it becomes ignores too.
+    let deaf = format!("trap '' TERM INT HUP\n{AGENT}");
+    fs::write(home.path().join("agent.sh"), deaf).unwrap();
+    let mut command = home.serve("127.0.0.1:0");
+    let said = File::create(home.path().join("said")).unwrap();
+    command.stderr(File::create(home.path().join("log")).unwrap());
+    let mut program = command.stdout(said).spawn().unwrap();
+    let said = || fs::read_to_string(home.path().join("said")).unwrap();
+    let serving = |program: Child| Serving {
+        address: said()
+            .trim()
+            .strip_prefix("listening on ")
+            .unwrap()
+            .to_owned(),
+        program,
+        identity: home.serves().join("identity.json"),
+        laptop: Arc::clone(&home.laptop),
+    };
+    until("the address", || {
+        said().ends_with('\n') || program.try_wait().unwrap().is_some()
+    });
+    let mut serving = serving(program);
+    let mut laptop = Laptop::connect(serving.host());
+    laptop.open(home.path());
+    let agent = fs::read_to_string(home.pid_file()).unwrap();
+    let agent = agent.trim();
+    assert!(alive(agent));
+
+    let status = serving.end("-TERM");
+
+    assert!(status.success(), "{status}");
+    assert!(!alive(agent), "the agent still runs");
+    assert!(said().ends_with("\nEnding the agents…\n"), "{}", said());
 }
 
 #[test]

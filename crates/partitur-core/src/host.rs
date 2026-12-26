@@ -29,6 +29,9 @@ pub struct HostFacts {
     pub backends: Vec<BackendInfo>,
     /// The one of `backends` new sessions run on there.
     pub default: BackendId,
+    /// Why the configuration there cannot be used, if it cannot. `backends` are the built-in ones
+    /// then.
+    pub config_error: Option<String>,
 }
 
 impl HostFacts {
@@ -43,6 +46,7 @@ impl HostFacts {
     ///     temp_dirs: vec![MachinePath::local("/tmp")],
     ///     backends: Vec::new(),
     ///     default: BackendId::try_from("claude")?,
+    ///     config_error: None,
     /// };
     /// let pc = Machine::Host(HostId::try_from("pc")?);
     /// let facts = told.placed_on(&pc);
@@ -107,6 +111,7 @@ mod tests {
                 command: "claude-agent-acp".into(),
             }],
             default: BackendId::trusted("claude"),
+            config_error: None,
         }
     }
 
@@ -116,7 +121,7 @@ mod tests {
 
         assert_eq!(
             text,
-            r#"{"home":"/home/pc","temp_dirs":["/tmp","/private/tmp"],"backends":[{"id":"claude","name":"Claude","command":"claude-agent-acp"}],"default":"claude"}"#
+            r#"{"home":"/home/pc","temp_dirs":["/tmp","/private/tmp"],"backends":[{"id":"claude","name":"Claude","command":"claude-agent-acp"}],"default":"claude","config_error":null}"#
         );
         let read: HostFacts = serde_json::from_str(&text).unwrap();
         assert_eq!(read, facts(|path| at(path)));

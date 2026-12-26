@@ -3,8 +3,8 @@
 //! first frame. `import --claude` imports the sessions of the configured Claude Code accounts
 //! (see [`crate::import`]) and `import --claude --dry-run` only prints what it would do; the two
 //! flags after `import` may come in either order, and `--claude`, the source, is required.
-//! `serve` serves this computer's agents to another Partitur (see [`crate::serve`]), on
-//! `0.0.0.0:7411` or the IP address and port after `--listen`. `pair` offers a code that lets
+//! `serve` serves this computer's agents to another Partitur (see [`crate::serve`]), on the IP
+//! address and port after `--listen` or, without it, where the configuration says. `pair` offers a code that lets
 //! another computer pair with this one, `paired` lists the computers that are paired and `unpair
 //! <name>` removes one (see [`crate::pairing_commands`]). Linux and the development builds of every
 //! platform offer `serve`, `pair`, `paired` and `unpair` ([`offers_serve`]): to any other build they
@@ -23,15 +23,11 @@
 //! the session stops. Everything after the `--` belongs to the program.
 
 use std::ffi::OsString;
-use std::net::{AddrParseError, IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{AddrParseError, SocketAddr};
 use std::path::PathBuf;
 
 use partitur_iced::Run;
-use partitur_remote::{DEFAULT_PORT, InvalidName, LaptopName};
-
-/// Where `serve` listens unless `--listen` names another address: on every IPv4 address of this
-/// computer.
-const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT);
+use partitur_remote::{InvalidName, LaptopName};
 
 /// What the command line asks the binary to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,8 +46,8 @@ pub enum Command {
     },
     /// Serve this computer's agents to another Partitur until the process is told to stop.
     Serve {
-        /// Where it listens.
-        listen: SocketAddr,
+        /// Where it listens, if the command line says so.
+        listen: Option<SocketAddr>,
     },
     /// Offer a code that lets another computer pair with this one, print it and exit.
     Pair,
@@ -213,9 +209,7 @@ fn import(args: impl Iterator<Item = OsString>, word: OsString) -> Result<Comman
 fn serve(mut args: impl Iterator<Item = OsString>) -> Result<Command, Problem> {
     let address = match args.next() {
         None => {
-            return Ok(Command::Serve {
-                listen: DEFAULT_LISTEN,
-            });
+            return Ok(Command::Serve { listen: None });
         }
         Some(flag) if flag == "--listen" => {
             let address = args.next().ok_or(Problem::Unknown(flag))?;
@@ -227,7 +221,9 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> Result<Command, Problem> {
         return Err(Problem::Unknown(extra));
     }
     match address.parse() {
-        Ok(listen) => Ok(Command::Serve { listen }),
+        Ok(listen) => Ok(Command::Serve {
+            listen: Some(listen),
+        }),
         Err(error) => Err(Problem::Address { address, error }),
     }
 }
@@ -572,13 +568,8 @@ mod tests {
     }
 
     #[test]
-    fn serve_listens_on_every_address_by_default() {
-        assert_eq!(
-            serve(&[]),
-            Ok(Command::Serve {
-                listen: "0.0.0.0:7411".parse().unwrap()
-            })
-        );
+    fn serve_without_listen_leaves_it_open() {
+        assert_eq!(serve(&[]), Ok(Command::Serve { listen: None }));
     }
 
     #[test]
@@ -593,7 +584,7 @@ mod tests {
             assert_eq!(
                 serve(&["--listen", address]),
                 Ok(Command::Serve {
-                    listen: address.parse().unwrap()
+                    listen: Some(address.parse().unwrap())
                 })
             );
         }
