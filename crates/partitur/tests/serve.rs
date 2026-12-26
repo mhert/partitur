@@ -26,7 +26,7 @@ use partitur_core::{
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
 use partitur_remote::{
-    Certificate, HostAddress, Identity, NotLoopback, PairingCode, RemoteHost, Sinks,
+    Certificate, HostAddress, Identity, NotLoopback, PairError, PairingCode, RemoteHost, Sinks,
 };
 use partitur_store::{DataLock, StatePaths};
 use tempfile::TempDir;
@@ -320,7 +320,7 @@ fn read_until(from: impl Read + Send + 'static, last: &'static str) -> Vec<Strin
 }
 
 /// Waits until `done` holds; the test fails when it does not in time.
-fn until(what: &str, done: impl Fn() -> bool) {
+fn until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + LIMIT;
     while !done() {
         assert!(Instant::now() < deadline, "{what}: not in time");
@@ -508,6 +508,54 @@ fn it_says_once_which_file_it_cannot_read() {
     assert_eq!((lines(&laptop), lines(&code)), (1, 1));
 }
 
+/// What the file of an offered `code` holds, which is valid for five minutes more.
+fn offer(code: &PairingCode) -> String {
+    let until_then = SystemTime::now() + Duration::from_mins(5);
+    let until_then = until_then.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    serde_json::json!({ "code": code.to_string(), "until": until_then.as_secs() }).to_string()
+}
+
+#[test]
+fn a_code_pairs_a_laptop_for_good() {
+    let home = Home::without_a_laptop();
+    let mut serving = Serving::start(&home);
+    let code = PairingCode::generate().unwrap();
+    let file = home.serves().join("code.json");
+    replace(&file, &offer(&code));
+    let pairs = || {
+        let host = serving.host();
+        let name = "my laptop".parse().unwrap();
+        partitur_remote::pair(host.address, &home.laptop, &code, &name)
+    };
+
+    let mut paired = None;
+    until("the offer", || match pairs() {
+        // The program has not seen the file yet.
+        Err(PairError::NoCode) => false,
+        done => {
+            paired = Some(done.unwrap());
+            true
+        }
+    });
+
+    assert!(paired.unwrap() == serving.host().certificate);
+    assert!(!file.exists());
+    let laptop = fs::read_to_string(home.laptop_file()).unwrap();
+    let laptop: serde_json::Value = serde_json::from_str(&laptop).unwrap();
+    assert_eq!(laptop["name"], "my laptop");
+    // At once, without a look at the files.
+    Laptop::connect(serving.host());
+    let again = pairs().unwrap_err();
+    assert!(matches!(again, PairError::NoCode), "{again:?}");
+    serving.end("-TERM");
+    let serving = Serving::start(&home);
+    Laptop::connect(serving.host());
+    let log = home.log();
+    for text in [code.to_string(), code.to_string().replace('-', "")] {
+        assert!(!log.contains(&text), "{log}");
+    }
+}
+
 /// Whether a stranger gets through the handshake is up to the code. The stranger is told the same
 /// either way, so the log has to tell.
 #[test]
@@ -542,17 +590,14 @@ fn a_stranger_gets_through_the_handshake_only_while_a_code_is_offered() {
     assert!(!gets_through());
 
     let file = home.serves().join("code.json");
-    let code = PairingCode::generate().unwrap().to_string();
-    let until_then = SystemTime::now() + Duration::from_mins(5);
-    let until_then = until_then.duration_since(SystemTime::UNIX_EPOCH).unwrap();
-    let offer = serde_json::json!({ "code": code, "until": until_then.as_secs() });
-    replace(&file, &offer.to_string());
+    let offer = offer(&PairingCode::generate().unwrap());
+    replace(&file, &offer);
     until("the offer", gets_through);
 
     replace(&file, "{");
     until("the end of a damaged offer", || !gets_through());
 
-    replace(&file, &offer.to_string());
+    replace(&file, &offer);
     until("the offer again", gets_through);
 
     fs::remove_file(&file).unwrap();

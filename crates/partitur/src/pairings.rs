@@ -256,7 +256,6 @@ impl HostFiles {
     ///
     /// Fails as [`laptops`](Self::laptops) does, when the file cannot be written, and with
     /// [`PairingsError::Busy`] when another change does not end.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no laptop pairs yet"))]
     pub(crate) fn remember(
         &self,
         name: &LaptopName,
@@ -336,7 +335,6 @@ impl HostFiles {
     ///
     /// Fails as [`offer`](Self::offer) does, when the file cannot be removed, and with
     /// [`PairingsError::Busy`] when another change does not end.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no code is spent yet"))]
     pub(crate) fn withdraw(&self, code: &PairingCode) -> Result<(), PairingsError> {
         let _turn = self.folder.turn()?;
         let offer = self.offer()?;

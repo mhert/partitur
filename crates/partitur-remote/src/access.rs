@@ -267,10 +267,6 @@ impl Access {
     ///
     /// Returns [`Refused::NoCode`] when no code is valid at `now`, whatever the proof, and
     /// [`Refused::WrongCode`] when the proof is wrong, which costs the code a guess.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing pairs two computers yet")
-    )]
     pub(crate) fn claim(
         &self,
         binding: &Binding,
@@ -324,10 +320,6 @@ fn have_the_same(one: &[PairedLaptop], other: &[PairedLaptop]) -> bool {
 
 /// What a laptop gets that proved to know the code.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "nothing pairs two computers yet")
-)]
 pub(crate) struct Claimed {
     /// The code, which is spent now.
     pub(crate) code: PairingCode,
@@ -337,10 +329,6 @@ pub(crate) struct Claimed {
 
 /// Why a claim was refused.
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "nothing pairs two computers yet")
-)]
 pub(crate) enum Refused {
     /// No code is valid: none was offered, or it is over or spent.
     NoCode,

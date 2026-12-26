@@ -3,13 +3,14 @@
 //!
 //! [`Server`] listens on a thread of its own. Who is there is checked in the TLS handshake, and once
 //! more before the host says anything: while a code is valid, a laptop that is not paired gets
-//! through the handshake too, and is told nothing but [`NOT_PAIRED`]. A laptop that is not paired
-//! any more loses its connection at once, whatever it is doing.
+//! through the handshake too, and can do nothing but [pair](pairing). Asked for anything else, the
+//! host says nothing but [`NOT_PAIRED`]. A laptop that is not paired any more loses its connection
+//! at once, whatever it is doing.
 //!
-//! A connection is arriving until its laptop is greeted. Only a few may arrive at the same time,
-//! each has a limited time for it and may send little meanwhile, and none is begun before the
-//! sender has shown that its address is its own. So whoever is not paired can keep others from
-//! arriving for a moment, but costs those who are connected nothing.
+//! A connection is arriving until its laptop is greeted, and one to pair over until it ends. Only a
+//! few may arrive at the same time, each has a limited time for it and may send little meanwhile,
+//! and none is begun before the sender has shown that its address is its own. So whoever is not
+//! paired can keep others from arriving for a moment, but costs those who are connected nothing.
 //!
 //! Each laptop that was greeted gets a set of
 //! adapters of its own, [`HostPorts`], so two laptops see nothing of each other. The control
@@ -27,6 +28,7 @@
 //! adapters are dropped, which ends the agents. Nothing is kept for a laptop that comes back.
 
 mod ended;
+mod pairing;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -63,6 +65,7 @@ use crate::hello::greet;
 use crate::identity::{Certificate, Identity};
 use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
 use ended::Ended;
+pub use pairing::{PairingRecords, RecordsError};
 use session::HostedSession;
 
 /// The name of the thread the connections are served on.
@@ -102,7 +105,6 @@ pub struct HostPorts {
 }
 
 /// What a host listens with.
-#[derive(Debug)]
 pub struct Hosting {
     /// Where it listens.
     pub listen: LoopbackAddr,
@@ -110,6 +112,8 @@ pub struct Hosting {
     pub identity: Identity,
     /// Whom it lets in. What changes there applies at once, also to who is connected.
     pub access: Access,
+    /// Keeps whom it was paired with. Has to let `access` learn them.
+    pub records: Arc<dyn PairingRecords>,
     /// The version of Partitur it runs, which its laptops have to run too.
     pub version: Version,
 }
@@ -117,7 +121,8 @@ pub struct Hosting {
 /// What bounds a connection.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
-    /// How long a laptop has until its hello is done, the handshake included.
+    /// How long a laptop has until its hello is done, or its part of a pairing, the handshake
+    /// included.
     hello: Duration,
     /// How many laptops may be on their way to that at the same time.
     arriving: usize,
@@ -137,8 +142,11 @@ impl Default for Limits {
 
 /// What every connection is served with.
 struct Host {
+    /// The one that this host shows, which the proofs of a pairing are bound to.
+    certificate: Certificate,
     version: Version,
     access: Access,
+    records: Arc<dyn PairingRecords>,
     limits: Limits,
     /// Makes the adapters of one connection. It may take long.
     ports: Box<dyn Fn() -> Result<HostPorts, Ended> + Send + Sync>,
@@ -188,6 +196,7 @@ impl Server {
             listen,
             identity,
             access,
+            records,
             version,
         } = hosting;
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -203,8 +212,10 @@ impl Server {
             .local_addr()
             .map_err(|error| ServeError::Listen { address, error })?;
         let host = Host {
+            certificate: identity.certificate().clone(),
             version,
             access,
+            records,
             limits,
             ports: Box::new(move || ports().map_err(|error| Ended::Ports(Box::new(error)))),
         };
@@ -277,7 +288,7 @@ fn admit(incoming: Incoming, places: &Arc<Semaphore>) -> Option<(Incoming, Owned
 }
 
 /// Finishes the handshake of one laptop and serves it until its connection ends. It holds its
-/// `place` among the arriving until it has said hello.
+/// `place` among the arriving until it has said hello, or to the end when it came to pair.
 async fn serve(incoming: Incoming, place: OwnedSemaphorePermit, host: Arc<Host>) {
     let laptop = incoming.remote_address();
     let deadline = Instant::now() + host.limits.hello;
@@ -291,9 +302,10 @@ async fn serve(incoming: Incoming, place: OwnedSemaphorePermit, host: Arc<Host>)
         }
     };
     match Protocol::of(&connection) {
-        Some(Protocol::Work) => work(connection, place, deadline, &host).await,
-        // Nothing pairs two computers yet.
-        Some(Protocol::Pairing) | None => connection.close(NOT_PAIRED, b""),
+        Some(Protocol::Pairing) => pairing::pair(&connection, deadline, &host).await,
+        // The handshake fails without a protocol that both ends know, so there is always one. This
+        // is the way on which only a paired laptop gets anywhere.
+        Some(Protocol::Work) | None => work(connection, place, deadline, &host).await,
     }
 }
 

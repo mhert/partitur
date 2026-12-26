@@ -1,5 +1,6 @@
 //! The two certificate checks of the TLS handshake: a laptop lets in one host, and a host lets in
-//! the laptops that [`Access`] knows.
+//! the laptops that [`Access`] knows. A laptop that pairs knows no host yet and has a check of its
+//! own, in [`pairing`](crate::pairing).
 //!
 //! No authority vouches for a certificate here, so nothing in it is looked at: no name, no date
 //! and no issuer. Its bytes are compared with those that were remembered, and any other is refused
@@ -10,8 +11,8 @@
 //! of TLS 1.2 is always refused.
 //!
 //! While a code is valid, a host lets every laptop through the handshake that has the key of the
-//! certificate it shows, since one that wants to pair is not known yet. What such a laptop may do
-//! then is for the host to decide, which asks [`Access`] again.
+//! certificate it shows, since one that wants to pair is not known yet. All that the host does with
+//! such a laptop is to pair with it, and for anything else it asks [`Access`] again.
 
 use std::time::SystemTime;
 
@@ -156,7 +157,8 @@ fn refused() -> Error {
     CertificateError::ApplicationVerificationFailure.into()
 }
 
-fn only_tls13() -> Error {
+/// Why a signature of TLS 1.2 is refused.
+pub(crate) fn only_tls13() -> Error {
     PeerIncompatible::Tls13RequiredForQuic.into()
 }
 

@@ -1,6 +1,6 @@
 //! What the tests of a connection share: two sides that are paired and joined over real loopback
-//! sockets, a laptop that speaks the messages itself, a host that serves in-memory ports, the app's
-//! channels, what the crate logs, and a limit on how long a test waits.
+//! sockets, a laptop that speaks the messages itself, a host that serves in-memory ports and keeps its
+//! pairings in memory, the app's channels, what the crate logs, and a limit on how long a test waits.
 #![allow(clippy::unwrap_used)]
 
 use std::future::pending;
@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -32,11 +32,14 @@ use tokio::time::timeout;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
-use crate::access::{Access, PairedLaptop};
-use crate::endpoint::{SERVER_NAME, client_endpoint, provider, server_endpoint, shown};
+use crate::access::{Access, LaptopName, PairedLaptop, PairingOffer};
+use crate::code::PairingCode;
+use crate::endpoint::{
+    SERVER_NAME, client_endpoint, client_tls, connecting_with, provider, server_endpoint, shown,
+};
 use crate::frame::{MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
-use crate::host::{HostPorts, Hosting, Server};
+use crate::host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 use crate::identity::{Certificate, Identity};
 use crate::laptop::{HostAddress, Sinks};
 use crate::message::{Answer, Lane};
@@ -150,6 +153,94 @@ pub(crate) fn laptop_with(certificate: &Certificate) -> PairedLaptop {
     }
 }
 
+/// Offers a new code that is valid from now on.
+pub(crate) fn offer_a_code(access: &Access) -> PairingCode {
+    let code = PairingCode::generate().unwrap();
+    access.set_offer(Some(PairingOffer::starting(
+        code.clone(),
+        SystemTime::now(),
+    )));
+    code
+}
+
+/// What a host was told to keep.
+#[derive(Debug, Clone)]
+pub(crate) enum Kept {
+    /// A code that is spent.
+    Spent(PairingCode),
+    /// A laptop that is paired.
+    Laptop(PairedLaptop),
+}
+
+impl Kept {
+    pub(crate) fn is_spent(&self, code: &PairingCode) -> bool {
+        matches!(self, Self::Spent(spent) if spent.is_same(code))
+    }
+
+    pub(crate) fn is_laptop(&self, name: &str, certificate: &Certificate) -> bool {
+        matches!(self, Self::Laptop(laptop)
+            if laptop.name.to_string() == name && laptop.certificate == *certificate)
+    }
+}
+
+/// Is asked before anything is kept, and may block, fail or panic.
+type Hook = Box<dyn Fn(&Kept) -> Result<(), RecordsError> + Send>;
+
+/// Keeps the pairings of a host in memory and lets `access` learn the laptops.
+pub(crate) struct MemoryRecords {
+    access: Access,
+    kept: Mutex<Vec<Kept>>,
+    before: Mutex<Hook>,
+}
+
+impl MemoryRecords {
+    fn new(access: Access) -> Self {
+        Self {
+            access,
+            kept: Mutex::default(),
+            before: Mutex::new(Box::new(|_| Ok(()))),
+        }
+    }
+
+    /// Has `hook` asked from now on.
+    pub(crate) fn ask(&self, hook: impl Fn(&Kept) -> Result<(), RecordsError> + Send + 'static) {
+        *self.before.lock().unwrap() = Box::new(hook);
+    }
+
+    /// All that was kept, in the order of the calls.
+    pub(crate) fn kept(&self) -> Vec<Kept> {
+        self.kept.lock().unwrap().clone()
+    }
+
+    /// Empties what was kept.
+    pub(crate) fn forget_all(&self) {
+        self.kept.lock().unwrap().clear();
+    }
+
+    fn keep(&self, new: Kept) -> Result<(), RecordsError> {
+        let before = self.before.lock().unwrap_or_else(PoisonError::into_inner);
+        before(&new)?;
+        self.kept.lock().unwrap().push(new);
+        Ok(())
+    }
+}
+
+impl PairingRecords for MemoryRecords {
+    fn code_spent(&self, code: &PairingCode) -> Result<(), RecordsError> {
+        self.keep(Kept::Spent(code.clone()))
+    }
+
+    fn remember(&self, name: &LaptopName, certificate: &Certificate) -> Result<(), RecordsError> {
+        let laptop = PairedLaptop {
+            name: name.clone(),
+            certificate: certificate.clone(),
+        };
+        self.keep(Kept::Laptop(laptop.clone()))?;
+        self.access.learn(laptop);
+        Ok(())
+    }
+}
+
 /// What the laptop of a test needs to connect to a host it is paired with, and the test's hold on
 /// whom that host lets in.
 pub(crate) struct Keys {
@@ -158,6 +249,8 @@ pub(crate) struct Keys {
     /// The laptop's identity.
     pub(crate) laptop: Arc<Identity>,
     pub(crate) access: Access,
+    /// What the host was told to keep.
+    pub(crate) records: Arc<MemoryRecords>,
 }
 
 impl Keys {
@@ -186,11 +279,13 @@ pub(crate) fn hosting() -> (Hosting, Keys) {
         host: identity.certificate().clone(),
         laptop: Arc::new(laptop),
         access: access.clone(),
+        records: Arc::new(MemoryRecords::new(access.clone())),
     };
     let hosting = Hosting {
         listen: "127.0.0.1:0".parse().unwrap(),
         identity,
         access,
+        records: Arc::<MemoryRecords>::clone(&keys.records),
         version: VERSION.parse().unwrap(),
     };
     (hosting, keys)
@@ -265,6 +360,18 @@ impl TestLaptop {
     pub(crate) async fn connect(address: SocketAddr, keys: &Keys) -> Result<Self, ConnectionError> {
         let to = address.try_into().unwrap();
         let endpoint = client_endpoint(to, &keys.host, &keys.laptop).unwrap();
+        Self::through(&endpoint, address).await
+    }
+
+    /// Connects to the host at `address` as `identity`, to pair with it.
+    pub(crate) async fn pairing(
+        address: SocketAddr,
+        host: &Certificate,
+        identity: &Identity,
+    ) -> Result<Self, ConnectionError> {
+        let mut tls = client_tls(host, identity).unwrap();
+        tls.alpn_protocols = vec![b"partitur-pairing-1".to_vec()];
+        let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
         Self::through(&endpoint, address).await
     }
 

@@ -7,6 +7,9 @@
 //! messages, runs the commands on its own adapters and sends what they report. Both talk over one
 //! QUIC connection: a control stream, one stream per session, and one stream for each answer of
 //! git or of a file read. Every message is JSON behind its length.
+//!
+//! Each side lets in only those whose certificate it remembers. Two computers come to remember each
+//! other's with a code, which the host shows and the user types on the laptop.
 
 mod access;
 mod answer;
@@ -18,6 +21,7 @@ mod host;
 mod identity;
 mod laptop;
 mod message;
+mod pairing;
 mod reason;
 mod router;
 #[cfg(test)]
@@ -27,7 +31,8 @@ mod verify;
 pub use access::{Access, InvalidName, LaptopName, PairedLaptop, PairingOffer};
 pub use code::{MalformedCode, NoRandomness, PairingCode};
 pub use endpoint::{AddressError, ConnectError, LoopbackAddr, NotLoopback, ServeError};
-pub use host::{HostPorts, Hosting, Server};
+pub use host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 pub use identity::{Certificate, CertificateError, Fingerprint, FingerprintError, Identity};
 pub use laptop::{HostAddress, RemoteHost, Sinks};
+pub use pairing::{PairError, pair};
 pub use router::{LocalPorts, Routed, route};

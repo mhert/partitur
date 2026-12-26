@@ -1,7 +1,7 @@
 //! How a message goes over a stream: a `u32` big-endian length, then that many bytes of JSON.
 //!
-//! Both ends name the most bytes a message may have, [`MAX_HELLO`] while they greet each other
-//! and [`MAX_MESSAGE`] after that. A longer one is not encoded, and its length alone is enough
+//! Both ends name the most bytes a message may have, [`MAX_HELLO`] while they greet each other,
+//! [`MAX_MESSAGE`] after that and [`MAX_PAIRING`] while they pair. A longer one is not encoded, and its length alone is enough
 //! to refuse it. Reading takes memory only as the bytes of a message arrive.
 
 use std::io;
@@ -16,6 +16,9 @@ pub(crate) const MAX_MESSAGE: u32 = 256 * 1024 * 1024;
 
 /// The most bytes of JSON a message may have during the hello.
 pub(crate) const MAX_HELLO: u32 = 64 * 1024;
+
+/// The most bytes of JSON a message may have when two sides pair, which do not know each other yet.
+pub(crate) const MAX_PAIRING: u32 = 1024;
 
 /// Why a message was not encoded or read.
 #[derive(Debug, Error)]
@@ -131,9 +134,10 @@ mod tests {
     }
 
     #[test]
-    fn a_message_has_at_most_256_mib_and_a_hello_64_kib() {
+    fn a_message_has_at_most_256_mib_a_hello_64_kib_and_one_that_pairs_1_kib() {
         assert_eq!(MAX_MESSAGE, 268_435_456);
         assert_eq!(MAX_HELLO, 65_536);
+        assert_eq!(MAX_PAIRING, 1024);
     }
 
     #[tokio::test]

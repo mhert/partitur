@@ -12,6 +12,11 @@
 //! identity the laptops know this computer by, is in the files of [`HostFiles`]. One that cannot be
 //! read stops the start.
 //!
+//! A laptop that proves to know the offered code is paired while the program runs: the code is
+//! withdrawn, the laptop gets a file, and from then on it is let in. When the code cannot be
+//! withdrawn, nobody is paired, and the code stays spent for as long as the program runs. After a
+//! restart it would be valid again, until it is too old.
+//!
 //! While it runs, a thread of its own, the [`Follower`], looks at the paired laptops and the offered
 //! code every second, since other programs change them. A laptop that was added is let in from then
 //! on, and one that was removed loses its connection. A laptop's file that cannot be read lets
@@ -29,7 +34,7 @@ use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -37,7 +42,10 @@ use anyhow::Context;
 use futures::channel::mpsc::unbounded;
 use partitur_core::Version;
 use partitur_process::ProcessEnv;
-use partitur_remote::{Access, HostPorts, Hosting, LoopbackAddr, Server, Sinks};
+use partitur_remote::{
+    Access, Certificate, HostPorts, Hosting, LaptopName, LoopbackAddr, PairingCode, PairingRecords,
+    RecordsError, Server, Sinks,
+};
 use partitur_store::StatePaths;
 
 use crate::compose::{chain, load_config};
@@ -77,16 +85,18 @@ pub(crate) fn serve(
         asked_to_stop().context("failed to listen for the signals that end the program")?
     };
     let access = Access::new(files.laptops()?);
+    let identity = files.identity()?;
+    let paths = StatePaths::under(files.folder());
+    let pairings = Arc::new(Pairings::new(files, access.clone()));
     let hosting = Hosting {
         listen,
-        identity: files.identity()?,
-        access: access.clone(),
+        identity,
+        access,
+        records: Arc::<Pairings>::clone(&pairings),
         version: Version::parse(env!("CARGO_PKG_VERSION"))?,
     };
-    let paths = StatePaths::under(files.folder());
     let ports = move || ports(&config_file, &paths, &process_env, exe.as_deref());
     let server = Server::start(hosting, ports)?;
-    let pairings = Pairings::new(files, access);
     // Declared after the server, so that it ends first also when the rest fails.
     let follower = Follower::start(LOOK_EVERY, move || pairings.look())
         .context("failed to start the thread that follows the pairings")?;
@@ -105,9 +115,9 @@ pub(crate) fn serve(
 struct Pairings {
     files: HostFiles,
     access: Access,
-    /// Held from reading the files until `access` was told what they say. Whoever writes a laptop
-    /// and lets `access` learn it while the server runs has to hold it for both, or a list that was
-    /// read just before removes the laptop again.
+    /// Held from reading the files until `access` was told what they say, and from writing a laptop
+    /// until `access` has learned it. Otherwise a list that was read just before would remove the
+    /// laptop again.
     turn: Mutex<Troubles>,
 }
 
@@ -128,10 +138,15 @@ impl Pairings {
         }
     }
 
+    /// Waits until nobody else reads the files for `access` or pairs a laptop.
+    fn turn(&self) -> MutexGuard<'_, Troubles> {
+        // What a panic left there is only what the log says.
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Reads the files and tells `access` what they say, as the module doc has it.
     fn look(&self) {
-        // What a panic left there is only what the log says.
-        let mut troubles = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut troubles = self.turn();
         let (laptops, unread) = match self.files.laptops() {
             Ok(laptops) => (laptops, None),
             Err(error) => {
@@ -152,6 +167,22 @@ impl Pairings {
         if let Some(error) = troubles.code.news(unread.as_ref()) {
             tracing::error!(%error, "the offered code cannot be read, so none is valid");
         }
+    }
+}
+
+/// What the server has kept when a laptop pairs.
+impl PairingRecords for Pairings {
+    /// Needs no turn: a look that has read the offer just before tells `access` of a code that it
+    /// knows to be spent.
+    fn code_spent(&self, code: &PairingCode) -> Result<(), RecordsError> {
+        self.files.withdraw(code).map_err(RecordsError::new)
+    }
+
+    fn remember(&self, name: &LaptopName, certificate: &Certificate) -> Result<(), RecordsError> {
+        let _turn = self.turn();
+        let laptop = self.files.remember(name, certificate);
+        self.access.learn(laptop.map_err(RecordsError::new)?);
+        Ok(())
     }
 }
 
@@ -293,10 +324,10 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use std::fs;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::SystemTime;
 
-    use partitur_remote::{Identity, PairedLaptop};
+    use partitur_remote::{Identity, PairedLaptop, PairingOffer};
     use tempfile::TempDir;
 
     use super::*;
@@ -369,6 +400,95 @@ mod tests {
         fs::write(&file, content).unwrap();
         pairings.look();
         assert_eq!(known(&pairings), ["damaged", "new", "whole"]);
+    }
+
+    /// A list that was read just before the laptop was written must not remove it again.
+    #[test]
+    fn a_laptop_stays_paired_while_the_files_are_read() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let pairings = pairings(&data_dir);
+        let (looks, done) = (AtomicUsize::new(0), AtomicBool::new(false));
+
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    pairings.look();
+                    looks.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            let stayed = (0..200).all(|_| {
+                let laptop = Identity::generate().unwrap();
+                let name = "laptop".parse().unwrap();
+                PairingRecords::remember(&pairings, &name, laptop.certificate()).unwrap();
+                let is_known = || {
+                    let known = pairings.access.laptops();
+                    known
+                        .iter()
+                        .any(|one| one.certificate == *laptop.certificate())
+                };
+                // Until the look that was under way has said what it read.
+                let looked = looks.load(Ordering::SeqCst);
+                let mut known = is_known();
+                while known && looks.load(Ordering::SeqCst) == looked {
+                    known = is_known();
+                }
+                known && is_known()
+            });
+            // Before anything can fail, or the other thread would go on for ever.
+            done.store(true, Ordering::SeqCst);
+            assert!(stayed);
+        });
+
+        assert_eq!(pairings.files.laptops().unwrap().len(), 200);
+    }
+
+    #[test]
+    fn a_laptop_that_cannot_be_written_is_not_let_in() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let pairings = pairings(&data_dir);
+        let damaged = remember(&pairings, "damaged");
+        let file = file_of(&pairings, &damaged);
+        fs::write(&file, "{").unwrap();
+        let laptop = Identity::generate().unwrap();
+        let name = "laptop".parse().unwrap();
+
+        let error = PairingRecords::remember(&pairings, &name, laptop.certificate()).unwrap_err();
+
+        assert_eq!(
+            chain(&error),
+            format!(
+                "the pairing cannot be kept: {} is damaged: it is not what Partitur writes there",
+                file.display()
+            )
+        );
+        assert_eq!(known(&pairings), [""; 0]);
+    }
+
+    #[test]
+    fn a_spent_code_is_withdrawn_and_no_other() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let pairings = pairings(&data_dir);
+        let (spent, newer) = (
+            PairingCode::generate().unwrap(),
+            PairingCode::generate().unwrap(),
+        );
+        let offer = |code: &PairingCode| {
+            let offer = PairingOffer::starting(code.clone(), SystemTime::now());
+            pairings.files.set_offer(&offer).unwrap();
+        };
+
+        offer(&spent);
+        pairings.code_spent(&spent).unwrap();
+        assert!(pairings.files.offer().unwrap().is_none());
+
+        offer(&newer);
+        pairings.code_spent(&spent).unwrap();
+        let left = pairings.files.offer().unwrap().unwrap();
+        assert!(left.code.is_same(&newer));
+
+        fs::write(pairings.files.folder().join("code.json"), "{").unwrap();
+        let error = pairings.code_spent(&newer).unwrap_err();
+        assert!(chain(&error).starts_with("the pairing cannot be kept: "));
     }
 
     #[test]

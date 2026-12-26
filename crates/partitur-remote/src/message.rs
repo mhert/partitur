@@ -6,6 +6,10 @@
 //! and [`SessionReport`]s the other. The [`Answer`] to a request of git or of the files comes
 //! alone on a stream of its own.
 //!
+//! Two sides that pair, on a connection of its own, send each other [`PairingToHost`] and
+//! [`PairingToLaptop`] and nothing else. They may run different versions, so what these look like
+//! as JSON changes only with the number in the name of that connection's protocol.
+//!
 //! A path travels as its bare text and is read as the reading machine's own. A variant the reader
 //! does not know makes its message unreadable; it is never skipped.
 
@@ -18,6 +22,8 @@ use partitur_core::{
     SessionSetup, ToolAnswer,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::code::Proof;
 
 /// The first message of either side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +172,47 @@ pub(crate) enum Answer {
     Git(GitEvent),
     /// The files' event.
     Files(FilesEvent),
+}
+
+/// What a laptop sends to pair, in this order.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum PairingToHost {
+    /// The laptop knows the code.
+    LaptopProves {
+        /// What shows it.
+        proof: Proof,
+    },
+    /// What the laptop is called. It is text from another computer, which the host has to read as a
+    /// [`LaptopName`](crate::LaptopName).
+    LaptopIs {
+        /// The name.
+        name: String,
+    },
+}
+
+/// What a host answers a laptop that pairs.
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) enum PairingToLaptop {
+    /// The code was right, and the host knows it too.
+    HostProves {
+        /// What shows it.
+        proof: Proof,
+    },
+    /// The laptop is paired.
+    Remembered,
+    /// The laptop is not paired. Nothing comes after this.
+    Refused(PairingRefusal),
+}
+
+/// Why a host does not pair a laptop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum PairingRefusal {
+    /// The proof is not one for the code that is valid.
+    WrongCode,
+    /// No code is valid.
+    NoCode,
+    /// The host cannot keep the pairing.
+    NotRemembered,
 }
 
 /// The session `event` is about.
@@ -335,6 +382,49 @@ mod tests {
         }
         for answer in every_answer() {
             assert_survives(answer).await;
+        }
+    }
+
+    /// Other versions of Partitur read these too.
+    #[test]
+    fn the_messages_of_a_pairing_stay_as_they_are() {
+        fn json(message: &impl Serialize) -> String {
+            serde_json::to_string(message).unwrap()
+        }
+        let bytes = format!("[{}]", ["7"; 32].join(","));
+        let proof: Proof = serde_json::from_str(&bytes).unwrap();
+
+        let laptop_proves = PairingToHost::LaptopProves {
+            proof: proof.clone(),
+        };
+        let laptop_is = PairingToHost::LaptopIs {
+            name: "laptop".into(),
+        };
+        for (message, expected) in [
+            (
+                json(&laptop_proves),
+                format!(r#"{{"LaptopProves":{{"proof":{bytes}}}}}"#),
+            ),
+            (json(&laptop_is), r#"{"LaptopIs":{"name":"laptop"}}"#.into()),
+            (
+                json(&PairingToLaptop::HostProves { proof }),
+                format!(r#"{{"HostProves":{{"proof":{bytes}}}}}"#),
+            ),
+            (json(&PairingToLaptop::Remembered), r#""Remembered""#.into()),
+            (
+                json(&PairingToLaptop::Refused(PairingRefusal::WrongCode)),
+                r#"{"Refused":"WrongCode"}"#.into(),
+            ),
+            (
+                json(&PairingToLaptop::Refused(PairingRefusal::NoCode)),
+                r#"{"Refused":"NoCode"}"#.into(),
+            ),
+            (
+                json(&PairingToLaptop::Refused(PairingRefusal::NotRemembered)),
+                r#"{"Refused":"NotRemembered"}"#.into(),
+            ),
+        ] {
+            assert_eq!(message, expected);
         }
     }
 

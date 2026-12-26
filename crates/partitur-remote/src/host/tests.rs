@@ -4,7 +4,6 @@ use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Waker};
-use std::time::SystemTime;
 
 use partitur_core::testing::{Call, GitOp, at};
 use partitur_core::{
@@ -23,8 +22,6 @@ use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use thiserror::Error;
 
 use super::*;
-use crate::access::PairingOffer;
-use crate::code::PairingCode;
 use crate::endpoint::{
     SERVER_NAME, client_endpoint, client_tls, connecting_with, listening_with, provider,
     server_tls, shown,
@@ -32,8 +29,8 @@ use crate::endpoint::{
 use crate::hello::HelloError;
 use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{
-    Keys, Pair, Side, Stream, TestLaptop, accepted, capture_the_log, dropping, facts, hosting,
-    laptop_with, logged, pair, ports, until, within, without_its_key,
+    Keys, MemoryRecords, Pair, Side, Stream, TestLaptop, accepted, capture_the_log, dropping,
+    facts, hosting, laptop_with, logged, offer_a_code, pair, ports, until, within, without_its_key,
 };
 
 const VERSION: &str = "0.9.0";
@@ -917,9 +914,8 @@ async fn a_laptop_that_trusts_another_host_ends_nothing() {
     let mut host = TestHost::start();
     let (_, others) = hosting();
     let mistaken = Keys {
-        host: others.host,
         laptop: Arc::clone(&host.keys.laptop),
-        access: others.access,
+        ..others
     };
 
     let refused = TestLaptop::connect(host.server.address(), &mistaken).await;
@@ -1148,12 +1144,6 @@ fn strangers(keys: &Keys) -> Keys {
     }
 }
 
-/// Offers a code that is valid from now on.
-fn offer_a_code(access: &Access) {
-    let code = PairingCode::generate().unwrap();
-    access.set_offer(Some(PairingOffer::starting(code, SystemTime::now())));
-}
-
 /// Connects to the host at `address` with `keys`, once `change` was made to what TLS is told.
 async fn connect_with(
     address: SocketAddr,
@@ -1287,8 +1277,10 @@ async fn a_laptop_unpaired_before_its_hello_learns_nothing() {
     let laptop = TestLaptop { connection: laptop };
     let (told, mut made) = tokio::sync::mpsc::unbounded_channel();
     let serving = Arc::new(Host {
+        certificate: keys.host.clone(),
         version: VERSION.parse().unwrap(),
         access: keys.access.clone(),
+        records: Arc::<MemoryRecords>::clone(&keys.records),
         limits: Limits::default(),
         ports: Box::new(move || {
             told.send(()).unwrap();
@@ -1502,17 +1494,6 @@ async fn while_a_code_is_valid_a_stranger_can_only_pair() {
     assert_eq!(laptop.connection.stats().frame_rx.stream, 0);
     let fingerprint = stranger.laptop.certificate().fingerprint().to_string();
     until(|| !logged(&fingerprint).is_empty()).await;
-
-    // Nothing pairs yet, whoever asks for it.
-    for keys in [&stranger, &host.keys] {
-        let pairing = connect_with(address, keys, |tls| {
-            tls.alpn_protocols = vec![b"partitur-pairing-1".to_vec()];
-        });
-        let laptop = pairing.await.unwrap();
-        let closed = within(laptop.connection.closed()).await;
-        assert!(is_not_paired(&closed), "{closed:?}");
-        assert_eq!(laptop.connection.stats().frame_rx.stream, 0);
-    }
 
     host.keys.access.set_offer(None);
     let refused = ended(TestLaptop::connect(address, &stranger).await).await;

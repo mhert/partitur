@@ -7,14 +7,10 @@ use quinn::{ConnectError, ConnectionError, TransportErrorCode};
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use crate::endpoint::NOT_PAIRED;
+use crate::endpoint::{ACCESS_DENIED, refused_by_the_host};
 use crate::frame::FrameError;
 use crate::hello::{HelloError, versions_differ};
 use crate::reason::reason;
-
-/// The TLS alert `access_denied`, which a side ends the handshake with that refuses the other's
-/// certificate.
-const ACCESS_DENIED: u8 = 49;
 
 /// Why the connection to a host ended or was not made.
 #[derive(Debug, Error)]
@@ -64,12 +60,7 @@ impl Ended {
         let denied = TransportErrorCode::crypto(ACCESS_DENIED);
         match error {
             ConnectionError::TransportError(own) if own.code == denied => Self::OtherHost(address),
-            ConnectionError::ConnectionClosed(hosts) if hosts.error_code == denied => {
-                Self::NotPaired
-            }
-            ConnectionError::ApplicationClosed(hosts) if hosts.error_code == NOT_PAIRED => {
-                Self::NotPaired
-            }
+            hosts if refused_by_the_host(&hosts) => Self::NotPaired,
             other => Self::Gone(other),
         }
     }

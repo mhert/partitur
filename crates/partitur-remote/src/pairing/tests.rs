@@ -1,0 +1,641 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use std::net::UdpSocket;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use futures::StreamExt;
+use partitur_core::{HostEvent, HostId, HtmlOffer, ToolNotes};
+use quinn::{ConnectionClose, TransportErrorCode};
+use rustls::internal::msgs::codec::Codec;
+use rustls::sign::SingleCertAndKey;
+use tokio::io::copy;
+use tokio::task::{JoinHandle, spawn_blocking};
+
+use super::*;
+use crate::access::{PairedLaptop, PairingOffer};
+use crate::code::Proof;
+use crate::endpoint::{NOT_PAIRED, listening_with, server_endpoint, server_tls};
+use crate::laptop::{HostAddress, RemoteHost};
+use crate::test_support::{
+    Held, Stream, TestHost, TestLaptop, VERSION, accepted, hosting, offer_a_code, pair as joined,
+    sinks, within, without_its_key,
+};
+
+const NAME: &str = "my laptop";
+
+/// How long a laptop waits for a host that speaks the messages itself. A test that goes wrong ends
+/// only after that.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+const WRONG_CODE: &str =
+    r#"the pairing code is wrong; check it, or run "partitur pair" there again"#;
+
+const NO_CODE: &str = "no pairing code is valid there: it was used, is too old, or \
+                       \"partitur pair\" was not run; run \"partitur pair\" there";
+
+fn name() -> LaptopName {
+    NAME.parse().unwrap()
+}
+
+fn new_code() -> PairingCode {
+    PairingCode::generate().unwrap()
+}
+
+/// Pairs `laptop` with `host`, with the program's own limit.
+fn pair_with(
+    host: &TestHost,
+    laptop: &Identity,
+    code: &PairingCode,
+) -> Result<Certificate, PairError> {
+    pair(loopback(host.server.address()), laptop, code, &name())
+}
+
+fn loopback(address: SocketAddr) -> LoopbackAddr {
+    address.try_into().unwrap()
+}
+
+#[track_caller]
+fn assert_no_code(paired: Result<Certificate, PairError>) {
+    let error = paired.unwrap_err();
+    assert!(matches!(error, PairError::NoCode), "{error:?}");
+    assert_eq!(error.to_string(), NO_CODE);
+}
+
+/// Neither a laptop nobody knows, whom the host refuses in the handshake, nor one that it lets
+/// through finds a code.
+#[track_caller]
+fn assert_nobody_pairs(host: &TestHost, code: &PairingCode) {
+    let kept = host.keys.records.kept().len();
+    let stranger = Identity::generate().unwrap();
+    assert_no_code(pair_with(host, &stranger, code));
+    assert!(!host.keys.access.knows(stranger.certificate()));
+    assert_no_code(pair_with(host, &host.keys.laptop, code));
+    assert_eq!(host.keys.records.kept().len(), kept);
+}
+
+#[tokio::test]
+async fn a_code_pairs_two_computers() {
+    let host = TestHost::start();
+    host.keys.unpair();
+    let laptop = Identity::generate().unwrap();
+    let code = offer_a_code(&host.keys.access);
+
+    let certificate = pair_with(&host, &laptop, &code).unwrap();
+
+    assert_eq!(certificate, host.keys.host);
+    let kept = host.keys.records.kept();
+    assert!(
+        matches!(kept.as_slice(), [spent, paired]
+            if spent.is_spent(&code) && paired.is_laptop(NAME, laptop.certificate())),
+        "{kept:?}"
+    );
+    let (sinks, mut told) = sinks();
+    let to = HostAddress {
+        host: HostId::new("pc"),
+        address: loopback(host.server.address()),
+        certificate,
+        identity: Arc::new(laptop),
+    };
+    let (notes, html) = (ToolNotes::default(), HtmlOffer::default());
+    let version = VERSION.parse().unwrap();
+    let _remote = Held::new(RemoteHost::connect(to, version, notes, html, sinks).unwrap());
+    let heard = within(told.hosts.next()).await.unwrap();
+    assert!(matches!(heard, HostEvent::Connected { .. }), "{heard:?}");
+}
+
+#[test]
+fn a_wrong_code_pairs_nobody() {
+    let host = TestHost::start();
+    let laptop = Identity::generate().unwrap();
+    let code = offer_a_code(&host.keys.access);
+
+    let error = pair_with(&host, &laptop, &new_code()).unwrap_err();
+
+    assert!(matches!(error, PairError::WrongCode), "{error:?}");
+    assert_eq!(error.to_string(), WRONG_CODE);
+    assert!(host.keys.records.kept().is_empty());
+    assert!(!host.keys.access.knows(laptop.certificate()));
+    // The code is still good for whoever knows it.
+    pair_with(&host, &laptop, &code).unwrap();
+}
+
+#[test]
+fn the_sixth_attempt_finds_no_code() {
+    let host = TestHost::start();
+    let code = offer_a_code(&host.keys.access);
+    for _ in 0..5 {
+        let stranger = Identity::generate().unwrap();
+        let error = pair_with(&host, &stranger, &new_code()).unwrap_err();
+        assert!(matches!(error, PairError::WrongCode), "{error:?}");
+    }
+
+    assert_nobody_pairs(&host, &code);
+}
+
+#[test]
+fn an_expired_code_pairs_nobody() {
+    let host = TestHost::start();
+    let code = new_code();
+    let until = SystemTime::now() - Duration::from_secs(1);
+    let offer = PairingOffer {
+        code: code.clone(),
+        until,
+    };
+    host.keys.access.set_offer(Some(offer));
+
+    assert_nobody_pairs(&host, &code);
+}
+
+#[test]
+fn a_used_code_pairs_nobody() {
+    let host = TestHost::start();
+    let code = offer_a_code(&host.keys.access);
+    pair_with(&host, &Identity::generate().unwrap(), &code).unwrap();
+
+    assert_nobody_pairs(&host, &code);
+}
+
+#[test]
+fn a_paired_laptop_may_pair_again() {
+    let host = TestHost::start();
+    host.keys.unpair();
+    let laptop = Identity::generate().unwrap();
+    let address = loopback(host.server.address());
+    for name in ["old", "new"] {
+        let code = offer_a_code(&host.keys.access);
+
+        pair(address, &laptop, &code, &name.parse().unwrap()).unwrap();
+    }
+
+    let paired = PairedLaptop {
+        name: "new".parse().unwrap(),
+        certificate: laptop.certificate().clone(),
+    };
+    assert_eq!(host.keys.access.laptops(), [paired]);
+}
+
+#[test]
+fn pairing_works_inside_a_runtime() {
+    let host = TestHost::start();
+    let code = offer_a_code(&host.keys.access);
+    let certificate = host.keys.host.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let pairing = async move {
+        // It ends its own runtime both when it succeeds and when it cannot even begin.
+        let laptop = Identity::generate().unwrap();
+        let nowhere = "127.0.0.1:0".parse().unwrap();
+        let error = pair(nowhere, &laptop, &code, &name()).unwrap_err();
+        assert!(matches!(error, PairError::Address { .. }), "{error:?}");
+        assert_eq!(error.to_string(), "cannot connect to 127.0.0.1:0");
+        pair_with(&host, &laptop, &code).unwrap()
+    };
+
+    let paired = runtime.block_on(async { within(tokio::spawn(pairing)).await });
+    assert_eq!(paired.unwrap(), certificate);
+}
+
+/// A host's end that speaks the messages itself. It knows no code.
+struct FakeHost {
+    endpoint: Endpoint,
+    certificate: Certificate,
+}
+
+impl FakeHost {
+    fn start() -> Self {
+        let (hosting, keys) = hosting();
+        offer_a_code(&hosting.access);
+        let endpoint = server_endpoint(hosting.listen, &hosting.identity, hosting.access).unwrap();
+        Self {
+            endpoint,
+            certificate: keys.host,
+        }
+    }
+
+    fn address(&self) -> SocketAddr {
+        self.endpoint.local_addr().unwrap()
+    }
+
+    /// Lets `laptop` pair with this host with `code`, in the background.
+    fn paired_by(
+        &self,
+        laptop: &Arc<Identity>,
+        code: &PairingCode,
+        limit: Duration,
+    ) -> JoinHandle<Result<Certificate, PairError>> {
+        let address = loopback(self.address());
+        let (laptop, code) = (Arc::clone(laptop), code.clone());
+        spawn_blocking(move || pair_within(address, &laptop, &code, &name(), limit))
+    }
+
+    /// The next laptop's connection and the stream it opens.
+    async fn accept(&self) -> (Connection, Stream) {
+        let incoming = within(self.endpoint.accept()).await.unwrap();
+        let connection = within(async { incoming.await }).await.unwrap();
+        let (send, recv) = accepted(&connection).await;
+        (connection, Stream { send, recv })
+    }
+}
+
+/// The proof of `side`, made of what the two ends of a connection have in common. It is written
+/// down here once more, since other versions of Partitur have to come to the same.
+fn proof_of(
+    side: Side,
+    connection: &Connection,
+    code: &PairingCode,
+    laptop: &Certificate,
+    host: &Certificate,
+) -> Proof {
+    let mut exporter = [0; 32];
+    connection
+        .export_keying_material(&mut exporter, b"partitur pairing", b"")
+        .unwrap();
+    let binding = Binding {
+        exporter,
+        laptop: laptop.fingerprint(),
+        host: host.fingerprint(),
+    };
+    proof(code, side, &binding)
+}
+
+/// What an impostor answers with, given the laptop's own proof.
+type Forge<'a> = &'a dyn Fn(&Connection, &Certificate, Proof) -> Proof;
+
+#[tokio::test]
+async fn a_host_that_does_not_know_the_code_is_refused() {
+    let elsewhere = joined().await;
+    let code = new_code();
+    let host = FakeHost::start();
+    let own = &host.certificate;
+    let made_up: Forge =
+        &|connection, laptop, _| proof_of(Side::Host, connection, &new_code(), laptop, own);
+    let sent_back: Forge = &|_, _, laptops| laptops;
+    // As one gets it that asks the real host over a connection of its own.
+    let of_another_connection: Forge =
+        &|_, laptop, _| proof_of(Side::Host, &elsewhere.host, &code, laptop, own);
+
+    for forge in [made_up, sent_back, of_another_connection] {
+        let laptop = Arc::new(Identity::generate().unwrap());
+        let pairing = host.paired_by(&laptop, &code, PATIENCE);
+        let (connection, mut stream) = host.accept().await;
+        let PairingToHost::LaptopProves { proof } = stream.next().await else {
+            panic!("not the laptop's proof");
+        };
+        let proof = forge(&connection, laptop.certificate(), proof);
+
+        stream.send(&PairingToLaptop::HostProves { proof }).await;
+
+        let error = within(pairing).await.unwrap().unwrap_err();
+        let address = host.address();
+        assert!(
+            matches!(error, PairError::NotTheHost { address: named } if named == address),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the computer at {address} does not know the pairing code: \
+                 it is not the one the code is from"
+            )
+        );
+        // The laptop has ended the connection and has not said anything more, its name above all.
+        let after = within(read::<PairingToHost>(&mut stream.recv, MAX_PAIRING)).await;
+        assert!(!matches!(after, Ok(Some(_))), "{after:?}");
+        let closed = within(connection.closed()).await;
+        assert!(
+            matches!(closed, ConnectionError::ApplicationClosed(_)),
+            "{closed:?}"
+        );
+    }
+}
+
+/// Pins what is hashed and in which order the messages come, against the program's own laptop.
+#[tokio::test]
+async fn a_laptop_pairs_with_whoever_proves_the_code() {
+    let (host, code) = (FakeHost::start(), new_code());
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let own = &host.certificate;
+
+    let pairing = host.paired_by(&laptop, &code, PATIENCE);
+    let (connection, mut stream) = host.accept().await;
+    let binding = binding(&connection, laptop.certificate(), own).unwrap();
+    let PairingToHost::LaptopProves { proof } = stream.next().await else {
+        panic!("not the laptop's proof");
+    };
+    assert!(proves(&code, Side::Laptop, &binding, &proof));
+    let proof = proof_of(Side::Host, &connection, &code, laptop.certificate(), own);
+    stream.send(&PairingToLaptop::HostProves { proof }).await;
+    let PairingToHost::LaptopIs { name } = stream.next().await else {
+        panic!("not the laptop's name");
+    };
+    assert_eq!(name, NAME);
+    stream.send(&PairingToLaptop::Remembered).await;
+
+    assert_eq!(within(pairing).await.unwrap().unwrap(), *own);
+}
+
+#[tokio::test]
+async fn a_go_between_is_refused_by_both_sides() {
+    let host = TestHost::start();
+    let code = offer_a_code(&host.keys.access);
+    let between = FakeHost::start();
+    let shown_to_host = Identity::generate().unwrap();
+    let laptop = Arc::new(Identity::generate().unwrap());
+
+    let pairing = between.paired_by(&laptop, &code, PATIENCE);
+    let (_with_laptop, mut to_laptop) = between.accept().await;
+    let address = host.server.address();
+    let with_host = TestLaptop::pairing(address, &host.keys.host, &shown_to_host).await;
+    let with_host = with_host.unwrap().connection;
+    let (mut send, mut recv) = with_host.open_bi().await.unwrap();
+    // Both end when either side has had enough.
+    let _ = within(async {
+        tokio::join!(
+            copy(&mut to_laptop.recv, &mut send),
+            copy(&mut recv, &mut to_laptop.send)
+        )
+    })
+    .await;
+
+    let error = within(pairing).await.unwrap().unwrap_err();
+    assert!(matches!(error, PairError::WrongCode), "{error:?}");
+    assert!(host.keys.records.kept().is_empty());
+    for nobody in [&laptop, &shown_to_host] {
+        assert!(!host.keys.access.knows(nobody.certificate()));
+    }
+}
+
+/// What a host may answer the first and the second message with, and what it may not.
+#[tokio::test]
+async fn an_answer_out_of_its_order_is_unexpected() {
+    let (host, code) = (FakeHost::start(), new_code());
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let own = &host.certificate;
+    let refused = |refusal| PairingToLaptop::Refused(refusal);
+
+    for (proven, answer, expected) in [
+        (false, PairingToLaptop::Remembered, "Unexpected"),
+        (false, refused(PairingRefusal::WrongCode), "WrongCode"),
+        (false, refused(PairingRefusal::NoCode), "NoCode"),
+        (
+            false,
+            refused(PairingRefusal::NotRemembered),
+            "NotRemembered",
+        ),
+        (
+            true,
+            refused(PairingRefusal::NotRemembered),
+            "NotRemembered",
+        ),
+        (true, refused(PairingRefusal::WrongCode), "Unexpected"),
+        (true, refused(PairingRefusal::NoCode), "Unexpected"),
+    ] {
+        let pairing = host.paired_by(&laptop, &code, PATIENCE);
+        let (connection, mut stream) = host.accept().await;
+        let _: PairingToHost = stream.next().await;
+        if proven {
+            let proof = proof_of(Side::Host, &connection, &code, laptop.certificate(), own);
+            stream.send(&PairingToLaptop::HostProves { proof }).await;
+            let _: PairingToHost = stream.next().await;
+        }
+
+        stream.send(&answer).await;
+
+        let error = within(pairing).await.unwrap().unwrap_err();
+        let shown = format!("{error:?}");
+        assert!(shown.starts_with(expected), "{proven} {answer:?}: {shown}");
+    }
+}
+
+/// What `host` sends as its first answer, and why the laptop then gives up.
+async fn answered_with(host: &FakeHost, bytes: &[u8]) -> PairError {
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let pairing = host.paired_by(&laptop, &new_code(), PATIENCE);
+    let (_connection, mut stream) = host.accept().await;
+    let _: PairingToHost = stream.next().await;
+    within(stream.send.write_all(bytes)).await.unwrap();
+    stream.send.finish().unwrap();
+    within(pairing).await.unwrap().unwrap_err()
+}
+
+#[tokio::test]
+async fn an_answer_that_is_too_large_or_unknown_is_unexpected() {
+    let host = FakeHost::start();
+    let unknown = br#"{"Explode":1}"#;
+    let unknown = [
+        &u32::try_from(unknown.len()).unwrap().to_be_bytes()[..],
+        unknown,
+    ]
+    .concat();
+    let too_large = 1025_u32.to_be_bytes();
+    // It is refused for its size, whatever it holds.
+    let mut padded = br#"{"Refused":"NoCode"}"#.to_vec();
+    padded.resize(1025, b' ');
+    let padded = [&too_large[..], &padded].concat();
+
+    for bytes in [&unknown[..], &padded, b""] {
+        let error = answered_with(&host, bytes).await;
+
+        let address = host.address();
+        assert!(
+            matches!(error, PairError::Unexpected { address: named } if named == address),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!("the computer at {address} does not follow the pairing")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_host_that_goes_is_a_lost_connection() {
+    let host = FakeHost::start();
+    // Whoever answers has not shown who it is, so its words are not for the user.
+    for (code, words) in [(0_u32, "call 0800 now"), (7, "")] {
+        let laptop = Arc::new(Identity::generate().unwrap());
+        let pairing = host.paired_by(&laptop, &new_code(), PATIENCE);
+        let (connection, mut stream) = host.accept().await;
+        let _: PairingToHost = stream.next().await;
+
+        connection.close(code.into(), words.as_bytes());
+
+        let error = within(pairing).await.unwrap().unwrap_err();
+        let address = host.address();
+        assert_eq!(
+            error.to_string(),
+            format!("the connection to {address} was lost")
+        );
+        let PairError::Connection {
+            address: named,
+            error: ConnectionError::ApplicationClosed(closed),
+        } = error
+        else {
+            panic!("not lost: {error:?}");
+        };
+        assert_eq!((named, closed.error_code), (address, code.into()));
+        assert!(closed.reason.is_empty());
+    }
+}
+
+#[test]
+fn how_a_connection_was_refused_is_told_without_its_words() {
+    let address = ([127, 0, 0, 1], 7411).into();
+    let closed = |error_code| {
+        ConnectionError::ConnectionClosed(ConnectionClose {
+            error_code,
+            frame_type: None,
+            reason: b"call 0800 now".to_vec().into(),
+        })
+    };
+
+    let full = lost(address, closed(TransportErrorCode::CONNECTION_REFUSED));
+    assert!(
+        matches!(&full, PairError::Connection { error: ConnectionError::ConnectionClosed(close), .. }
+            if close.reason.is_empty()
+                && close.error_code == TransportErrorCode::CONNECTION_REFUSED),
+        "{full:?}"
+    );
+    // The TLS alert `access_denied`, with which a host refuses a certificate.
+    let denied = lost(address, closed(TransportErrorCode::crypto(49)));
+    assert!(matches!(denied, PairError::NoCode), "{denied:?}");
+}
+
+#[test]
+fn a_signature_of_tls_1_2_is_refused() {
+    let certificate = Identity::generate().unwrap().certificate().clone();
+    // The scheme ECDSA with P-256, and a signature of no bytes.
+    let signed = DigitallySignedStruct::read_bytes(&[4, 3, 0, 0]).unwrap();
+    let shown = certificate.as_der().to_vec().into();
+
+    let refused = AnyHost::new().verify_tls12_signature(b"", &shown, &signed);
+
+    assert_eq!(refused.unwrap_err(), only_tls13());
+}
+
+#[tokio::test]
+async fn a_host_that_says_not_paired_has_no_code() {
+    let host = FakeHost::start();
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let pairing = host.paired_by(&laptop, &new_code(), PATIENCE);
+    let (connection, _stream) = host.accept().await;
+
+    connection.close(NOT_PAIRED, b"");
+
+    assert_no_code(within(pairing).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_certificate_without_its_key_is_refused() {
+    let (hosting, keys) = hosting();
+    offer_a_code(&hosting.access);
+    let mut tls = server_tls(&hosting.identity, hosting.access).unwrap();
+    tls.cert_resolver = Arc::new(SingleCertAndKey::from(without_its_key(&keys.host)));
+    let impostor = FakeHost {
+        endpoint: listening_with(hosting.listen, tls).unwrap(),
+        certificate: keys.host,
+    };
+
+    let pairing = impostor.paired_by(&keys.laptop, &new_code(), PATIENCE);
+    let refused = within(async { impostor.endpoint.accept().await.unwrap().await }).await;
+
+    assert!(refused.is_err());
+    let error = within(pairing).await.unwrap().unwrap_err();
+    assert!(
+        matches!(&error, PairError::Connection { error: ConnectionError::TransportError(why), .. }
+            if why.to_string().contains("BadSignature")),
+        "{error:?}"
+    );
+}
+
+/// Neither an address where nothing answers nor a host that says nothing more holds up a pairing.
+#[tokio::test]
+async fn a_silent_host_is_not_waited_for() {
+    let limit = Duration::from_millis(500);
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let nobody = swallows.local_addr().unwrap();
+    let (code, identity) = (new_code(), Arc::clone(&laptop));
+    let pairing =
+        spawn_blocking(move || pair_within(loopback(nobody), &identity, &code, &name(), limit));
+    let host = FakeHost::start();
+    let quiet = host.paired_by(&laptop, &new_code(), limit);
+    let _open = host.accept().await;
+
+    for (pairing, silent) in [(pairing, nobody), (quiet, host.address())] {
+        let error = within(pairing).await.unwrap().unwrap_err();
+
+        assert!(
+            matches!(error, PairError::NoAnswer { address } if address == silent),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the computer does not answer at {silent}; check that \"partitur serve\" runs \
+                 there and that the network lets UDP through"
+            )
+        );
+    }
+}
+
+#[test]
+fn a_pairing_has_thirty_seconds() {
+    assert_eq!(LIMIT, Duration::from_secs(30));
+}
+
+#[test]
+fn a_panic_is_a_pairing_that_failed() {
+    let failed = on_its_own_thread::<()>(|| {
+        // Unlike `panic!`, this prints nothing.
+        std::panic::resume_unwind(Box::new(()));
+    });
+
+    let error = failed.unwrap_err();
+    assert!(matches!(error, PairError::Failed), "{error:?}");
+    assert_eq!(error.to_string(), "the pairing ended unexpectedly");
+}
+
+/// The two ends of a connection agree on what a proof is bound to, and nobody else has it.
+#[tokio::test]
+async fn a_binding_is_that_of_one_connection() {
+    let (one, other) = (joined().await, joined().await);
+    let (laptop, host) = (one.keys.laptop.certificate(), &one.keys.host);
+    let bound = |connection| binding(connection, laptop, host).unwrap();
+
+    let ours = bound(&one.laptop);
+
+    assert_eq!(ours.exporter, bound(&one.host).exporter);
+    assert_ne!(ours.exporter, bound(&other.laptop).exporter);
+    assert_ne!(ours.exporter, [0; 32]);
+    assert_eq!(ours.laptop, laptop.fingerprint());
+    assert_eq!(ours.host, host.fingerprint());
+}
+
+#[test]
+fn no_error_shows_the_code() {
+    let host = TestHost::start();
+    offer_a_code(&host.keys.access);
+    let code = new_code();
+
+    let error = pair_with(&host, &Identity::generate().unwrap(), &code).unwrap_err();
+
+    let shown = format!("{error:?} {error}");
+    for text in [code.to_string(), code.to_string().replace('-', "")] {
+        assert!(!shown.contains(&text), "{shown}");
+    }
+}
+
+#[test]
+fn a_host_that_cannot_keep_it_is_named_as_the_cause() {
+    assert_eq!(
+        PairError::NotRemembered.to_string(),
+        "the other computer could not keep the pairing; \
+         see the log of \"partitur serve\" there, and pair again with a new code"
+    );
+}

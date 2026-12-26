@@ -1,12 +1,13 @@
 //! The two ends of a connection between two machines: QUIC on loopback, its certificate and its
 //! settings.
 //!
-//! Until two machines can be paired, a host is only reached on the computer it runs on, which
-//! [`LoopbackAddr`] makes certain for both ends. Each end shows the certificate of its
-//! [`Identity`] and proves that it has the key. The laptop lets in the one host whose certificate it
-//! was given, and the host the laptops its [`Access`] knows; [`verify`](crate::verify) has both
-//! checks. Both ends speak TLS 1.3 with aws-lc-rs, whatever the process default is, and prefer the
-//! post-quantum key exchange X25519MLKEM768.
+//! For now a host is only reached on the computer it runs on, which [`LoopbackAddr`] makes certain
+//! for both ends. Each end shows the certificate of its [`Identity`] and proves that it has the key.
+//! The laptop lets in the one host whose certificate it was given, and the host the laptops its
+//! [`Access`] knows; [`verify`](crate::verify) has both checks. The one connection that is made
+//! without knowing the other side is that of a [`pairing`](crate::pairing). Both ends speak TLS 1.3
+//! with aws-lc-rs, whatever the process default is, and prefer the post-quantum key exchange
+//! X25519MLKEM768.
 //!
 //! No TLS session is ever resumed, since rustls then takes over the laptop's certificate of the
 //! first connection and does not ask whether that laptop is still paired. The host hands out no
@@ -24,8 +25,11 @@ use std::time::Duration;
 use quinn::crypto::rustls::{
     HandshakeData, NoInitialCipherSuite, QuicClientConfig, QuicServerConfig,
 };
-use quinn::{Connection, Endpoint, IdleTimeout, TransportConfig, VarInt};
+use quinn::{
+    Connection, ConnectionError, Endpoint, IdleTimeout, TransportConfig, TransportErrorCode, VarInt,
+};
 use rustls::client::Resumption;
+use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::NoServerSessionStorage;
@@ -41,6 +45,22 @@ pub(crate) const SERVER_NAME: &str = "partitur";
 
 /// The code a host closes a connection with whose laptop is not paired, or not any more.
 pub(crate) const NOT_PAIRED: VarInt = VarInt::from_u32(1);
+
+/// The TLS alert `access_denied`, which a side ends the handshake with that refuses the other's
+/// certificate.
+pub(crate) const ACCESS_DENIED: u8 = 49;
+
+/// Whether `error` is how a host ends a connection whose laptop it does not know. Everybody can end
+/// one like that, also before it has shown who it is, so this says nothing about who the host is.
+pub(crate) fn refused_by_the_host(error: &ConnectionError) -> bool {
+    match error {
+        ConnectionError::ConnectionClosed(hosts) => {
+            hosts.error_code == TransportErrorCode::crypto(ACCESS_DENIED)
+        }
+        ConnectionError::ApplicationClosed(hosts) => hosts.error_code == NOT_PAIRED,
+        _ => false,
+    }
+}
 
 /// What a connection is for, as the laptop names it in the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +99,8 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The milliseconds after which a connection that nothing arrives on is lost.
 const IDLE_LIMIT: VarInt = VarInt::from_u32(45_000);
 
-/// How many bytes a laptop may send that the host has not read yet, until its hello is done.
+/// How many bytes a laptop may send that the host has not read yet, until its hello is done. For one
+/// that pairs this never changes.
 const ARRIVAL_WINDOW: VarInt = VarInt::from_u32(64 * 1024);
 
 /// How many bytes a laptop may send that the host has not read yet, from its hello on.
@@ -267,16 +288,27 @@ pub(crate) fn client_tls(
     certificate: &Certificate,
     identity: &Identity,
 ) -> Result<rustls::ClientConfig, CertificateError> {
+    let only = OnlyHost::new(certificate.clone());
+    laptop_tls(Arc::new(only), Protocol::Work, identity)
+}
+
+/// What a laptop does in the TLS handshake for a connection of `protocol`. `check` decides which
+/// host it takes.
+pub(crate) fn laptop_tls(
+    check: Arc<dyn ServerCertVerifier>,
+    protocol: Protocol,
+    identity: &Identity,
+) -> Result<rustls::ClientConfig, CertificateError> {
     let (chain, key) = shown(identity);
     // What rustls calls dangerous is any check but its own of a chain up to an authority.
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(TLS_VERSIONS)
         .map_err(CertificateError::Unusable)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(OnlyHost::new(certificate.clone())))
+        .with_custom_certificate_verifier(check)
         .with_client_auth_cert(chain, key)
         .map_err(CertificateError::Unusable)?;
-    tls.alpn_protocols = vec![Protocol::Work.alpn().to_vec()];
+    tls.alpn_protocols = vec![protocol.alpn().to_vec()];
     tls.resumption = Resumption::disabled();
     Ok(tls)
 }
@@ -339,7 +371,6 @@ mod tests {
     use std::pin::pin;
     use std::task::{Context, Waker};
 
-    use quinn::{ConnectionError, TransportErrorCode};
     use rustls::{NamedGroup, RootCertStore};
 
     use super::*;

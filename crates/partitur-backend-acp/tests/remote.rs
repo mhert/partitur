@@ -21,7 +21,8 @@ use partitur_core::{
 use partitur_mcp::ToolServer;
 use partitur_process::testing::alive;
 use partitur_remote::{
-    Access, HostAddress, HostPorts, Hosting, Identity, PairedLaptop, RemoteHost, Server, Sinks,
+    Access, Certificate, HostAddress, HostPorts, Hosting, Identity, LaptopName, PairedLaptop,
+    PairingCode, PairingRecords, RecordsError, RemoteHost, Server, Sinks,
 };
 
 /// How long a test waits for something before it fails instead of hanging.
@@ -103,6 +104,19 @@ fn next<T>(channel: &mut UnboundedReceiver<T>) -> T {
     }
 }
 
+/// Nobody pairs here: the laptop is known from the start.
+struct NoRecords;
+
+impl PairingRecords for NoRecords {
+    fn code_spent(&self, _: &PairingCode) -> Result<(), RecordsError> {
+        Err(RecordsError::new("nothing is kept here"))
+    }
+
+    fn remember(&self, _: &LaptopName, _: &Certificate) -> Result<(), RecordsError> {
+        Err(RecordsError::new("nothing is kept here"))
+    }
+}
+
 /// A host whose one agent plays a script, and the connection to it.
 struct Remote {
     // Dropped first, as the app drops its ports before anything the host needs goes.
@@ -127,6 +141,7 @@ impl Remote {
             listen: "127.0.0.1:0".parse().unwrap(),
             identity,
             access,
+            records: Arc::new(NoRecords),
             version: "0.9.0".parse().unwrap(),
         };
         let serving = move || ports(recorded(script, &pid_file));
