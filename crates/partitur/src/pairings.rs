@@ -236,9 +236,11 @@ impl HostFiles {
         let mut others = self.laptops()?;
         others.retain(|other| other.certificate != *certificate);
         let mut free = name.clone();
-        let mut number = 1;
-        while others.iter().any(|other| other.name == free) {
-            number += 1;
+        // One of the names is free: they all differ, and there is one more than other laptops.
+        for number in (2..).take(others.len()) {
+            if !others.iter().any(|other| other.name == free) {
+                break;
+            }
             free = name.numbered(number);
         }
         let file = LaptopFile {
@@ -458,7 +460,8 @@ fn save(path: &Path, file: &impl Serialize) -> Result<(), PairingsError> {
 fn remove(path: &Path) -> Result<(), PairingsError> {
     if_there(fs::remove_file(path), path)?;
     #[cfg(unix)]
-    if let Some(folder) = path.parent() {
+    {
+        let folder = path.parent().unwrap_or(path);
         let flushed = File::open(folder).and_then(|folder| folder.sync_all());
         flushed.map_err(io_error(folder))?;
     }
@@ -569,15 +572,8 @@ mod tests {
         damage: &str,
     ) {
         let error = result.unwrap_err();
-        let PairingsError::Damaged {
-            path: damaged,
-            error: found,
-        } = &error
-        else {
-            unreachable!("{error:?}");
-        };
-        assert_eq!(damaged, path);
-        assert_eq!(found.to_string(), damage);
+        assert!(matches!(error, PairingsError::Damaged { .. }), "{error:?}");
+        assert_eq!(error.source().unwrap().to_string(), damage);
         assert_eq!(error.to_string(), format!("{} is damaged", path.display()));
     }
 
@@ -810,11 +806,10 @@ mod tests {
             files.is_served().unwrap_err(),
             files.identity().unwrap_err(),
         ] {
-            let PairingsError::Io { path, .. } = &error else {
-                unreachable!("{error:?}");
-            };
-            assert!(path.starts_with(dir.path().join("serve")));
-            assert_eq!(error.to_string(), format!("cannot use {}", path.display()));
+            assert!(matches!(error, PairingsError::Io { .. }), "{error:?}");
+            let serve = dir.path().join("serve");
+            let told = format!("cannot use {}", serve.display());
+            assert!(error.to_string().starts_with(&told), "{error}");
         }
     }
 
