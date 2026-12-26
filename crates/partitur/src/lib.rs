@@ -41,9 +41,9 @@
 //!   listens on every IPv4 address of this computer, or on the one that is given. It reads the
 //!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
 //!   beside a window, but only once on that folder. Started without a terminal it reads the login
-//!   shell's environment on Linux too. Only a development build offers it: to a release build it is
-//!   a usage error. The `orchestrate` example pairs with it and runs its agents through it when
-//!   `PARTITUR_E2E_SERVE` is `1`.
+//!   shell's environment on Linux too. A release offers it on Linux alone: on macOS and
+//!   Windows it is a usage error there. The `orchestrate` example pairs with it and runs its
+//!   agents through it when `PARTITUR_E2E_SERVE` is `1`.
 //! - `pair`, `paired` and `unpair <name>` manage which computers may use `serve`
 //!   ([`pairing_commands`]). They work on the data folder that `serve` uses, start no window, widget
 //!   engine, runtime or log, and exit with status 0 or 1. Where `serve` is not offered, neither are
@@ -134,8 +134,8 @@ pub use crate::pairings::{Damage, PairingsError, own_identity};
 /// whole program, which the binary's `main` only calls.
 #[must_use]
 pub fn run() -> ExitCode {
-    // A released Partitur does not serve yet, and pairs with nobody.
-    let command = match cli::parse(env::args_os().skip(1), cfg!(debug_assertions)) {
+    let serves = cli::offers_serve(env::consts::OS, cfg!(debug_assertions));
+    let command = match cli::parse(env::args_os().skip(1), serves) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("partitur: {error}");

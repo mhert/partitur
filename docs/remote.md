@@ -1,8 +1,9 @@
 # Another computer's agents
 
-**Work in progress.** The window cannot use another computer yet, and only development builds have
-the commands on this page. What is here already is the other side: a computer that offers its
-agents, and the pairing that decides who may use them.
+**Work in progress.** The window cannot use another computer yet. What is here already is the other
+side: a computer that offers its agents, and the pairing that decides who may use them. The
+commands on this page are in Partitur for Linux; on macOS and Windows only development builds have
+them.
 
 A *host* is a computer that runs agents, git and file reads for a Partitur on another computer,
 the *laptop*. The code and the agents' logins are on the host. The projects, the sessions and

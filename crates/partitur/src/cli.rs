@@ -6,9 +6,10 @@
 //! `serve` serves this computer's agents to another Partitur (see [`crate::serve`]), on
 //! `0.0.0.0:7411` or the IP address and port after `--listen`. `pair` offers a code that lets
 //! another computer pair with this one, `paired` lists the computers that are paired and `unpair
-//! <name>` removes one (see [`crate::pairing_commands`]). Only a development build offers `serve`,
-//! `pair`, `paired` and `unpair`: to any other they are unknown arguments, and the usage text does
-//! not name them. Besides the two internal modes below, anything else is a usage error.
+//! <name>` removes one (see [`crate::pairing_commands`]). Linux and the development builds of every
+//! platform offer `serve`, `pair`, `paired` and `unpair` ([`offers_serve`]): to any other build they
+//! are unknown arguments, and the usage text does not name them. Besides the two internal modes
+//! below, anything else is a usage error.
 //!
 //! Only the smoke check waits for the process environment after its window has closed, so the
 //! outcome of the login shell lookup is logged before it exits; a normal start exits at once.
@@ -109,6 +110,13 @@ enum Problem {
         #[source]
         error: InvalidName,
     },
+}
+
+/// Whether a build for `os`, named as in [`std::env::consts::OS`], offers `serve` and the commands
+/// of its pairing. A release does so on Linux alone: on the other platforms nobody has tried it
+/// yet. A development build, `debug`, always does.
+pub fn offers_serve(os: &str, debug: bool) -> bool {
+    debug || os == "linux"
 }
 
 /// The command `args` ask for; `args` leaves out the program's name. `serve`, `pair`, `paired` and
@@ -716,5 +724,19 @@ mod tests {
         assert!(!waits_for_process_env(&serve));
         assert!(!needs_widgets(&serve));
         assert!(shows_a_failed_start(&serve));
+    }
+
+    #[test]
+    fn serve_is_offered_on_linux_and_in_development_builds() {
+        for (os, debug, offered) in [
+            ("linux", false, true),
+            ("linux", true, true),
+            ("macos", true, true),
+            ("windows", true, true),
+            ("macos", false, false),
+            ("windows", false, false),
+        ] {
+            assert_eq!(offers_serve(os, debug), offered, "{os}, {debug}");
+        }
     }
 }
