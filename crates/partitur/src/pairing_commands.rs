@@ -9,8 +9,8 @@
 //! code is shown. Nothing but the output ever holds the code.
 //!
 //! [`paired`] prints one name per line, ordered by name, character by character. [`unpair`] removes
-//! the laptop of a name. Both work also while no `serve` runs, and fail when the file of a laptop
-//! cannot be read, with the error that names it.
+//! the laptop of a name, also beside the damaged file of another one. Both work also while no `serve`
+//! runs, and fail when the file of a laptop cannot be read, with the error that names it.
 
 use std::io::Write;
 use std::path::Path;
@@ -64,19 +64,24 @@ pub(crate) fn paired(data_dir: &Path, out: &mut impl Write) -> anyhow::Result<()
 ///
 /// # Errors
 ///
-/// Fails when no laptop has that name, when a paired laptop cannot be read or removed and when
-/// `out` cannot be written to.
+/// Fails when no laptop has that name, when it cannot be removed and when `out` cannot be written to.
+/// When the file of a laptop cannot be read, it fails with that after the removal.
 pub(crate) fn unpair(
     data_dir: &Path,
     name: &LaptopName,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
-    if !HostFiles::under(data_dir).forget(name)? {
-        bail!("no computer named \"{name}\" is paired");
+    let forgotten = HostFiles::under(data_dir).forget(name)?;
+    if forgotten.found {
+        let agents = "If it was connected, its agents here are ending.";
+        writeln!(out, "{name} is not paired any more. {agents}")?;
+        out.flush()?;
     }
-    let agents = "If it was connected, its agents here are ending.";
-    writeln!(out, "{name} is not paired any more. {agents}")?;
-    Ok(out.flush()?)
+    match forgotten.unread {
+        Some(error) => Err(error.into()),
+        None if forgotten.found => Ok(()),
+        None => bail!("no computer named \"{name}\" is paired"),
+    }
 }
 
 #[cfg(test)]

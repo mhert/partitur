@@ -82,7 +82,8 @@ Everything is in Partitur's data folder: on Linux `~/.local/share/partitur`, on 
 On Linux and macOS only your user can read them. **Whoever copies an `identity.json` can pose as
 that computer**, so leave these files out of anything you share, and be careful with backups.
 
-A file that is damaged is never replaced without a word: `serve` does not start and names it.
+A file that is damaged is never replaced without a word: `serve` does not start and names it. `partitur unpair`
+still removes any other computer, and names the damaged file too.
 
 ## When a key got into other hands
 

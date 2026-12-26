@@ -157,6 +157,16 @@ pub(crate) struct HostFiles {
     folder: Folder,
 }
 
+/// What [`HostFiles::forget`] did.
+#[derive(Debug)]
+pub(crate) struct Forgotten {
+    /// Whether there was a laptop of that name.
+    pub(crate) found: bool,
+    /// The first file that could not be read. It may be another laptop, or the one that was asked for
+    /// when that was not found.
+    pub(crate) unread: Option<PairingsError>,
+}
+
 /// The lock on `serve.lock`, held until it is dropped.
 #[derive(Debug)]
 pub(crate) struct ServeLock {
@@ -221,21 +231,38 @@ impl HostFiles {
     /// Returns [`PairingsError::Damaged`] when one of the files is no laptop, and
     /// [`PairingsError::Io`] when one or the folder cannot be read. The others are not told then.
     pub(crate) fn laptops(&self) -> Result<Vec<PairedLaptop>, PairingsError> {
+        let (laptops, unread) = self.readable_laptops()?;
+        unread.map_or(Ok(laptops), Err)
+    }
+
+    /// The paired laptops whose files can be read, by name, and why the first of the others cannot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PairingsError::Io`] when the folder cannot be read.
+    fn readable_laptops(
+        &self,
+    ) -> Result<(Vec<PairedLaptop>, Option<PairingsError>), PairingsError> {
         let folder = self.folder.file(LAPTOPS);
         let Some(entries) = if_there(fs::read_dir(&folder), &folder)? else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), None));
         };
-        let mut laptops = Vec::new();
+        let (mut laptops, mut unread) = (Vec::new(), None);
         for entry in entries {
             let path = entry.map_err(io_error(&folder))?.path();
             // Not `extension`, which finds none in a file that is called `.json`.
             let name = path.as_os_str().as_encoded_bytes();
             if name.ends_with(LAPTOP_SUFFIX.as_bytes()) {
-                laptops.extend(load(&path, |file: LaptopFile| file.laptop(&path))?);
+                match load(&path, |file: LaptopFile| file.laptop(&path)) {
+                    Ok(laptop) => laptops.extend(laptop),
+                    Err(error) => {
+                        unread.get_or_insert(error);
+                    }
+                }
             }
         }
         laptops.sort_by_cached_key(|laptop| laptop.name.to_string());
-        Ok(laptops)
+        Ok((laptops, unread))
     }
 
     /// Whether the laptop with `certificate` has no file, and so is not paired. A file that is
@@ -279,20 +306,22 @@ impl HostFiles {
         })
     }
 
-    /// Removes the laptop called `name`, and returns whether there was one.
+    /// Removes the laptop called `name`. The damaged file of another one does not keep it: whoever
+    /// removes a laptop wants it out now.
     ///
     /// # Errors
     ///
-    /// Fails as [`laptops`](Self::laptops) does, when the file cannot be removed, and with
+    /// Fails when the folder cannot be read, when the file cannot be removed, and with
     /// [`PairingsError::Busy`] when another change does not end.
-    pub(crate) fn forget(&self, name: &LaptopName) -> Result<bool, PairingsError> {
+    pub(crate) fn forget(&self, name: &LaptopName) -> Result<Forgotten, PairingsError> {
         let _turn = self.folder.turn()?;
-        let mut laptops = self.laptops()?;
+        let (mut laptops, unread) = self.readable_laptops()?;
         laptops.retain(|laptop| laptop.name == *name);
         for laptop in &laptops {
             remove(&self.laptop_file(&laptop.certificate))?;
         }
-        Ok(!laptops.is_empty())
+        let found = !laptops.is_empty();
+        Ok(Forgotten { found, unread })
     }
 
     /// The offered code, also when it is over.
@@ -789,11 +818,11 @@ mod tests {
         assert!(files.laptops().unwrap().contains(&work));
         assert!(laptop_file(&dir, first.fingerprint()).is_file());
 
-        assert!(files.forget(&name("laptop 2")).unwrap());
+        assert!(files.forget(&name("laptop 2")).unwrap().found);
 
         assert_eq!(names(&files), ["laptop 3", "work"]);
-        assert!(!files.forget(&name("laptop 2")).unwrap());
-        assert!(!files.forget(&name("laptop")).unwrap());
+        assert!(!files.forget(&name("laptop 2")).unwrap().found);
+        assert!(!files.forget(&name("laptop")).unwrap().found);
         assert_eq!(names(&files), ["laptop 3", "work"]);
     }
 
@@ -825,7 +854,7 @@ mod tests {
             let mut given = names(&files);
             given.dedup();
             assert_eq!(given.len(), laptops, "{given:?}");
-            assert!(files.forget(&numbered).unwrap());
+            assert!(files.forget(&numbered).unwrap().found);
             assert_eq!(names(&files).len(), laptops - 1);
         }
     }
@@ -843,7 +872,6 @@ mod tests {
 
         damage(&path);
         assert_damaged(files.laptops(), &path, unreadable);
-        assert_damaged(files.forget(&name("good")), &path, unreadable);
         assert_damaged(
             files.remember(&name("new"), &certificate()),
             &path,
@@ -883,6 +911,31 @@ mod tests {
             fs::remove_file(&other).unwrap();
         }
         assert_eq!(names(&files), ["good"]);
+    }
+
+    #[test]
+    fn a_laptop_is_removed_beside_a_damaged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = host_files(&dir);
+        let (stolen, bad) = (certificate(), certificate());
+        files.remember(&name("stolen"), &stolen).unwrap();
+        files.remember(&name("bad"), &bad).unwrap();
+        let path = laptop_file(&dir, bad.fingerprint());
+        damage(&path);
+        let unreadable = "it is not what Partitur writes there";
+
+        let forgotten = files.forget(&name("stolen")).unwrap();
+
+        assert!(forgotten.found);
+        assert_damaged(forgotten.unread.map_or(Ok(()), Err), &path, unreadable);
+        assert!(!laptop_file(&dir, stolen.fingerprint()).exists());
+
+        // The damaged one may be the one that is asked for, so it is named and stays.
+        let forgotten = files.forget(&name("bad")).unwrap();
+
+        assert!(!forgotten.found);
+        assert_damaged(forgotten.unread.map_or(Ok(()), Err), &path, unreadable);
+        assert!(path.exists());
     }
 
     #[test]
@@ -1037,7 +1090,7 @@ mod tests {
         let changes: [Change<'_>; 4] = [
             Box::new(|| files.set_offer(&offer(&old)).unwrap()),
             Box::new(|| files.withdraw(&old).unwrap()),
-            Box::new(|| assert!(files.forget(&name("laptop")).unwrap())),
+            Box::new(|| assert!(files.forget(&name("laptop")).unwrap().found)),
             Box::new(|| {
                 files.remember(&name("laptop"), &certificate()).unwrap();
             }),
@@ -1098,7 +1151,7 @@ mod tests {
         // Windows lets nobody read a file that is locked.
         drop(hanging);
         assert_eq!(contents(&dir.path().join("serve")), before);
-        assert!(files.forget(&name("laptop")).unwrap());
+        assert!(files.forget(&name("laptop")).unwrap().found);
     }
 
     #[test]

@@ -1044,14 +1044,23 @@ fn a_damaged_file_is_named_and_stays() {
     let damaged = home.laptop_file().with_file_name("damaged.json");
     replace(&damaged, "{ \"secret");
 
-    for args in [&["paired"][..], &["unpair", "laptop"]] {
+    let reason = format!("{} is damaged", damaged.display());
+    for args in [&["paired"][..], &["unpair", "unknown"]] {
         let said = home.fails(args);
 
-        let reason = format!("{} is damaged", damaged.display());
         assert!(said.contains(&reason), "{said}");
         assert!(!said.contains("secret"), "{said}");
     }
     assert!(damaged.exists() && home.laptop_file().exists());
+
+    let done = home.run(&["unpair", "laptop"]);
+
+    assert_eq!(done.status.code(), Some(1));
+    let said = String::from_utf8(done.stdout).unwrap();
+    assert!(said.starts_with("laptop is not paired any more."), "{said}");
+    let complaints = String::from_utf8(done.stderr).unwrap();
+    assert!(complaints.contains(&reason), "{complaints}");
+    assert!(damaged.exists() && !home.laptop_file().exists());
 }
 
 #[test]
