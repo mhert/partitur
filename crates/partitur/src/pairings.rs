@@ -242,6 +242,12 @@ impl HostFiles {
         Ok(laptops)
     }
 
+    /// Whether the laptop with `certificate` has no file, and so is not paired. A file that is
+    /// damaged is there, and one that cannot be looked for may be.
+    pub(crate) fn is_gone(&self, certificate: &Certificate) -> bool {
+        matches!(self.laptop_file(certificate).try_exists(), Ok(false))
+    }
+
     /// Keeps the laptop with `certificate` under `name`, or under the name with the next free
     /// number (`laptop 2`), and returns what it is called now. One that was paired before is
     /// replaced.
@@ -645,6 +651,34 @@ mod tests {
         assert!(matches!(error, PairingsError::Damaged { .. }), "{error:?}");
         assert_eq!(error.source().unwrap().to_string(), damage);
         assert_eq!(error.to_string(), format!("{} is damaged", path.display()));
+    }
+
+    #[test]
+    fn only_a_laptop_without_a_file_is_gone() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let files = host_files(&data_dir);
+        let laptop = certificate();
+        assert!(files.is_gone(&laptop));
+
+        files.remember(&name("laptop"), &laptop).unwrap();
+        assert!(!files.is_gone(&laptop));
+        assert!(files.is_gone(&certificate()));
+
+        damage(&laptop_file(&data_dir, laptop.fingerprint()));
+        assert!(!files.is_gone(&laptop));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_laptop_that_cannot_be_looked_for_is_not_gone() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let files = host_files(&data_dir);
+        fs::create_dir(files.folder()).unwrap();
+        // A link to itself leads nowhere, for the owner of the folder and for root.
+        let laptops = files.folder().join("laptops");
+        std::os::unix::fs::symlink(&laptops, &laptops).unwrap();
+
+        assert!(!files.is_gone(&certificate()));
     }
 
     #[test]

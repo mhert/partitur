@@ -242,6 +242,13 @@ impl Serving {
         }
     }
 
+    /// Waits until the program lets the laptop in, which it did not before.
+    fn let_in(&self) {
+        until("the laptop to be let in", || {
+            Laptop::try_connect(self.host()).is_ok()
+        });
+    }
+
     /// Sends the program `signal` and waits until it has ended.
     fn end(&mut self, signal: &str) -> ExitStatus {
         let pid = self.program.id().to_string();
@@ -299,6 +306,15 @@ fn read_until(from: impl Read + Send + 'static, last: &'static str) -> Vec<Strin
     told.recv_timeout(LIMIT).unwrap()
 }
 
+/// Waits until `done` holds; the test fails when it does not in time.
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + LIMIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}: not in time");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// The next item of `channel`; the test fails when none comes in time.
 fn next<T>(channel: &mut UnboundedReceiver<T>, what: &str) -> T {
     let deadline = Instant::now() + LIMIT;
@@ -318,6 +334,8 @@ fn next<T>(channel: &mut UnboundedReceiver<T>, what: &str) -> T {
 struct Laptop {
     host: RemoteHost,
     events: UnboundedReceiver<BackendEvent>,
+    /// What is told of the connection after it was made.
+    heard: UnboundedReceiver<HostEvent>,
     /// The names of the backends the host offers.
     backends: Vec<String>,
 }
@@ -350,6 +368,7 @@ impl Laptop {
         Ok(Self {
             host,
             events,
+            heard,
             backends: backends.collect(),
         })
     }
@@ -416,6 +435,61 @@ fn it_lets_in_paired_laptops_only() {
 
     assert_eq!(refused.as_deref(), Some(UNKNOWN));
     Laptop::connect(serving.host());
+}
+
+#[test]
+fn a_laptop_that_is_paired_while_it_runs_is_let_in() {
+    let home = Home::without_a_laptop();
+    let serving = Serving::start(&home);
+    let refused = Laptop::try_connect(serving.host()).err();
+    assert_eq!(refused.as_deref(), Some(UNKNOWN));
+
+    home.pair();
+
+    serving.let_in();
+}
+
+#[test]
+fn a_removed_file_ends_the_connection_and_its_agents() {
+    let home = Home::new();
+    let serving = Serving::start(&home);
+    let mut laptop = Laptop::connect(serving.host());
+    laptop.open(home.path());
+    let agent = fs::read_to_string(home.pid_file()).unwrap();
+    let agent = agent.trim();
+    assert!(alive(agent));
+
+    fs::remove_file(home.laptop_file()).unwrap();
+
+    let lost = next(&mut laptop.heard, "the end of the connection");
+    assert!(
+        matches!(&lost, HostEvent::Lost { reason, .. } if reason == UNKNOWN),
+        "{lost:?}"
+    );
+    until("the end of the agent", || !alive(agent));
+    let refused = Laptop::try_connect(serving.host()).err();
+    assert_eq!(refused.as_deref(), Some(UNKNOWN));
+}
+
+#[test]
+fn it_says_once_which_file_it_cannot_read() {
+    let home = Home::without_a_laptop();
+    let serving = Serving::start(&home);
+    let code = home.serves().join("code.json");
+    let lines = || {
+        let log = fs::read_to_string(home.path().join("log")).unwrap();
+        assert!(!log.contains("secret"), "{log}");
+        let reason = format!("{} is damaged", code.display());
+        log.lines().filter(|line| line.contains(&reason)).count()
+    };
+
+    fs::write(&code, "{ \"secret").unwrap();
+    until("the line in the log", || lines() > 0);
+
+    // Another look at the files has to be over once the laptop is let in.
+    home.pair();
+    serving.let_in();
+    assert_eq!(lines(), 1);
 }
 
 /// The laptops know this computer by its certificate, so it has to stay the same.

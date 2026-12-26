@@ -212,6 +212,12 @@ impl Access {
         }))
     }
 
+    /// The known laptops, in no particular order.
+    #[must_use]
+    pub fn laptops(&self) -> Vec<PairedLaptop> {
+        self.state().laptops.clone()
+    }
+
     /// Replaces the known laptops. The connection of one that is gone ends. The same laptops in
     /// another order are no change.
     ///
@@ -249,7 +255,8 @@ impl Access {
     }
 
     /// Whether a code is valid at `now`, so that a laptop nobody knows may try to pair.
-    pub(crate) fn takes_codes(&self, now: SystemTime) -> bool {
+    #[must_use]
+    pub fn takes_codes(&self, now: SystemTime) -> bool {
         self.state().valid_code(now).is_some()
     }
 
@@ -627,6 +634,7 @@ mod tests {
 
         assert!(access.knows(&kept.certificate));
         assert!(!access.knows(&removed.certificate));
+        assert_eq!(access.laptops(), [kept]);
         assert!(changes.has_changed().unwrap());
     }
 
