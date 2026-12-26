@@ -722,9 +722,11 @@ fn plain_of(
             default: state.app.default_backend().clone(),
         };
         let host = host.clone();
-        state
-            .app
-            .apply_host_event(HostEvent::Connected { host, facts });
+        state.app.apply_host_event(HostEvent::Connected {
+            host,
+            link: partitur_core::HostLinkId(1),
+            facts,
+        });
     }
     let project = partitur_core::testing::open_project(&mut state.app, &files, folder).unwrap();
     let session = state.app.new_session(project, Scope::Project).unwrap();

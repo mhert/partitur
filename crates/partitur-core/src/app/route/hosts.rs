@@ -20,16 +20,17 @@ impl App {
     /// they are.
     pub fn apply_host_event(&mut self, event: HostEvent) {
         match event {
-            HostEvent::Connected { host, facts } => {
+            HostEvent::Connected { host, facts, .. } => {
                 self.settings.host_connected(host.clone(), facts);
                 self.apply_pending_on(&host);
             }
-            HostEvent::Lost { host, reason } => {
+            HostEvent::Lost { host, reason, .. } => {
                 tracing::warn!("lost the host {host}: {reason}");
                 self.settings.host_lost(&host);
                 let effects = self.probes.host_lost(&host);
                 self.perform_probes(effects);
             }
+            HostEvent::Paired { .. } | HostEvent::PairingFailed { .. } => return,
         }
         self.refresh_tool_notes();
         self.sync_probes();

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use futures::StreamExt;
-use partitur_core::{HostEvent, HtmlOffer, ToolNotes};
+use partitur_core::{HostEvent, HostLinkId, HtmlOffer, ToolNotes};
 use quinn::{ConnectionClose, Endpoint, TransportErrorCode};
 use rustls::internal::msgs::codec::Codec;
 use rustls::sign::SingleCertAndKey;
@@ -90,6 +90,7 @@ async fn a_code_pairs_two_computers() {
     let (sinks, mut told) = sinks();
     let to = HostAddress {
         host: partitur_core::testing::host("pc"),
+        link: HostLinkId(1),
         address: typed(host.server.address()),
         certificate,
         identity: Arc::new(laptop),

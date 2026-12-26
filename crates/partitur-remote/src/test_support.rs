@@ -4,12 +4,13 @@
 //! waits.
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
 use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -19,9 +20,9 @@ use partitur_core::testing::{
 };
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
-    FilesEvent, GitEvent, HostEvent, HostFacts, HtmlOffer, MachinePath, NetAddress, PartiturTool,
-    PeerTool, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup,
-    ToolCall, ToolNotes,
+    FilesEvent, GitEvent, HostEvent, HostFacts, HostId, HtmlOffer, MachinePath, NetAddress,
+    PartiturTool, PeerTool, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId,
+    SessionSetup, ToolCall, ToolNotes,
 };
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
 use rustls::sign::CertifiedKey;
@@ -44,7 +45,8 @@ use crate::frame::{MAX_ANSWER_TO, MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
 use crate::host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 use crate::identity::{Certificate, Identity};
-use crate::laptop::{HostAddress, Sinks};
+use crate::known_hosts::KnownHosts;
+use crate::laptop::Sinks;
 use crate::message::{Answer, AnswerTo, Lane};
 
 /// The version both sides run.
@@ -244,6 +246,61 @@ impl PairingRecords for MemoryRecords {
     }
 }
 
+/// Keeps the hosts a laptop was paired with in memory.
+pub(crate) struct MemoryKnown {
+    identity: Arc<Identity>,
+    certificates: Mutex<HashMap<HostId, Certificate>>,
+    failing: AtomicBool,
+}
+
+impl MemoryKnown {
+    /// What the laptop with `identity` knows, which is nothing yet.
+    pub(crate) fn new(identity: Arc<Identity>) -> Self {
+        Self {
+            identity,
+            certificates: Mutex::default(),
+            failing: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether everything fails from now on.
+    pub(crate) fn fail(&self, failing: bool) {
+        self.failing.store(failing, Ordering::SeqCst);
+    }
+
+    fn certificates(&self) -> Result<MutexGuard<'_, HashMap<HostId, Certificate>>, RecordsError> {
+        if self.failing.load(Ordering::SeqCst) {
+            return Err(RecordsError::new("disk failure"));
+        }
+        Ok(self.certificates.lock().unwrap())
+    }
+}
+
+impl KnownHosts for MemoryKnown {
+    fn identity(&self) -> Result<Arc<Identity>, RecordsError> {
+        self.certificates().map(|_| Arc::clone(&self.identity))
+    }
+
+    fn laptop(&self) -> LaptopName {
+        "test laptop".parse().unwrap()
+    }
+
+    fn certificate(&self, host: &HostId) -> Result<Option<Certificate>, RecordsError> {
+        Ok(self.certificates()?.get(host).cloned())
+    }
+
+    fn remember(&self, host: &HostId, certificate: &Certificate) -> Result<(), RecordsError> {
+        let mut certificates = self.certificates()?;
+        certificates.insert(host.clone(), certificate.clone());
+        Ok(())
+    }
+
+    fn forget(&self, host: &HostId) -> Result<(), RecordsError> {
+        self.certificates()?.remove(host);
+        Ok(())
+    }
+}
+
 /// What the laptop of a test needs to connect to a host it is paired with, and the test's hold on
 /// whom that host lets in.
 pub(crate) struct Keys {
@@ -257,16 +314,6 @@ pub(crate) struct Keys {
 }
 
 impl Keys {
-    /// The host `name` at `address`, as the laptop is told of it.
-    pub(crate) fn address(&self, name: &str, address: SocketAddr) -> HostAddress {
-        HostAddress {
-            host: partitur_core::testing::host(name),
-            address: typed(address),
-            certificate: self.host.clone(),
-            identity: Arc::clone(&self.laptop),
-        }
-    }
-
     /// Removes the laptop from those the host knows.
     pub(crate) fn unpair(&self) {
         self.access.set_laptops(Vec::new());
@@ -345,8 +392,8 @@ pub(crate) fn connecting_with(address: SocketAddr, tls: rustls::ClientConfig) ->
     laptop_endpoint(address, laptop_config(tls).unwrap()).unwrap()
 }
 
-/// A laptop's end for the host at `address`, which lets in the one that shows `certificate` alone and
-/// shows that of `identity`.
+/// A laptop's end for the host at `address`, which lets in the one that shows `certificate` alone
+/// and shows that of `identity`.
 pub(crate) fn client_endpoint(
     address: SocketAddr,
     certificate: &Certificate,

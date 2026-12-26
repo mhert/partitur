@@ -1,7 +1,7 @@
 //! One set of ports over this computer and any number of hosts.
 //!
-//! [`route`] puts the adapters of this computer and the [`RemoteHost`]s behind one [`Backend`],
-//! one [`Git`] and one [`Files`], and each request goes to the machine it is for. That is the
+//! [`route`] puts the adapters of this computer and the hosts behind one [`Backend`], one [`Git`]
+//! and one [`Files`], and each request goes to the machine it is for. That is the
 //! machine of its first path, and this computer for a request without a path. The adapter it goes
 //! to refuses it when another of its paths is elsewhere, so nothing is checked here. A request
 //! for a host that is not among them is refused as [`NotConnected`].
@@ -16,8 +16,9 @@
 //! out in two steps: the host reads the picture, and this computer stores it, with the app's own
 //! request. The app hears only of the end: of the stored picture, or of why it could not be read.
 //!
-//! No method waits. The hosts are held as long as the ports are, so none of them is dropped,
-//! which would wait for its connection to end, while a command is handled.
+//! Which hosts there are changes while the app runs, by the commands of the fourth port, the
+//! [`HostLinks`]. No method waits, also not for a host that is being dropped: see
+//! [`host_set`](crate::host_set).
 
 #[cfg(test)]
 mod tests;
@@ -29,12 +30,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures::channel::mpsc::UnboundedSender as Sink;
 use partitur_core::{
     Backend, BackendError, BackendId, BackendSessionId, ConfigId, ConfigValueId, Files, FilesError,
-    FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitQuery, GitRequestId, GitStep, HostId,
-    Machine, MachinePath, NotConnected, PermissionId, PermissionOptionId, PictureBytes,
-    PromptContent, RequestId, SessionId, SessionSetup,
+    FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitQuery, GitRequestId, GitStep,
+    HostLinks, Machine, MachinePath, PermissionId, PermissionOptionId, PictureBytes, PromptContent,
+    RequestId, SessionId, SessionSetup,
 };
 
 use crate::answer::files_failed;
+use crate::endpoint::ConnectError;
+use crate::host_set::{Hosts, Linking, Links};
 use crate::laptop::{RemoteHost, Sinks};
 
 /// The adapters of this computer.
@@ -47,8 +50,8 @@ pub struct LocalPorts {
     pub files: Box<dyn Files>,
 }
 
-/// The ports over all machines. The hosts are shared by the three: dropping the last of them
-/// drops the hosts, which waits until each connection has ended.
+/// The ports over all machines. Dropping `links` drops the hosts, which waits until each connection
+/// has ended. The other three find no host from then on.
 pub struct Routed {
     /// Runs each agent on the machine of its session's folder.
     pub backend: Box<dyn Backend>,
@@ -56,14 +59,21 @@ pub struct Routed {
     pub git: Box<dyn Git>,
     /// Reads each file on its machine.
     pub files: Box<dyn Files>,
+    /// Says which hosts there are. There is none at first.
+    pub links: Box<dyn HostLinks>,
 }
 
-/// The ports over this computer, whose adapters are `local`, and `hosts`. What the router answers
-/// itself goes into `sinks`, which are the ones the adapters and the hosts feed.
-#[must_use]
-pub fn route(local: LocalPorts, hosts: Vec<RemoteHost>, sinks: Sinks) -> Routed {
-    let hosts = Hosts(hosts.into());
-    Routed {
+/// The ports over this computer, whose adapters are `local`, and the hosts, which are connected
+/// with `linking`. What the router answers itself goes into `sinks`, which are the ones the
+/// adapters and the hosts feed.
+///
+/// # Errors
+///
+/// Returns [`ConnectError::Spawn`] when the thread that changes the hosts cannot be started.
+pub fn route(local: LocalPorts, linking: Linking, sinks: Sinks) -> Result<Routed, ConnectError> {
+    let hosts = Hosts::default();
+    let links = Links::start(hosts.clone(), linking, sinks.clone())?;
+    Ok(Routed {
         backend: Box::new(RoutedBackend {
             local: local.backend,
             hosts: hosts.clone(),
@@ -78,21 +88,8 @@ pub fn route(local: LocalPorts, hosts: Vec<RemoteHost>, sinks: Sinks) -> Routed 
             hosts,
             answers: sinks.files,
         }),
-    }
-}
-
-/// The hosts, shared by the ports.
-#[derive(Debug, Clone)]
-struct Hosts(Arc<[RemoteHost]>);
-
-impl Hosts {
-    /// The host named `name`.
-    fn get(&self, name: &HostId) -> Result<&RemoteHost, NotConnected> {
-        let mut hosts = self.0.iter();
-        hosts
-            .find(|host| host.host() == name)
-            .ok_or_else(|| NotConnected(name.clone()))
-    }
+        links: Box::new(links),
+    })
 }
 
 /// The machine a request that names `paths` is for.
@@ -114,17 +111,22 @@ struct RoutedBackend {
 }
 
 impl RoutedBackend {
-    fn on(&self, machine: &Machine) -> Result<&dyn Backend, NotConnected> {
+    /// What `run` makes of the backend of `machine`.
+    fn on(
+        &self,
+        machine: &Machine,
+        run: impl FnOnce(&dyn Backend) -> Result<(), BackendError>,
+    ) -> Result<(), BackendError> {
         match machine {
-            Machine::Local => Ok(&*self.local),
-            Machine::Host(host) => Ok(self.hosts.get(host)?),
+            Machine::Local => run(&*self.local),
+            Machine::Host(host) => self.hosts.with(host, |host| run(host))?,
         }
     }
 
-    /// The backend `session` was opened on.
-    fn of(&self, session: &SessionId) -> Result<&dyn Backend, NotConnected> {
+    /// The machine `session` was opened on.
+    fn of(&self, session: &SessionId) -> Machine {
         let machine = locked(&self.sessions).get(session).cloned();
-        self.on(&machine.unwrap_or(Machine::Local))
+        machine.unwrap_or(Machine::Local)
     }
 
     /// Remembers that `session` was opened in `cwd`.
@@ -142,8 +144,9 @@ impl Backend for RoutedBackend {
         cwd: &MachinePath,
         setup: SessionSetup,
     ) -> Result<(), BackendError> {
-        let port = self.on(cwd.machine())?;
-        port.new_session(request, session.clone(), backend, cwd, setup)?;
+        self.on(cwd.machine(), |port| {
+            port.new_session(request, session.clone(), backend, cwd, setup)
+        })?;
         self.opened(session, cwd);
         Ok(())
     }
@@ -157,31 +160,27 @@ impl Backend for RoutedBackend {
         cwd: &MachinePath,
         setup: SessionSetup,
     ) -> Result<(), BackendError> {
-        let port = self.on(cwd.machine())?;
-        port.load_session(
-            request,
-            session.clone(),
-            backend,
-            backend_session,
-            cwd,
-            setup,
-        )?;
+        self.on(cwd.machine(), |port| {
+            let session = session.clone();
+            port.load_session(request, session, backend, backend_session, cwd, setup)
+        })?;
         self.opened(session, cwd);
         Ok(())
     }
 
     fn prompt(&self, session: SessionId, content: Vec<PromptContent>) -> Result<(), BackendError> {
-        self.of(&session)?.prompt(session, content)
+        self.on(&self.of(&session), |port| port.prompt(session, content))
     }
 
     fn cancel(&self, session: SessionId) -> Result<(), BackendError> {
-        self.of(&session)?.cancel(session)
+        self.on(&self.of(&session), |port| port.cancel(session))
     }
 
     fn close_session(&self, session: SessionId) -> Result<(), BackendError> {
-        let port = self.of(&session)?;
-        locked(&self.sessions).remove(&session);
-        port.close_session(session)
+        self.on(&self.of(&session), |port| {
+            locked(&self.sessions).remove(&session);
+            port.close_session(session)
+        })
     }
 
     fn set_config(
@@ -190,7 +189,9 @@ impl Backend for RoutedBackend {
         option: &ConfigId,
         value: &ConfigValueId,
     ) -> Result<(), BackendError> {
-        self.of(&session)?.set_config(session, option, value)
+        self.on(&self.of(&session), |port| {
+            port.set_config(session, option, value)
+        })
     }
 
     fn respond_permission(
@@ -199,8 +200,9 @@ impl Backend for RoutedBackend {
         permission: PermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), BackendError> {
-        self.of(&session)?
-            .respond_permission(session, permission, option)
+        self.on(&self.of(&session), |port| {
+            port.respond_permission(session, permission, option)
+        })
     }
 }
 
@@ -210,23 +212,28 @@ struct RoutedGit {
 }
 
 impl RoutedGit {
-    fn on(&self, machine: &Machine) -> Result<&dyn Git, NotConnected> {
+    /// What `run` makes of the git of `machine`.
+    fn on(
+        &self,
+        machine: &Machine,
+        run: impl FnOnce(&dyn Git) -> Result<(), GitError>,
+    ) -> Result<(), GitError> {
         match machine {
-            Machine::Local => Ok(&*self.local),
-            Machine::Host(host) => Ok(self.hosts.get(host)?),
+            Machine::Local => run(&*self.local),
+            Machine::Host(host) => self.hosts.with(host, |host| run(host))?,
         }
     }
 }
 
 impl Git for RoutedGit {
     fn query(&self, request: GitRequestId, queries: Vec<GitQuery>) -> Result<(), GitError> {
-        let port = self.on(machine_of(queries.iter().map(GitQuery::folder)))?;
-        port.query(request, queries)
+        let machine = machine_of(queries.iter().map(GitQuery::folder)).clone();
+        self.on(&machine, |port| port.query(request, queries))
     }
 
     fn run(&self, request: GitRequestId, steps: Vec<GitStep>) -> Result<(), GitError> {
-        let port = self.on(machine_of(steps.iter().flat_map(GitStep::paths)))?;
-        port.run(request, steps)
+        let machine = machine_of(steps.iter().flat_map(GitStep::paths)).clone();
+        self.on(&machine, |port| port.run(request, steps))
     }
 }
 
@@ -283,16 +290,19 @@ impl Files for RoutedFiles {
         } else {
             machine_of(queries.iter().flat_map(FilesQuery::paths))
         };
-        let host = match machine {
+        let name = match machine {
             Machine::Local => return locked(&self.local).query(request, queries),
-            Machine::Host(name) => self.hosts.get(name),
+            Machine::Host(name) => name.clone(),
         };
-        match (host, queries.as_slice()) {
-            (Ok(host), [FilesQuery::KeepImage { source, dir }]) => {
+        let count = queries.len();
+        let asked = self.hosts.with(&name, |host| match queries.as_slice() {
+            [FilesQuery::KeepImage { source, dir }] => {
                 self.keep_image(host, request, source.clone(), dir.clone());
             }
-            (Ok(host), _) => Files::query(host, request, queries),
-            (Err(error), _) => fail(&self.answers, request, queries.len(), &error.into()),
+            _ => Files::query(host, request, queries),
+        });
+        if let Err(error) = asked {
+            fail(&self.answers, request, count, &error.into());
         }
     }
 }

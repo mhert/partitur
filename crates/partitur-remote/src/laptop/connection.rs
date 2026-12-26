@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use futures::FutureExt as _;
 use partitur_core::{
-    FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, NetAddress, SessionId, ToolCall,
-    ToolNotes, Version,
+    FilesEvent, HostEvent, HostFacts, HostId, HostLinkId, HtmlOffer, Machine, NetAddress,
+    SessionId, ToolCall, ToolNotes, Version,
 };
 use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
@@ -45,6 +45,8 @@ const UNREAD_MESSAGES: usize = 64;
 /// What the thread of a host works with.
 pub(super) struct Connector {
     pub(super) host: HostId,
+    /// The number of the connection.
+    pub(super) link: HostLinkId,
     /// The host as the machine its paths are on.
     pub(super) machine: Machine,
     pub(super) address: NetAddress,
@@ -180,8 +182,8 @@ impl Connector {
         locked(&self.state).connect();
         tracing::info!(host = %self.host, "connected");
         let facts = facts.placed_on(&self.machine);
-        let host = self.host.clone();
-        self.tell(HostEvent::Connected { host, facts });
+        let (host, link) = (self.host.clone(), self.link);
+        self.tell(HostEvent::Connected { host, link, facts });
         let mut link = Link::new(self, connection, to_host, from_host);
         let ended = link.run(orders).await;
         link.close(ended).await.disconnected(&self.host)
@@ -195,8 +197,9 @@ impl Connector {
             // Who reads a picture may panic over it, and the others are told all the same.
             let _ = catch_unwind(AssertUnwindSafe(|| self.give(ending)));
         }
-        let host = self.host.clone();
-        self.tell(HostEvent::Lost { host, reason: why });
+        let (host, link) = (self.host.clone(), self.link);
+        let reason = why;
+        self.tell(HostEvent::Lost { host, link, reason });
     }
 
     fn tell(&self, event: HostEvent) {

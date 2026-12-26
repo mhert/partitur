@@ -2,9 +2,9 @@
 //!
 //! Every machine has its own backends, home folder and temporary folders, so the app keeps
 //! [`HostFacts`] for this computer and for each host that is connected. A host tells its own when
-//! the connection to it is made, which reaches the app as [`HostEvent::Connected`]. After
-//! [`HostEvent::Lost`] nothing is known of it any more, and what needs one of its backends is
-//! refused as [`NotConnected`].
+//! the connection to it is made, which reaches the app as [`HostEvent::Connected`]. After the
+//! [`HostEvent::Lost`] of that connection nothing is known of it any more, and what needs one of
+//! its backends is refused as [`NotConnected`].
 //!
 //! The facts travel as plain text: a host writes its paths without saying which machine they are
 //! on, and whoever reads them puts them on that host with [`HostFacts::placed_on`].
@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::ids::{BackendId, BackendInfo, HostId};
+use crate::ids::{BackendId, BackendInfo, HostId, HostLinkId};
 use crate::machine_path::{Machine, MachinePath, stored};
 
 /// What a machine tells about itself. Its paths serialize as plain text.
@@ -76,11 +76,27 @@ pub enum HostEvent {
     Connected {
         /// The host.
         host: HostId,
+        /// The connection, as it was asked for.
+        link: HostLinkId,
         /// What it offers, its paths on the host.
         facts: HostFacts,
     },
     /// The host is not connected: the connection was lost or could not be made.
     Lost {
+        /// The host.
+        host: HostId,
+        /// The connection, as it was asked for.
+        link: HostLinkId,
+        /// Why.
+        reason: String,
+    },
+    /// This computer and the host know each other from now on.
+    Paired {
+        /// The host.
+        host: HostId,
+    },
+    /// This computer and the host were not paired. An earlier pairing is still there.
+    PairingFailed {
         /// The host.
         host: HostId,
         /// Why.

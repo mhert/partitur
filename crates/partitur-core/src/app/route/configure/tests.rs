@@ -4912,6 +4912,7 @@ fn a_connected_host_applies_only_the_settings_that_waited_for_it() {
         .unwrap();
 
     family.fixture.app.apply_host_event(HostEvent::Connected {
+        link: crate::ids::HostLinkId(1),
         host: crate::testing::host("elsewhere"),
         facts: HostFacts {
             config_error: None,

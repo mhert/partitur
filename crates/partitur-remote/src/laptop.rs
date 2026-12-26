@@ -32,9 +32,9 @@ use futures::channel::mpsc::UnboundedSender as Sink;
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
     Files, FilesError, FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitEvent, GitQuery,
-    GitRequestId, GitStep, HostEvent, HostId, HtmlOffer, Listening, Machine, MachinePath,
-    NetAddress, NotConnected, PermissionId, PermissionOptionId, PictureBytes, PromptContent,
-    RequestId, SessionId, SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
+    GitRequestId, GitStep, HostEvent, HostId, HostLinkId, HtmlOffer, Listening, Machine,
+    MachinePath, NetAddress, NotConnected, PermissionId, PermissionOptionId, PictureBytes,
+    PromptContent, RequestId, SessionId, SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -71,6 +71,8 @@ pub struct Sinks {
 pub struct HostAddress {
     /// The host's name.
     pub host: HostId,
+    /// The number of the connection, which its events carry.
+    pub link: HostLinkId,
     /// Where it is reached. The connection's thread looks it up, and the user is shown it as typed.
     pub address: NetAddress,
     /// The certificate it was paired with. A host that shows another one is refused.
@@ -157,6 +159,7 @@ impl RemoteHost {
     ) -> Result<Self, ConnectError> {
         let HostAddress {
             host,
+            link,
             address,
             certificate,
             identity,
@@ -181,6 +184,7 @@ impl RemoteHost {
         let name = format!("remote-{host}");
         let connector = Connector {
             host: host.clone(),
+            link,
             machine: machine.clone(),
             address,
             version,

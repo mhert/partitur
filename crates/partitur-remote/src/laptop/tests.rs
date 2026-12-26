@@ -70,6 +70,7 @@ impl Setup {
         let (sinks, told) = sinks();
         let to = HostAddress {
             host: partitur_core::testing::host("pc"),
+            link: HostLinkId(1),
             address,
             certificate: keys.host.clone(),
             identity: Arc::clone(&keys.laptop),
@@ -108,9 +109,11 @@ impl Window {
     /// Waits until the host is lost, and returns the reason.
     async fn lost(&mut self) -> String {
         match next(&mut self.hosts).await {
-            HostEvent::Lost { host, reason } if host == partitur_core::testing::host("pc") => {
-                reason
-            }
+            HostEvent::Lost {
+                host,
+                link: HostLinkId(1),
+                reason,
+            } if host == partitur_core::testing::host("pc") => reason,
             other => panic!("not lost: {other:?}"),
         }
     }
@@ -309,6 +312,7 @@ async fn connecting_reports_what_the_host_offers() {
     assert_eq!(
         next(&mut window.hosts).await,
         HostEvent::Connected {
+            link: HostLinkId(1),
             host: partitur_core::testing::host("pc"),
             facts: HostFacts {
                 home: Some(at_host("pc", "/home/pc")),
@@ -616,8 +620,8 @@ async fn the_next_address_is_tried() {
 
 const OTHER: &str = "the computer at pc.test is not the pc that was paired";
 
-/// An address that refuses does not keep the others from being tried. When none connects, its answer
-/// is what the user reads.
+/// An address that refuses does not keep the others from being tried. When none connects, its
+/// answer is what the user reads.
 #[tokio::test]
 async fn an_answer_that_refuses_is_final() {
     let (host, another) = (TestHost::start(), TestHost::start());

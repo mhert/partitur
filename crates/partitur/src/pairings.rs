@@ -144,18 +144,6 @@ pub enum Damage {
     OtherCertificate,
 }
 
-/// The identity of this computer as a laptop, which hosts know it by. It is made at the first use
-/// and kept in `remote/identity.json` below `data_dir`.
-///
-/// # Errors
-///
-/// Returns [`PairingsError::Damaged`] when the file is there and holds no identity, and another
-/// [`PairingsError`] when it cannot be read, or the identity cannot be made or written, among them
-/// [`PairingsError::Busy`] when another process does not finish making it.
-pub fn own_identity(data_dir: &Path) -> Result<Identity, PairingsError> {
-    Folder::new(data_dir.join(LAPTOP)).identity()
-}
-
 /// The files of this computer as a host, below the folder `serve` of the data folder.
 #[derive(Debug)]
 pub(crate) struct HostFiles {
@@ -167,8 +155,8 @@ pub(crate) struct HostFiles {
 pub(crate) struct Forgotten {
     /// Whether there was a laptop of that name.
     pub(crate) found: bool,
-    /// The first file that could not be read. It may be another laptop, or the one that was asked for
-    /// when that was not found.
+    /// The first file that could not be read. It may be another laptop, or the one that was asked
+    /// for when that was not found.
     pub(crate) unread: Option<PairingsError>,
 }
 
@@ -224,7 +212,7 @@ impl HostFiles {
     ///
     /// # Errors
     ///
-    /// As for [`own_identity`].
+    /// As for [`Folder::identity`].
     pub(crate) fn identity(&self) -> Result<Identity, PairingsError> {
         self.folder.identity()
     }
@@ -399,6 +387,12 @@ impl Folder {
     }
 
     /// The identity that is kept here, made now when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PairingsError::Damaged`] when the file is there and holds no identity, and another
+    /// [`PairingsError`] when it cannot be read, or the identity cannot be made or written, among
+    /// them [`PairingsError::Busy`] when another process does not finish making it.
     fn identity(&self) -> Result<Identity, PairingsError> {
         let _turn = self.turn()?;
         let path = self.file(IDENTITY);
@@ -590,6 +584,11 @@ mod tests {
     use crate::test_support::processes;
 
     const MOMENT: Duration = Duration::from_millis(200);
+
+    /// The identity of this computer as a laptop.
+    fn own_identity(data_dir: &Path) -> Result<Identity, PairingsError> {
+        Folder::new(data_dir.join(LAPTOP)).identity()
+    }
 
     fn host_files(data_dir: &tempfile::TempDir) -> HostFiles {
         HostFiles::under(data_dir.path())

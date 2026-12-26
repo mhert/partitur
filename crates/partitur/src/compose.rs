@@ -15,6 +15,7 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::clock::SystemClock;
 use anyhow::Context;
@@ -23,17 +24,17 @@ use partitur_config::{
     Config, ConfigError, ConfigSetup, DiskConfigFile, global_settings, hosts, update_check,
 };
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HostEvent, HtmlOffer,
-    ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall, Version,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HostEvent, HostLinks,
+    HtmlOffer, ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
+    Version,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::{HostAddress, RemoteHost, Sinks, route};
+use partitur_remote::{KnownHosts, Linking, Sinks, route};
 use partitur_store::{DiskProjectSettingsFile, DiskSearch, FileStore, FileWriter, StatePaths};
 
-use crate::machine::{self, MachinePorts, MachineSetup};
+use crate::machine::{self, MachineSetup};
 
 /// What the application is composed on.
-#[derive(Debug)]
 pub struct Setup {
     /// The path of `config.toml`; a file that does not exist is the built-in configuration.
     pub config_file: PathBuf,
@@ -45,23 +46,24 @@ pub struct Setup {
     /// The running executable, which a release's adapter bundle is found beside and which is
     /// the adapters' launcher on Windows; `None` when it is not known.
     pub exe: Option<PathBuf>,
-    /// The other machines whose projects the application opens. Each is connected to in the
-    /// background.
-    pub hosts: Vec<HostAddress>,
+    /// The certificates of the hosts this computer was paired with, and who it is for them.
+    pub known: Arc<dyn KnownHosts>,
 }
 
 /// The composed application: the app on its ports, and the stream of each port's answers.
 ///
 /// The app owns the store's writer and the backend, which owns the tool server. Dropping the
-/// app carries out every write still queued, then shuts the backend down and closes the
-/// connection of each host. That may wait for the agents and, for at most about two seconds each,
-/// for the hosts, so it is for the end of the program.
+/// app carries out every write still queued and then shuts the backend down, which may wait for the
+/// agents. Dropping the links waits for the hosts, for at most about two seconds each. Both are for
+/// the end of the program.
 pub struct Composed {
     /// The application, loaded from the data folder.
     pub app: App,
     /// What the agents report, and the tools the tool server answered itself.
     pub backend_events: UnboundedReceiver<BackendEvent>,
-    /// What is heard of the hosts; closed from the start when there is none.
+    /// Connects and pairs the hosts. There is none at first. Dropping it closes every connection.
+    pub links: Box<dyn HostLinks>,
+    /// What is heard of the hosts.
     ///
     /// The end of a host's connection is reported last, after what was open there has ended. But
     /// those endings arrive on the other channels, so whoever reads several of them may see
@@ -93,16 +95,15 @@ pub struct Composed {
 ///
 /// # Errors
 ///
-/// Fails when the store's writer, the tool server or the adapter runtime cannot start, when the
-/// connection to a host cannot be prepared (one that is not reached is a [`HostEvent::Lost`]), or
-/// when the app cannot be loaded from the data folder.
+/// Fails when the store's writer, the tool server, the adapter runtime or the thread of the hosts
+/// cannot start, or when the app cannot be loaded from the data folder.
 pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     let Setup {
         config_file,
         data_dir,
         process_env,
         exe,
-        hosts,
+        known,
     } = setup;
     let (config, layer, config_error) = load_config(&config_file);
     let update_check = update_check(&config);
@@ -130,12 +131,15 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         exe: exe.as_deref(),
     };
     let machine = machine::start(&machine_setup, &sinks)?;
-    let hosts = hosts
-        .into_iter()
-        .map(|host| connect(host, &machine, &sinks))
-        .collect::<anyhow::Result<_>>()?;
+    // Each host is told the same notes and the same offer of pages as the tool server here.
+    let linking = Linking {
+        known,
+        version: Version::parse(env!("CARGO_PKG_VERSION"))?,
+        notes: machine.notes.clone(),
+        html: machine.html.clone(),
+    };
     // Without a host too, so that there is one path a request takes.
-    let routed = route(machine.local, hosts, sinks);
+    let routed = route(machine.local, linking, sinks)?;
     let global = GlobalSettings {
         layer,
         home: machine.facts.home,
@@ -175,6 +179,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     Ok(Composed {
         app,
         backend_events,
+        links: routed.links,
         host_events,
         git_events,
         store_events,
@@ -187,16 +192,6 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         html_offer: machine.html,
         update_check,
     })
-}
-
-/// Connects to the host `to`, which reports into `sinks` as the adapters of this `machine` do. It
-/// is told the same notes and the same offer of pages as they are.
-fn connect(to: HostAddress, machine: &MachinePorts, sinks: &Sinks) -> anyhow::Result<RemoteHost> {
-    let host = to.host.clone();
-    let version = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    let (notes, html) = (machine.notes.clone(), machine.html.clone());
-    RemoteHost::connect(to, version, notes, html, sinks.clone())
-        .with_context(|| format!("failed to prepare the connection to {host}"))
 }
 
 /// The configuration `path` holds and the global settings layer it sets, or, when either

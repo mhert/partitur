@@ -526,6 +526,7 @@ pub(crate) fn remote_project() -> Project {
 /// `/home/pc` and the temporary folder `/scratch`.
 pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
     app.apply_host_event(HostEvent::Connected {
+        link: crate::ids::HostLinkId(1),
         host: crate::testing::host("pc"),
         facts: HostFacts {
             config_error: None,
@@ -547,6 +548,7 @@ pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
 /// Lets the connection to `pc` go.
 pub(crate) fn lose_pc(app: &mut App) {
     app.apply_host_event(HostEvent::Lost {
+        link: crate::ids::HostLinkId(1),
         host: crate::testing::host("pc"),
         reason: "the connection to pc was lost".into(),
     });

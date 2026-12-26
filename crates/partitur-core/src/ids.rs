@@ -136,6 +136,10 @@ numeric_id!(
     RequestId
 );
 numeric_id!(
+    /// Tells one connection to a host from the one before it and the one after.
+    HostLinkId
+);
+numeric_id!(
     /// Correlates a permission prompt with the user's decision.
     PermissionId
 );

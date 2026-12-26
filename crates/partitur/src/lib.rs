@@ -39,15 +39,15 @@
 //! - `serve [--listen <address>]` serves this computer's agents, git and files to the Partiturs
 //!   that were paired with it ([`serve`]), without a window, until SIGINT, SIGTERM or SIGHUP. It
 //!   listens on the address that is given, else on the one its configuration names, else on every
-//!   IPv4 address of this computer. It reads the user's configuration and writes only below the folder `serve` of the data folder, so it runs
-//!   beside a window, but only once on that folder. Started without a terminal it reads the login
-//!   shell's environment on Linux too. A release offers it on Linux alone: on macOS and
-//!   Windows it is a usage error there. The `orchestrate` example pairs with it and runs its
-//!   agents through it when `PARTITUR_E2E_SERVE` is `1`.
+//!   IPv4 address of this computer. It reads the user's configuration and writes only below the
+//!   folder `serve` of the data folder, so it runs beside a window, but only once on that folder.
+//!   Started without a terminal it reads the login shell's environment on Linux too. A release
+//!   offers it on Linux alone: on macOS and Windows it is a usage error there. The `orchestrate`
+//!   example pairs with it and runs its agents through it when `PARTITUR_E2E_SERVE` is `1`.
 //! - `pair`, `paired` and `unpair <name>` manage which computers may use `serve`
-//!   ([`pairing_commands`]). They work on the data folder that `serve` uses, start no window, widget
-//!   engine, runtime or log, and exit with status 0 or 1. Where `serve` is not offered, neither are
-//!   they.
+//!   ([`pairing_commands`]). They work on the data folder that `serve` uses, start no window,
+//!   widget engine, runtime or log, and exit with status 0 or 1. Where `serve` is not offered,
+//!   neither are they.
 //! - `import --claude` imports the sessions of the Claude Code accounts the configuration names
 //!   into the data folder ([`import`]) and prints what it did; `import --claude --dry-run` only
 //!   prints the plan and writes nothing. It runs before any window, log or widget engine starts,
@@ -128,7 +128,7 @@ use crate::import::{Ending, lock_for_start};
 use crate::widget_engine::{Events as WidgetEvents, Starting};
 
 pub use crate::compose::{Composed, Setup, compose};
-pub use crate::pairings::{Damage, KnownHostsFile, PairingsError, own_identity};
+pub use crate::pairings::{Damage, KnownHostsFile, PairingsError};
 
 /// Runs Partitur as the command line of this process asks and returns its exit status: the
 /// whole program, which the binary's `main` only calls.
@@ -384,8 +384,8 @@ fn process_env(serves: bool) -> ProcessEnv {
     shell_env::start(asked)
 }
 
-/// Runs `partitur serve` on the user's folders until it is asked to stop. It listens on `listen`, or
-/// else where the configuration says.
+/// Runs `partitur serve` on the user's folders until it is asked to stop. It listens on `listen`,
+/// or else where the configuration says.
 fn start_serving(listen: Option<SocketAddr>) -> anyhow::Result<()> {
     init_log();
     install_panic_hook(false);
@@ -430,7 +430,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let Composed {
         mut app,
         backend_events,
-        // Nothing is sent on it: there are no hosts yet.
+        // There are no hosts yet, so neither is used.
+        links: _links,
         host_events: _,
         git_events,
         store_events,
@@ -447,7 +448,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         data_dir: folders.data_dir().to_path_buf(),
         process_env: process_env.clone(),
         exe: env::current_exe().ok(),
-        hosts: Vec::new(),
+        known: Arc::new(KnownHostsFile::under(folders.data_dir())),
     })?;
     if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
         // Scanned in the background like a picked folder: the project shows once the scan

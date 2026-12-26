@@ -32,11 +32,11 @@
 //! `partitur pair` on that folder, reads the code and proves with it who it is, under an identity
 //! that is kept in its own throwaway data folder. The example's own configuration then names a
 //! command that does not exist, so a session started on the wrong side fails instead of passing
-//! unseen. A lost host fails the run with its reason. However the run ends, the program is asked to end with SIGTERM,
-//! which ends its agents, and is waited for; only an example that is itself killed leaves the
-//! program running, whose agents then end with the lost connection. Only on Linux can the program
-//! be given folders of its own while its agents keep the user's login, so elsewhere the example
-//! refuses the variable.
+//! unseen. A lost host fails the run with its reason. However the run ends, the program is asked to
+//! end with SIGTERM, which ends its agents, and is waited for; only an example that is itself
+//! killed leaves the program running, whose agents then end with the lost connection. Only on Linux
+//! can the program be given folders of its own while its agents keep the user's login, so elsewhere
+//! the example refuses the variable.
 //!
 //! Each session's system-prompt text is written to
 //! `agent-instructions/sessions/<session>.<connection>/partitur.instructions.md` in the
@@ -78,16 +78,16 @@ use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use futures::future;
 use futures::stream;
-use partitur::{Composed, Setup, compose, own_identity};
+use partitur::{Composed, KnownHostsFile, Setup, compose};
 use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BranchChoice, ChildChoice, ChildOutcome, Entry,
-    FilesEvent, HostEvent, HostId, Machine, MachinePath, ModuleEvent, OrchestratorTool,
-    PartiturTool, PeerTool, ProjectId, Scope, SessionId, SessionNode, SessionTool, Status,
-    StopReason, StoreEvent, ToolCall, ToolStatus,
+    FilesEvent, HostEvent, HostId, HostLinkId, HostLinks, HostTarget, Machine, MachinePath,
+    ModuleEvent, OrchestratorTool, PartiturTool, PeerTool, ProjectId, Scope, SessionId,
+    SessionNode, SessionTool, Status, StopReason, StoreEvent, ToolCall, ToolStatus, TypedCode,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::{HostAddress, PairError};
+use partitur_remote::PairError;
 use partitur_store::StatePaths;
 use tracing_subscriber::EnvFilter;
 
@@ -191,8 +191,7 @@ fn run(started: Instant) -> Result<(), BoxError> {
             host.listens
         ),
     );
-    let ran = host.pair(data_dir.path()).and_then(|address| {
-        say(started, format!("host {HOST} · paired"));
+    let ran = host.offer().and_then(|offer| {
         let root = MachinePath::new(Machine::Host(HostId::try_from(HOST)?), project_dir.path());
         say_instructions(started, &StatePaths::under(&host.serves));
         let config = config_text(NO_AGENT, &[], toml::Table::new());
@@ -202,7 +201,7 @@ fn run(started: Instant) -> Result<(), BoxError> {
             &root,
             data_dir.path(),
             &config,
-            Some(address),
+            Some(offer),
         )
     });
     let ended = host.end();
@@ -232,14 +231,14 @@ fn say_instructions(started: Instant, paths: &StatePaths) {
 
 /// Composes the app on the data folder `data` and the configuration `config`, opens `root`, which
 /// is `project` on the machine the agents run on, and drives the orchestration to its end. That
-/// machine is `host`, or this side without one.
+/// machine is the one of `host`, which it is paired with first, or this side without one.
 fn orchestrate(
     started: Instant,
     project: &Path,
     root: &MachinePath,
     data: &Path,
     config: &str,
-    host: Option<HostAddress>,
+    host: Option<Offer>,
 ) -> Result<(), BoxError> {
     // The adapter is configured as a user would configure it: a `config.toml` in the throwaway
     // data folder names the one backend, and the application is composed on it as the program
@@ -250,6 +249,8 @@ fn orchestrate(
     let Composed {
         mut app,
         backend_events: events,
+        // Held until the run is over, since dropping it closes the connection.
+        links,
         host_events,
         mut store_events,
         files_events,
@@ -268,9 +269,13 @@ fn orchestrate(
         // The adapter inherits the example's environment, with nothing added.
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
-        hosts: host.into_iter().collect(),
+        known: Arc::new(KnownHostsFile::under(data)),
     })?;
     let received = forward(events, tool_calls, files_events, host_events);
+    if let Some(offer) = host {
+        pair(&*links, &received, offer)?;
+        say(started, format!("host {HOST} · paired"));
+    }
     let driven = drive(started, &mut app, &received, &mut store_events, root);
     if let Err(error) = driven {
         // What a lost host ends can be read before its loss, which alone has the reason.
@@ -376,11 +381,45 @@ fn opened(
 /// Returns why the host is lost, when it is.
 fn take_host(app: &mut App, event: HostEvent) -> Result<(), BoxError> {
     let lost = match &event {
-        HostEvent::Connected { .. } => None,
         HostEvent::Lost { reason, .. } => Some(reason.clone()),
+        HostEvent::Connected { .. }
+        | HostEvent::Paired { .. }
+        | HostEvent::PairingFailed { .. } => None,
     };
     app.apply_host_event(event);
     lost.map_or(Ok(()), |reason| Err(reason.into()))
+}
+
+/// Pairs with the host that made `offer`, as `links` does for the user, and connects to it. What is
+/// heard of the host is `received`.
+///
+/// # Errors
+///
+/// Fails when the two are not paired.
+fn pair(
+    links: &dyn HostLinks,
+    received: &mpsc::Receiver<Incoming>,
+    offer: Offer,
+) -> Result<(), BoxError> {
+    let Offer { to, code } = offer;
+    let deadline = Instant::now() + LOOK_LIMIT;
+    loop {
+        links.pair(to.clone(), code.clone());
+        // It ends by itself in half a minute.
+        match received.recv()? {
+            Incoming::Host(HostEvent::Paired { .. }) => break,
+            // The program looks for a new code every second, and nobody types one faster.
+            Incoming::Host(HostEvent::PairingFailed { reason, .. })
+                if reason == PairError::NoCode.to_string() && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(200));
+            }
+            Incoming::Host(HostEvent::PairingFailed { reason, .. }) => return Err(reason.into()),
+            _ => return Err("something else happened before the host was paired".into()),
+        }
+    }
+    links.connect(HostLinkId(1), to);
+    Ok(())
 }
 
 /// Why the host is lost, when that is `received` within [`LOSS_LIMIT`]. Everything received before
@@ -395,6 +434,13 @@ fn loss(received: &mpsc::Receiver<Incoming>) -> Option<String> {
             _ => return None,
         }
     }
+}
+
+/// What the user carries from the host to this side.
+struct Offer {
+    /// The host and where it listens.
+    to: HostTarget,
+    code: TypedCode,
 }
 
 /// A running `partitur serve` on folders of its own. Dropping it ends it.
@@ -414,8 +460,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// Fails where the program cannot be kept off the user's folders, when it was not built and when
-    /// it does not listen in time.
+    /// Fails where the program cannot be kept off the user's folders, when it was not built and
+    /// when it does not listen in time.
     fn start(folder: &Path, command: &str, args: &[String]) -> Result<Self, BoxError> {
         if !cfg!(target_os = "linux") {
             return Err(format!(
@@ -451,13 +497,12 @@ impl Host {
         Ok(host)
     }
 
-    /// Pairs the example, whose data folder is `data`, with the program, and returns the host as
-    /// [`compose`] is told of it.
+    /// Has the program offer a code, as the user does who sits there.
     ///
     /// # Errors
     ///
-    /// Fails when the program offers no code and when the two are not paired.
-    fn pair(&self, data: &Path) -> Result<HostAddress, BoxError> {
+    /// Fails when the program offers none.
+    fn offer(&self) -> Result<Offer, BoxError> {
         const SAYS: &str = "Pairing code: ";
         let said = program_on(&self.folder)?.arg("pair").output()?;
         if !said.status.success() {
@@ -466,25 +511,13 @@ impl Host {
         let said = String::from_utf8(said.stdout)?;
         let code = said.lines().find_map(|line| line.strip_prefix(SAYS));
         // What it said instead may hold the code, so it is not printed.
-        let code = code.ok_or("partitur pair showed no code")?.parse()?;
-        let address = self.listens.parse()?;
-        let identity = own_identity(data)?;
-        let name = "the example".parse()?;
-        let deadline = Instant::now() + LOOK_LIMIT;
-        let certificate = loop {
-            match partitur_remote::pair(&address, &identity, &code, &name) {
-                // The program looks for a new code every second, and nobody types one faster.
-                Err(PairError::NoCode) if Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(200));
-                }
-                paired => break paired?,
-            }
-        };
-        Ok(HostAddress {
-            host: HostId::try_from(HOST)?,
-            address,
-            certificate,
-            identity: Arc::new(identity),
+        let code = code.ok_or("partitur pair showed no code")?;
+        Ok(Offer {
+            to: HostTarget {
+                host: HostId::try_from(HOST)?,
+                address: self.listens.parse()?,
+            },
+            code: TypedCode::new(code),
         })
     }
 

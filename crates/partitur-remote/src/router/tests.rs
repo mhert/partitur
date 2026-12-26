@@ -3,11 +3,16 @@
 use partitur_core::testing::{
     Call, GitCall, MemoryFiles, MemoryGit, RecordingBackend, at, at_host,
 };
-use partitur_core::{FilesAnswer, HostEvent, HtmlOffer, ProjectId, ToolNotes, ToolRole};
+use partitur_core::{
+    FilesAnswer, HostEvent, HostLinkId, HostTarget, HtmlOffer, NotConnected, ProjectId, ToolNotes,
+    ToolRole,
+};
 
 use super::*;
+use crate::known_hosts::KnownHosts;
 use crate::test_support::{
-    Held, Side, TestHost, Told, VERSION, claude, created, drained, next, sinks, until,
+    Held, MemoryKnown, Side, TestHost, Told, VERSION, claude, created, drained, next, sinks, typed,
+    until,
 };
 
 /// The ports over this computer, whose adapters are fakes, and the host `pc`, which serves fakes
@@ -26,10 +31,15 @@ impl Machines {
     async fn connected() -> Self {
         let mut host = TestHost::start();
         let (sinks, mut told) = sinks();
-        let to = host.keys.address("pc", host.server.address());
-        let version = VERSION.parse().unwrap();
-        let (notes, html) = (ToolNotes::default(), HtmlOffer::default());
-        let remote = RemoteHost::connect(to, version, notes, html, sinks.clone()).unwrap();
+        let pc = partitur_core::testing::host("pc");
+        let known = MemoryKnown::new(Arc::clone(&host.keys.laptop));
+        known.remember(&pc, &host.keys.host).unwrap();
+        let linking = Linking {
+            known: Arc::new(known),
+            version: VERSION.parse().unwrap(),
+            notes: ToolNotes::default(),
+            html: HtmlOffer::default(),
+        };
         let backend = RecordingBackend::new();
         let (git, files) = (MemoryGit::new(), MemoryFiles::new());
         let local = LocalPorts {
@@ -37,7 +47,12 @@ impl Machines {
             git: Box::new(git.clone()),
             files: Box::new(files.clone()),
         };
-        let routed = Held::new(route(local, vec![remote], sinks));
+        let routed = Held::new(route(local, linking, sinks).unwrap());
+        let to = HostTarget {
+            host: pc,
+            address: typed(host.server.address()),
+        };
+        routed.links.connect(HostLinkId(1), to);
         let event = next(&mut told.hosts).await;
         assert!(matches!(event, HostEvent::Connected { .. }), "{event:?}");
         Self {
@@ -470,4 +485,27 @@ async fn a_picture_ends_before_its_host_is_lost() {
     let told = drained(&mut machines.told.files);
     assert_eq!(told, [answered(8, vec![Err(refused)])]);
     assert_eq!(machines.files.queries(), []);
+}
+
+#[tokio::test]
+async fn a_host_that_is_gone_is_refused_like_an_unknown_one() {
+    let mut machines = Machines::connected().await;
+    let session = SessionId::new();
+    machines.open(&session, 1, &at_host("pc", "/w")).unwrap();
+    machines.live(&session, 1).await;
+
+    machines
+        .routed
+        .links
+        .disconnect(&partitur_core::testing::host("pc"));
+    let event = next(&mut machines.told.hosts).await;
+    assert!(matches!(event, HostEvent::Lost { .. }), "{event:?}");
+
+    // The session stays that host's, so this computer's backend is not asked.
+    let refused = machines.routed.backend.cancel(session);
+    assert_eq!(
+        refused,
+        Err(BackendError::NotConnected(not_connected("pc")))
+    );
+    assert_eq!(machines.backend.calls(), []);
 }

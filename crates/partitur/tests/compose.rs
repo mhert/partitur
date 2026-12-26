@@ -10,11 +10,12 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
-use partitur::{Composed, Setup, compose};
+use partitur::{Composed, KnownHostsFile, Setup, compose};
 use partitur_core::{ConfigEvent, MachinePath, ProjectId, ProjectSettingsEvent, StoreEvent};
 use partitur_process::ProcessEnv;
 use partitur_store::StatePaths;
@@ -53,7 +54,7 @@ fn composed(config: &str) -> (Composed, TempDir, TempDir) {
         data_dir: data_dir.path().to_path_buf(),
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
-        hosts: Vec::new(),
+        known: Arc::new(KnownHostsFile::under(data_dir.path())),
     })
     .unwrap();
     (composed, config_dir, data_dir)

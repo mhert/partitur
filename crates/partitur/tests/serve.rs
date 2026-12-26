@@ -20,13 +20,14 @@ use futures::channel::mpsc::{TryRecvError, UnboundedReceiver, unbounded};
 use partitur::{Composed, Setup, compose};
 use partitur_core::testing::at_host;
 use partitur_core::{
-    App, Backend, BackendEvent, BackendId, HostEvent, HtmlOffer, MachinePath, RequestId, Scope,
-    SessionId, SessionSetup, ToolNotes, ToolRole,
+    App, Backend, BackendEvent, BackendId, HostEvent, HostId, HostLinkId, HostTarget, HtmlOffer,
+    MachinePath, RequestId, Scope, SessionId, SessionSetup, ToolNotes, ToolRole,
 };
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
 use partitur_remote::{
-    Certificate, HostAddress, Identity, PairError, PairingCode, RemoteHost, Sinks,
+    Certificate, HostAddress, Identity, KnownHosts, LaptopName, PairError, PairingCode,
+    RecordsError, RemoteHost, Sinks,
 };
 use partitur_store::{DataLock, StatePaths};
 use tempfile::TempDir;
@@ -303,6 +304,7 @@ impl Serving {
         let certificate = BASE64.decode(file["certificate"].as_str().unwrap());
         HostAddress {
             host: partitur_core::testing::host(PC),
+            link: HostLinkId(1),
             address: self.address.parse().unwrap(),
             certificate: Certificate::from_der(certificate.unwrap()).unwrap(),
             identity: Arc::clone(&self.laptop),
@@ -432,6 +434,7 @@ impl Laptop {
         let facts = match next(&mut heard, "the connection") {
             HostEvent::Connected { facts, .. } => facts,
             HostEvent::Lost { reason, .. } => return Err(reason),
+            other => panic!("nothing was paired: {other:?}"),
         };
         let backends = facts.backends.into_iter().map(|backend| backend.name);
         Ok(Self {
@@ -805,14 +808,39 @@ fn it_serves_on_every_address() {
     Laptop::connect(host);
 }
 
-/// The application over `data` and `hosts`, without a configuration of its own.
-fn composed(data: &TempDir, hosts: Vec<HostAddress>) -> Composed {
+/// What a laptop knows that was paired with one host.
+struct Paired(HostAddress);
+
+impl KnownHosts for Paired {
+    fn identity(&self) -> Result<Arc<Identity>, RecordsError> {
+        Ok(Arc::clone(&self.0.identity))
+    }
+
+    fn laptop(&self) -> LaptopName {
+        LaptopName::default()
+    }
+
+    fn certificate(&self, host: &HostId) -> Result<Option<Certificate>, RecordsError> {
+        Ok((*host == self.0.host).then(|| self.0.certificate.clone()))
+    }
+
+    fn remember(&self, _: &HostId, _: &Certificate) -> Result<(), RecordsError> {
+        Err(RecordsError::new("nothing is kept here"))
+    }
+
+    fn forget(&self, _: &HostId) -> Result<(), RecordsError> {
+        Err(RecordsError::new("nothing is kept here"))
+    }
+}
+
+/// The application over `data`, without a configuration of its own, that knows `host`.
+fn composed(data: &TempDir, host: HostAddress) -> Composed {
     compose(Setup {
         config_file: data.path().join("config.toml"),
         data_dir: data.path().join("data"),
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
-        hosts,
+        known: Arc::new(Paired(host)),
     })
     .unwrap()
 }
@@ -857,7 +885,13 @@ fn a_project_opens_through_the_host() {
     let root = at_host(PC, partitur_process::canonical(repository.path()).unwrap());
     let data = tempfile::tempdir().unwrap();
 
-    let mut composed = composed(&data, vec![serving.host()]);
+    let host = serving.host();
+    let to = HostTarget {
+        host: host.host.clone(),
+        address: host.address.clone(),
+    };
+    let mut composed = composed(&data, host.clone());
+    composed.links.connect(HostLinkId(1), to);
     let connected = next(&mut composed.host_events, "the host");
     composed.app.apply_host_event(connected);
     composed.app.open_project(&root);
@@ -886,10 +920,10 @@ fn a_project_opens_through_the_host() {
     drop(composed);
 
     // Without the host the project is still there, on the host.
-    let mut composed = self::composed(&data, Vec::new());
+    let mut composed = self::composed(&data, host);
     assert_eq!(roots(&composed.app), [root]);
     let heard = composed.host_events.try_recv();
-    assert!(matches!(heard, Err(TryRecvError::Closed)), "{heard:?}");
+    assert!(matches!(heard, Err(TryRecvError::Empty)), "{heard:?}");
     composed.app.open_project(&at_host("server", "/work"));
     let refused = next(&mut composed.files_events, "the refusal");
     let error = composed.app.apply_files_event(refused).unwrap_err();

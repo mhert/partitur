@@ -19,6 +19,7 @@ mod git;
 mod git_card;
 mod history_marks;
 mod host;
+mod host_links;
 mod html_offer;
 mod ids;
 pub mod import;
@@ -104,11 +105,13 @@ pub use git::{
 pub use git_card::{GitCardView, LiveGit, head_label};
 pub use history_marks::HistoryMarks;
 pub use host::{HostEvent, HostFacts, NotConnected};
+pub use host_links::{HostLinks, HostTarget, NoHostLinks, TypedCode};
 pub use html_offer::HtmlOffer;
 pub use ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, HostId,
-    InvalidBackendId, InvalidHostId, InvalidRepositoryId, PermissionId, PermissionOptionId,
-    ProjectId, ProposalId, QuestionId, RepositoryId, RequestId, ReviewId, SessionId, ToolCallId,
+    HostLinkId, InvalidBackendId, InvalidHostId, InvalidRepositoryId, PermissionId,
+    PermissionOptionId, ProjectId, ProposalId, QuestionId, RepositoryId, RequestId, ReviewId,
+    SessionId, ToolCallId,
 };
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
 pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_content};
