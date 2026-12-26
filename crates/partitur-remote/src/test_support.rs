@@ -1,6 +1,7 @@
 //! What the tests of a connection share: two sides that are paired and joined over real loopback
-//! sockets, a laptop that speaks the messages itself, a host that serves in-memory ports and keeps its
-//! pairings in memory, the app's channels, what the crate logs, and a limit on how long a test waits.
+//! sockets, a laptop that speaks the messages itself, a host that serves in-memory ports and keeps
+//! its pairings in memory, the app's channels, what the crate logs, and a limit on how long a test
+//! waits.
 #![allow(clippy::unwrap_used)]
 
 use std::future::pending;

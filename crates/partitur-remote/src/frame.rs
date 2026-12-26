@@ -1,8 +1,9 @@
 //! How a message goes over a stream: a `u32` big-endian length, then that many bytes of JSON.
 //!
 //! Both ends name the most bytes a message may have, [`MAX_HELLO`] while they greet each other,
-//! [`MAX_MESSAGE`] after that and [`MAX_PAIRING`] while they pair. A longer one is not encoded, and its length alone is enough
-//! to refuse it. Reading takes memory only as the bytes of a message arrive.
+//! [`MAX_MESSAGE`] after that and [`MAX_PAIRING`] while they pair. A longer one is not encoded, and
+//! its length alone is enough to refuse it. Reading takes memory only as the bytes of a message
+//! arrive.
 
 use std::io;
 

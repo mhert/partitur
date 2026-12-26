@@ -17,6 +17,7 @@ use crate::access::{PairedLaptop, PairingOffer};
 use crate::code::Proof;
 use crate::endpoint::{NOT_PAIRED, listening_with, server_endpoint, server_tls};
 use crate::laptop::{HostAddress, RemoteHost};
+use crate::reason::reason;
 use crate::test_support::{
     Held, Stream, TestHost, TestLaptop, VERSION, accepted, hosting, offer_a_code, pair as joined,
     sinks, within, without_its_key,
@@ -564,7 +565,8 @@ async fn a_silent_host_is_not_waited_for() {
     let pairing =
         spawn_blocking(move || pair_within(loopback(nobody), &identity, &code, &name(), limit));
     let host = FakeHost::start();
-    let quiet = host.paired_by(&laptop, &new_code(), limit);
+    // Long enough for the handshake on a busy machine, which the host's end needs to see.
+    let quiet = host.paired_by(&laptop, &new_code(), Duration::from_secs(3));
     let _open = host.accept().await;
 
     for (pairing, silent) in [(pairing, nobody), (quiet, host.address())] {
@@ -617,17 +619,36 @@ async fn a_binding_is_that_of_one_connection() {
     assert_eq!(ours.host, host.fingerprint());
 }
 
-#[test]
-fn no_error_shows_the_code() {
-    let host = TestHost::start();
-    offer_a_code(&host.keys.access);
-    let code = new_code();
+/// The errors that carry one of the system's or of QUIC's, one of them with words that whoever
+/// answers chose.
+#[tokio::test]
+async fn no_error_shows_the_code() {
+    let (host, code) = (FakeHost::start(), new_code());
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let pairing = host.paired_by(&laptop, &code, PATIENCE);
+    let (connection, mut stream) = host.accept().await;
+    let _: PairingToHost = stream.next().await;
+    connection.close(0u8.into(), code.to_string().as_bytes());
+    let lost = within(pairing).await.unwrap().unwrap_err();
+    let nowhere = "127.0.0.1:0".parse().unwrap();
+    let unusable = spawn_blocking({
+        let code = code.clone();
+        move || pair(nowhere, &laptop, &code, &name())
+    });
+    let unusable = within(unusable).await.unwrap().unwrap_err();
+    assert!(matches!(lost, PairError::Connection { .. }), "{lost:?}");
+    assert!(
+        matches!(unusable, PairError::Address { .. }),
+        "{unusable:?}"
+    );
 
-    let error = pair_with(&host, &Identity::generate().unwrap(), &code).unwrap_err();
-
-    let shown = format!("{error:?} {error}");
-    for text in [code.to_string(), code.to_string().replace('-', "")] {
-        assert!(!shown.contains(&text), "{shown}");
+    for error in [lost, unusable] {
+        let shown = format!("{error:?} {}", reason(&error));
+        // `Debug` shows words as the bytes they are.
+        let bytes = format!("{:?}", code.to_string().as_bytes());
+        for text in [code.to_string(), code.to_string().replace('-', ""), bytes] {
+            assert!(!shown.contains(text.trim_matches(['[', ']'])), "{shown}");
+        }
     }
 }
 

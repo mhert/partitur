@@ -31,6 +31,15 @@ impl Host {
         Self::with_limits(Limits::default())
     }
 
+    /// One whose deadline no test reaches, so that a connection it ends was ended for what was
+    /// said on it.
+    fn without_a_deadline() -> Self {
+        Self::with_limits(Limits {
+            hello: Duration::from_secs(3600),
+            ..Limits::default()
+        })
+    }
+
     fn with_limits(limits: Limits) -> Self {
         let (hosting, keys) = hosting();
         let nobody_works = || Err::<HostPorts, _>(io::Error::other("nobody works here"));
@@ -109,21 +118,26 @@ impl Laptop {
 
     /// Waits until the host has ended the connection. It says nothing about why.
     async fn let_go(&self) {
-        let closed = within(self.connection.closed()).await;
-        match &closed {
-            ConnectionError::ApplicationClosed(close) => {
-                assert_eq!(close.error_code, 0_u32.into());
-                assert!(close.reason.is_empty(), "{closed:?}");
-            }
-            // The one packet that says so may be lost on a busy machine.
-            ConnectionError::Reset => {}
-            _ => panic!("not closed by the host: {closed:?}"),
-        }
+        let_go(&self.connection).await;
     }
 
     /// How many frames with a message have come.
     fn heard(&self) -> u64 {
         self.connection.stats().frame_rx.stream
+    }
+}
+
+/// Waits until the host has ended `connection`. It says nothing about why.
+async fn let_go(connection: &Connection) {
+    let closed = within(connection.closed()).await;
+    match &closed {
+        ConnectionError::ApplicationClosed(close) => {
+            assert_eq!(close.error_code, 0_u32.into());
+            assert!(close.reason.is_empty(), "{closed:?}");
+        }
+        // The one packet that says so may be lost on a busy machine.
+        ConnectionError::Reset => {}
+        _ => panic!("not closed by the host: {closed:?}"),
     }
 }
 
@@ -168,13 +182,15 @@ async fn a_laptop_that_knows_the_code_is_kept() {
 /// Without the last one a restarted host would offer the code again, with all its guesses.
 #[tokio::test]
 async fn five_wrong_codes_are_kept() {
+    capture_the_log();
+    let why = "no space left for the guessed code";
     for disk_is_full in [false, true] {
         let host = Host::start();
         let (asked, spent) = mpsc::channel();
         host.keys.records.ask(move |kept| {
             asked.send(kept.clone()).unwrap();
             if disk_is_full {
-                Err(full_disk())
+                Err(RecordsError::new(io::Error::other(why)))
             } else {
                 Ok(())
             }
@@ -200,6 +216,13 @@ async fn five_wrong_codes_are_kept() {
         assert_eq!(again.refused().await, PairingRefusal::NoCode);
         assert_eq!(host.kept_the_code_alone(), !disk_is_full);
     }
+    // The laptop was not told, so the log has to.
+    let lines = logged(why);
+    assert!(
+        matches!(lines.as_slice(), [line] if line.contains("ERROR")
+            && line.contains("the pairing cannot be kept: ")),
+        "{lines:?}"
+    );
 }
 
 #[tokio::test]
@@ -262,9 +285,15 @@ async fn a_stranger_who_pairs_slowly_is_let_go() {
     let mut slow = host.stranger().await;
     slow.proves(&host.code).await;
     slow.host_proves(&host.code).await;
+    // One that opens no stream at all. The slow one has spent the code, which lets no stranger in.
+    offer_a_code(&host.keys.access);
+    let identity = Identity::generate().unwrap();
+    let mute = TestLaptop::pairing(host.server.address(), &host.keys.host, &identity).await;
+    let mute = mute.unwrap().connection;
 
     silent.let_go().await;
     slow.let_go().await;
+    let_go(&mute).await;
 
     assert!(host.kept_the_code_alone());
     assert!(!host.keys.access.knows(slow.identity.certificate()));
@@ -319,7 +348,7 @@ async fn taking_nothing(address: SocketAddr, keys: &Keys, identity: &Identity) -
 /// None of these is a guess, and none is kept.
 #[tokio::test]
 async fn a_pairing_message_is_small() {
-    let host = Host::start();
+    let host = Host::without_a_deadline();
     let mut too_large = 1025_u32.to_be_bytes().to_vec();
     too_large.push(b'{');
     let unknown = framed(br#"{"Explode":1}"#);
@@ -361,7 +390,7 @@ fn name_of(size: usize) -> Vec<u8> {
 
 #[tokio::test]
 async fn a_name_that_cannot_be_used_ends_the_pairing() {
-    let host = Host::start();
+    let host = Host::without_a_deadline();
     let long = "x".repeat(65);
     for name in ["", "two\nlines", "red\u{1b}[31m", "\u{202e}potpal", &long] {
         let code = offer_a_code(&host.keys.access);
@@ -526,6 +555,17 @@ async fn the_log_tells_who_paired_but_no_code() {
     for code in [&guess, &host.code] {
         for text in [code.to_string(), code.to_string().replace('-', "")] {
             assert!(logged(&text).is_empty());
+        }
+    }
+    for (code, side, binding) in [
+        (&guess, Side::Laptop, &wrong.binding),
+        (&host.code, Side::Laptop, &laptop.binding),
+        (&host.code, Side::Host, &laptop.binding),
+    ] {
+        // As it goes over the wire, and as `Debug` shows the bytes.
+        let sent = serde_json::to_string(&proof(code, side, binding)).unwrap();
+        for text in [sent.replace(',', ", "), sent] {
+            assert!(logged(text.trim_matches(['[', ']'])).is_empty());
         }
     }
 }
