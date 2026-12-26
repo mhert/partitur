@@ -3,6 +3,7 @@
 //! limit on how long a test waits.
 #![allow(clippy::unwrap_used)]
 
+use std::future::pending;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -24,6 +25,8 @@ use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
+use tokio::time::error::Elapsed;
+use tokio::time::timeout;
 
 use crate::endpoint::{Certificate, SERVER_NAME, ServerIdentity, client_endpoint, server_endpoint};
 use crate::frame::{MAX_MESSAGE, encode, read};
@@ -35,23 +38,59 @@ use crate::message::{Answer, Lane};
 /// The version both sides run.
 pub(crate) const VERSION: &str = "0.9.0";
 
-/// Whether a wait of any test ran out already.
-static RAN_OUT: AtomicBool = AtomicBool::new(false);
+/// How long the tests wait.
+static PATIENCE: Patience = Patience::new(Duration::from_secs(10), Duration::from_millis(200));
 
-/// What `work` gives. A test whose work hangs fails here instead of holding up the suite. After
-/// the first that did, the others wait only briefly: the run has failed, and when the host does
-/// not answer at all, nearly every test would wait to the end.
+/// What `work` gives. A test whose work hangs fails here instead of holding up the suite.
 pub(crate) async fn within<T>(work: impl Future<Output = T>) -> T {
-    let limit = if RAN_OUT.load(Ordering::Relaxed) {
-        Duration::from_millis(200)
-    } else {
-        Duration::from_secs(10)
-    };
-    let done = tokio::time::timeout(limit, work).await;
-    if done.is_err() {
-        RAN_OUT.store(true, Ordering::Relaxed);
+    PATIENCE.wait(work).await.unwrap()
+}
+
+/// A limit on each wait. After the first that ran out, the others wait only briefly: the run has
+/// failed, and when the host does not answer at all, nearly every test would wait to the end.
+struct Patience {
+    at_first: Duration,
+    afterwards: Duration,
+    /// Whether a wait ran out already.
+    ran_out: AtomicBool,
+}
+
+impl Patience {
+    const fn new(at_first: Duration, afterwards: Duration) -> Self {
+        Self {
+            at_first,
+            afterwards,
+            ran_out: AtomicBool::new(false),
+        }
     }
-    done.unwrap()
+
+    fn limit(&self) -> Duration {
+        if self.ran_out.load(Ordering::Relaxed) {
+            self.afterwards
+        } else {
+            self.at_first
+        }
+    }
+
+    async fn wait<T>(&self, work: impl Future<Output = T>) -> Result<T, Elapsed> {
+        let done = timeout(self.limit(), work).await;
+        if done.is_err() {
+            self.ran_out.store(true, Ordering::Relaxed);
+        }
+        done
+    }
+}
+
+#[tokio::test]
+async fn after_a_wait_that_ran_out_the_others_are_brief() {
+    let (at_first, afterwards) = (Duration::from_millis(2), Duration::from_millis(1));
+    let patience = Patience::new(at_first, afterwards);
+
+    assert_eq!(patience.wait(async { 1 }).await.unwrap(), 1);
+    assert_eq!(patience.limit(), at_first);
+
+    patience.wait(pending::<()>()).await.unwrap_err();
+    assert_eq!(patience.limit(), afterwards);
 }
 
 /// Drops `value` on a thread of its own, for a drop that waits. What it returns resolves when
