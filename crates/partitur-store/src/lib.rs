@@ -16,7 +16,7 @@ pub mod toml_text;
 pub mod writer;
 
 pub use attachments::DiskAttachments;
-pub use file_store::{FileStore, write_durably};
+pub use file_store::{FileStore, write_durably, write_privately};
 pub use files::DiskFiles;
 pub use lock::{DataLock, LockError};
 pub use paths::StatePaths;

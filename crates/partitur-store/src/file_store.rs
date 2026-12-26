@@ -448,7 +448,7 @@ pub(crate) fn history_line(path: &Path, update: &TranscriptRecord) -> Result<Vec
 /// Opens the history file at `path` for appending, creating it and its folder when missing,
 /// with a line a crash cut short dropped and the position at its end.
 pub(crate) fn open_history(path: &Path) -> Result<File, StoreError> {
-    create_parent(path)?;
+    Readers::Default.create_parent(path)?;
     // Opened for writing, not appending: Windows refuses to cut a file through a handle
     // that may only append, so the cut fragment would fail with "access denied".
     OpenOptions::new()
@@ -578,12 +578,6 @@ fn drop_partial_line(file: &mut File) -> io::Result<()> {
     file.set_len(complete as u64)
 }
 
-fn create_parent(path: &Path) -> Result<(), StoreError> {
-    path.parent().map_or(Ok(()), |parent| {
-        fs::create_dir_all(parent).map_err(io_error(parent))
-    })
-}
-
 /// Reads a JSON list; a file that does not exist yet is an empty list.
 fn read_list<T: DeserializeOwned>(path: &Path) -> Result<Vec<T>, StoreError> {
     match fs::read(path) {
@@ -606,25 +600,66 @@ fn write_list<T: Serialize>(path: &Path, items: &[T]) -> Result<(), StoreError> 
 /// power cut. Writes run one at a time, so two threads writing one file share its `.tmp` file
 /// in turn: both succeed, and the later one's content stays.
 pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    replace(path, bytes, None)
+    replace(path, bytes, Readers::Default)
 }
 
-/// Replaces `path` with `bytes` as [`write_bytes`] describes, giving the new file
-/// `permissions` before it takes the old one's place, when there are any.
-fn replace(
-    path: &Path,
-    bytes: &[u8],
-    permissions: Option<fs::Permissions>,
-) -> Result<(), StoreError> {
+/// Who can read a file that [`replace`] writes, and the folders it makes for it.
+enum Readers {
+    /// Whom the system lets.
+    Default,
+    /// Whom these permissions let, which the file gets before it takes the old one's place. The
+    /// folders are as for [`Default`](Self::Default).
+    Of(fs::Permissions),
+    /// The user alone, from the first byte on. Only Unix is told: elsewhere the user's profile
+    /// folder keeps the others out.
+    User,
+}
+
+impl Readers {
+    /// Makes the folder of `path` and those above it that are missing. One that is there stays as
+    /// it is.
+    fn create_parent(&self, path: &Path) -> Result<(), StoreError> {
+        // Only a root has no parent, and it is there.
+        let folder = path.parent().unwrap_or(path);
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        if matches!(self, Self::User) {
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        }
+        builder.create(folder).map_err(io_error(folder))
+    }
+
+    /// Opens the temporary file `tmp`, empty, in place of one that an interrupted write left.
+    fn create(&self, tmp: &Path) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.write(true);
+        if matches!(self, Self::User) {
+            // The one that was left may be readable by others, and stays so for whoever has it
+            // open. So it goes, and when it does not or another one takes its place, no file is
+            // opened.
+            let _ = fs::remove_file(tmp);
+            options.create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        } else {
+            options.create(true).truncate(true);
+        }
+        options.open(tmp)
+    }
+}
+
+/// Replaces `path` with `bytes` as [`write_bytes`] describes, readable by `readers`.
+fn replace(path: &Path, bytes: &[u8], readers: Readers) -> Result<(), StoreError> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let tmp = path.with_added_extension("tmp");
-    create_parent(path)?;
-    let mut file = File::create(&tmp).map_err(io_error(&tmp))?;
+    readers.create_parent(path)?;
+    let mut file = readers.create(&tmp).map_err(io_error(&tmp))?;
     file.write_all(bytes).map_err(io_error(&tmp))?;
     file.sync_all().map_err(io_error(&tmp))?;
     drop(file);
-    if let Some(permissions) = permissions {
+    if let Readers::Of(permissions) = readers {
         fs::set_permissions(&tmp, permissions).map_err(io_error(&tmp))?;
     }
     fs::rename(&tmp, path).map_err(io_error(path))?;
@@ -654,7 +689,35 @@ const MAX_LINKS: usize = 40;
 /// the folder, the temporary file, its permissions or the rename fails.
 pub fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let (target, permissions) = link_target(path)?;
-    replace(&target, bytes, permissions)
+    let readers = permissions.map_or(Readers::Default, Readers::Of);
+    replace(&target, bytes, readers)
+}
+
+/// Replaces the file at `path` with `bytes` as [`write_durably`] does, for a secret: on Unix only
+/// the user can read the file, from its first byte on and whatever the one it replaces allowed,
+/// and enter the folders that are made for it. A folder that is there already stays as it is.
+/// Elsewhere the user's profile folder has to keep the others out.
+///
+/// Two processes that write the same file at once can get in each other's way, so they have to
+/// agree on turns.
+///
+/// ```
+/// let dir = tempfile::tempdir()?;
+/// let path = dir.path().join("keys").join("identity.json");
+///
+/// partitur_store::write_privately(&path, b"secret")?;
+///
+/// assert_eq!(std::fs::read(&path)?, b"secret");
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// # Errors
+///
+/// Returns [`StoreError::Io`] when a link cannot be read, when the links form a loop, or when
+/// the folder, the temporary file or the rename fails.
+pub fn write_privately(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let (target, _) = link_target(path)?;
+    replace(&target, bytes, Readers::User)
 }
 
 /// The path the symbolic links starting at `path` lead to, `path` itself when it is no link,
@@ -803,6 +866,109 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_never_readable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("serve");
+        let path = folder.join("laptops").join("identity.json");
+
+        write_privately(&path, b"key").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"key");
+        assert_eq!(mode(&path), 0o600);
+        // Both were made here.
+        assert_eq!(mode(&folder), 0o700);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+
+        // Neither a file that others could read nor what an interrupted write left lends its mode.
+        let tmp = path.with_added_extension("tmp");
+        for file in [&path, &tmp] {
+            fs::write(file, b"old").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_privately(&path, b"new").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(mode(&path), 0o600);
+        assert!(!tmp.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_private_before_anything_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("identity.json.tmp");
+        fs::write(&tmp, b"left").unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644)).unwrap();
+        // Whoever opened the file that was left must not read what is written next.
+        let mut opened_before = File::open(&tmp).unwrap();
+
+        let mut file = Readers::User.create(&tmp).unwrap();
+
+        assert_eq!(mode(&tmp), 0o600);
+        assert_eq!(fs::read(&tmp).unwrap(), b"");
+        file.write_all(b"key").unwrap();
+        let mut seen = Vec::new();
+        opened_before.read_to_end(&mut seen).unwrap();
+        assert_eq!(seen, b"left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_does_not_go_where_a_link_in_its_way_points() {
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, b"other").unwrap();
+        let path = dir.path().join("identity.json");
+        std::os::unix::fs::symlink(&elsewhere, path.with_added_extension("tmp")).unwrap();
+
+        write_privately(&path, b"key").unwrap();
+
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"other");
+        assert_eq!(fs::read(&path).unwrap(), b"key");
+        assert!(!fs::symlink_metadata(&path).unwrap().is_symlink());
+    }
+
+    #[test]
+    fn a_private_file_replaces_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remote").join("identity.json");
+
+        write_privately(&path, b"old").unwrap();
+        write_privately(&path, b"new").unwrap();
+
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!path.with_added_extension("tmp").exists());
+    }
+
+    #[test]
+    fn a_private_file_that_cannot_be_written_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("identity.json");
+        let tmp = path.with_added_extension("tmp");
+        fs::create_dir(&tmp).unwrap();
+
+        let error = write_privately(&path, b"key");
+
+        assert!(
+            matches!(&error, Err(StoreError::Io { path, .. }) if *path == tmp),
+            "{error:?}"
+        );
+        assert!(!path.exists());
     }
 
     use partitur_core::{BackendId, Scope, Status, Workspace, WorktreePattern};
