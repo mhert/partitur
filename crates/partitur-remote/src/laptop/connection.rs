@@ -1,5 +1,5 @@
 //! The thread of one host: it connects, runs the orders of the ports and takes in what the host
-//! sends, until the connection ends for whatever reason.
+//! sends, until the connection ends for whatever reason, a panic on the thread included.
 //!
 //! The control stream is written from a channel, and so is each session's stream; every stream
 //! is read by a task of its own, which passes on whole messages. One loop does the rest, and
@@ -10,9 +10,11 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::error::Error as _;
 use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt as _;
 use partitur_core::{
     FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, SessionId, ToolCall, ToolNotes,
     Version,
@@ -65,19 +67,35 @@ impl Connector {
     /// Connects through `endpoint` and runs `orders` until the connection ends or one of them
     /// is to stop.
     pub(super) async fn run(self, endpoint: Endpoint, mut orders: mpsc::UnboundedReceiver<Order>) {
-        let greeted = tokio::select! {
-            () = stopped(&mut orders) => Err(Ended::Stopped),
-            greeted = timeout(self.limit, self.greet(&endpoint)) => {
-                greeted.unwrap_or(Err(Ended::NoAnswer(self.address)))
-            }
-        };
-        let why = match greeted {
-            Ok(greeted) => self.talk(greeted, &mut orders).await,
-            Err(ended) => ended.not_connected(&self.host),
-        };
+        // A panic leaves nothing half done that is used below: each change of the state is whole.
+        // It drops the connection, which closes it, and ends its tasks.
+        let used = AssertUnwindSafe(self.use_host(&endpoint, &mut orders));
+        let why = used
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| format!("{}: {}", lost(&self.host), Ended::Failed));
         self.lose(why);
         // Lets the host hear of it. One that does not answer is not waited for any longer.
         let _ = timeout(CLOSING_LIMIT, endpoint.wait_idle()).await;
+    }
+
+    /// Connects through `endpoint` and serves the ports until the connection ends. Returns why it
+    /// ended or was not made, in the words the user is told.
+    async fn use_host(
+        &self,
+        endpoint: &Endpoint,
+        orders: &mut mpsc::UnboundedReceiver<Order>,
+    ) -> String {
+        let greeted = tokio::select! {
+            () = stopped(orders) => Err(Ended::Stopped),
+            greeted = timeout(self.limit, self.greet(endpoint)) => {
+                greeted.unwrap_or(Err(Ended::NoAnswer(self.address)))
+            }
+        };
+        match greeted {
+            Ok(greeted) => self.talk(greeted, orders).await,
+            Err(ended) => ended.not_connected(&self.host),
+        }
     }
 
     /// Connects, greets the host on the control stream and reads what the host offers.
@@ -120,7 +138,8 @@ impl Connector {
         tracing::info!(host = %self.host, why, "not connected");
         let endings = locked(&self.state).lose(&lost(&self.host));
         for ending in endings {
-            self.give(ending);
+            // Who reads a picture may panic over it, and the others are told all the same.
+            let _ = catch_unwind(AssertUnwindSafe(|| self.give(ending)));
         }
         let host = self.host.clone();
         self.tell(HostEvent::Lost { host, reason: why });

@@ -38,9 +38,12 @@ pub(super) enum Ended {
     /// The host sent its facts again.
     #[error("the host told what it offers twice")]
     FactsAgain,
-    /// Work for the connection panicked.
+    /// A task of the connection panicked.
     #[error("the work for the connection failed")]
     Panicked(#[from] JoinError),
+    /// The connection's own thread panicked.
+    #[error("the work for the connection failed")]
+    Failed,
 }
 
 impl Ended {

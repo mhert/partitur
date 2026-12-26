@@ -2,13 +2,14 @@
 
 use std::net::{SocketAddr, UdpSocket};
 
+use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use partitur_core::testing::{Call, GitCall, at, at_host};
 use partitur_core::{
     AgentUpdate, FilesAnswer, GitAnswer, HostFacts, PartiturTool, PeerTool, PictureBytes,
     ProjectId, SessionFailure, ToolRole,
 };
-use quinn::{Connection, Endpoint};
+use quinn::{Connection, ConnectionError, Endpoint};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -1052,6 +1053,79 @@ async fn a_lost_connection_answers_everything_open() {
     assert!(calls.iter().all(|call| !call.reply.is_waiting()));
 
     assert_all_refused(&mut window, &live);
+}
+
+/// Who reads a picture is the one thing the connection's thread calls that is not its own.
+#[tokio::test]
+async fn a_panic_while_connected_ends_everything_open_too() {
+    const LOST: &str = "the connection to pc was lost";
+    const FAILED: &str = "the work for the connection failed";
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let session = SessionId::new();
+    let (mut lane, _) = live(&mut window, &connection, &session, 1).await;
+    let (call, tool) = (CallId(1), list_sessions());
+    lane.send(&SessionReport::Call { call, tool }).await;
+    let call = next(&mut window.calls).await;
+    window.head(2).unwrap();
+    let request = FilesRequestId(3);
+    let picture = at_host("pc", "/w/a.png");
+    window
+        .remote
+        .read_image(request, picture, |_| panic!("secret"));
+
+    let answers = vec![Ok(FilesAnswer::ImageRead(PictureBytes::new(vec![1])))];
+    let answer = Answer::Files(FilesEvent::Answered { request, answers });
+    send_answer(&connection, &answer).await;
+
+    assert_eq!(window.lost().await, format!("{LOST}: {FAILED}"));
+    assert_eq!(
+        drained(&mut window.backend),
+        [BackendEvent::SessionClosed {
+            session: session.clone(),
+            error: SessionFailure::RequestFailed(LOST.into()),
+        }]
+    );
+    assert_eq!(
+        drained(&mut window.git),
+        [GitEvent::Answered {
+            request: GitRequestId(2),
+            answers: vec![Err(GitError::Unavailable(LOST.into()))],
+        }]
+    );
+    assert!(!call.reply.is_waiting());
+    assert_all_refused(&mut window, &session);
+    let closed = within(connection.closed()).await;
+    assert!(
+        matches!(closed, ConnectionError::ApplicationClosed(_)),
+        "{closed:?}"
+    );
+    // Lost is told once: the thread is done and lets go of the channel.
+    assert!(within(window.hosts.next()).await.is_none());
+}
+
+#[tokio::test]
+async fn a_panic_over_one_ending_does_not_keep_the_others_back() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let picture = at_host("pc", "/w/a.png");
+    window
+        .remote
+        .read_image(FilesRequestId(1), picture, |_| panic!("secret"));
+    window.read(2);
+
+    connection.close(0u8.into(), b"");
+
+    let reason = window.lost().await;
+    assert!(!reason.contains("secret"), "{reason}");
+    let lost = FilesError::Unavailable("the connection to pc was lost".into());
+    assert_eq!(
+        drained(&mut window.files),
+        [FilesEvent::Answered {
+            request: FilesRequestId(2),
+            answers: vec![Err(lost)],
+        }]
+    );
 }
 
 /// Every command says that the host is not connected.
