@@ -406,39 +406,37 @@ mod tests {
     #[test]
     fn a_laptop_stays_paired_while_the_files_are_read() {
         let data_dir = tempfile::tempdir().unwrap();
-        let pairings = pairings(&data_dir);
-        let (looks, done) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let pairings = Arc::new(pairings(&data_dir));
+        let looks = Arc::new(AtomicUsize::new(0));
+        let look = {
+            let (pairings, looks) = (Arc::clone(&pairings), Arc::clone(&looks));
+            move || {
+                pairings.look();
+                looks.fetch_add(1, Ordering::SeqCst);
+            }
+        };
+        // A pause it needs: a thread that takes the turn again at once may leave the others none.
+        let _follower = Follower::start(Duration::from_micros(200), look).unwrap();
 
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                while !done.load(Ordering::SeqCst) {
-                    pairings.look();
-                    looks.fetch_add(1, Ordering::SeqCst);
-                }
-            });
-            let stayed = (0..200).all(|_| {
-                let laptop = Identity::generate().unwrap();
-                let name = "laptop".parse().unwrap();
-                PairingRecords::remember(&pairings, &name, laptop.certificate()).unwrap();
-                let is_known = || {
-                    let known = pairings.access.laptops();
-                    known
-                        .iter()
-                        .any(|one| one.certificate == *laptop.certificate())
-                };
-                // Until the look that was under way has said what it read.
-                let looked = looks.load(Ordering::SeqCst);
-                let mut known = is_known();
-                while known && looks.load(Ordering::SeqCst) == looked {
-                    known = is_known();
-                }
-                known && is_known()
-            });
-            // Before anything can fail, or the other thread would go on for ever.
-            done.store(true, Ordering::SeqCst);
-            assert!(stayed);
-        });
+        for round in 0..200 {
+            let laptop = Identity::generate().unwrap();
+            let is_known = || {
+                let known = pairings.access.laptops();
+                known
+                    .iter()
+                    .any(|one| one.certificate == *laptop.certificate())
+            };
 
+            let name = "laptop".parse().unwrap();
+            PairingRecords::remember(&*pairings, &name, laptop.certificate()).unwrap();
+
+            // Until the look that was under way has told what it read.
+            let looked = looks.load(Ordering::SeqCst);
+            while looks.load(Ordering::SeqCst) == looked {
+                assert!(is_known(), "round {round}");
+            }
+            assert!(is_known(), "round {round}");
+        }
         assert_eq!(pairings.files.laptops().unwrap().len(), 200);
     }
 
