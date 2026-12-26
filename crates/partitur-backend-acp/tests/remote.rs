@@ -151,7 +151,7 @@ impl Remote {
         let host = RemoteHost::connect(
             HostAddress {
                 host: HostId::new(HOST),
-                address: server.address().try_into().unwrap(),
+                address: server.address().to_string().parse().unwrap(),
                 certificate,
                 identity: Arc::new(laptop),
             },

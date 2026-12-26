@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 
-use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
+use futures::{FutureExt, StreamExt};
 use partitur_core::testing::{Call, GitCall, at, at_host};
 use partitur_core::{
     AgentUpdate, FilesAnswer, GitAnswer, HostFacts, PartiturTool, PeerTool, PictureBytes,
     ProjectId, SessionFailure, ToolRole,
 };
+use quinn::crypto::rustls::HandshakeData;
 use quinn::{Connection, ConnectionError, Endpoint};
 use rustls::sign::SingleCertAndKey;
 use tokio::sync::oneshot;
@@ -19,8 +20,8 @@ use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
 use crate::hello::greet;
 use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
 use crate::test_support::{
-    Held, Keys, Side, Stream, TestHost, Told, VERSION, accepted, claude, created, drained, facts,
-    hosting, next, pair, sinks, until, within, without_its_key,
+    HangingLookUp, Held, Keys, Side, Stream, TestHost, Told, VERSION, accepted, claude, created,
+    drained, facts, hosting, leading_to, next, pair, sinks, typed, until, within, without_its_key,
 };
 
 /// The app's end: a connection to the host `pc`, and what it feeds into the app's channels.
@@ -43,6 +44,7 @@ struct Setup {
     notes: ToolNotes,
     html: HtmlOffer,
     limit: Duration,
+    resolver: Resolver,
 }
 
 impl Default for Setup {
@@ -52,6 +54,7 @@ impl Default for Setup {
             notes: ToolNotes::default(),
             html: HtmlOffer::default(),
             limit: CONNECT_LIMIT,
+            resolver: system_resolver(),
         }
     }
 }
@@ -59,12 +62,23 @@ impl Default for Setup {
 impl Setup {
     /// Starts to connect to the host at `address` with `keys`.
     fn connect(self, address: SocketAddr, keys: &Keys) -> Window {
+        self.connect_to(typed(address), keys)
+    }
+
+    /// Starts to connect to the host at `address`, as the user typed it, with `keys`.
+    fn connect_to(self, address: NetAddress, keys: &Keys) -> Window {
         let (sinks, told) = sinks();
-        let to = keys.address("pc", address);
+        let to = HostAddress {
+            host: HostId::new("pc"),
+            address,
+            certificate: keys.host.clone(),
+            identity: Arc::clone(&keys.laptop),
+        };
         let version = self.version.parse().unwrap();
         let (notes, html) = (self.notes.clone(), self.html.clone());
+        let (limit, resolver) = (self.limit, self.resolver);
         let remote =
-            RemoteHost::connect_within(to, version, notes, html, sinks, self.limit).unwrap();
+            RemoteHost::connect_within(to, version, notes, html, sinks, limit, resolver).unwrap();
         let Told {
             backend,
             git,
@@ -295,8 +309,17 @@ async fn connecting_reports_what_the_host_offers() {
     assert_eq!(window.remote.host(), &HostId::new("pc"));
 }
 
+/// What the user reads when nothing answers at `address`.
+fn no_answer_at(address: &impl ToString) -> String {
+    let address = address.to_string();
+    format!(
+        "pc does not answer at {address}; check that \"partitur serve\" runs there and that the \
+         network lets UDP through"
+    )
+}
+
 #[tokio::test]
-async fn a_host_that_does_not_answer_is_lost_with_a_reason() {
+async fn a_silent_address_names_what_to_check() {
     let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
     let address = silent.local_addr().unwrap();
     let (_, keys) = hosting();
@@ -310,7 +333,7 @@ async fn a_host_that_does_not_answer_is_lost_with_a_reason() {
     let error = window.new_session(&SessionId::new(), 1).unwrap_err();
     assert!(not_connected(&error), "{error}");
     let reason = window.lost().await;
-    assert_eq!(reason, format!("pc does not answer at {address}"));
+    assert_eq!(reason, no_answer_at(&address));
     let error = window.head(1).unwrap_err();
     assert!(not_connected(&error), "{error}");
 }
@@ -345,7 +368,7 @@ async fn a_host_that_stops_answering_is_lost_too() {
             reason = window.lost() => reason,
             reason = stops_answering => reason,
         };
-        assert_eq!(reason, format!("pc does not answer at {address}"));
+        assert_eq!(reason, no_answer_at(&address));
     }
 }
 
@@ -489,11 +512,190 @@ async fn a_laptop_that_is_unpaired_while_it_is_connected_is_told() {
 async fn an_address_nothing_can_listen_on_is_lost_at_once() {
     let (_, keys) = hosting();
 
-    let mut window = Setup::default().connect("127.0.0.1:0".parse().unwrap(), &keys);
+    let mut window = Setup::default().connect_to("0.0.0.0".parse().unwrap(), &keys);
 
     assert_eq!(
         window.lost().await,
-        "cannot connect to pc: invalid remote address: 127.0.0.1:0"
+        "cannot connect to pc: nothing can be reached at 0.0.0.0: \
+         invalid remote address: 0.0.0.0:7411"
+    );
+}
+
+/// The name that was typed is this computer's own business.
+#[tokio::test]
+async fn a_name_is_looked_up() {
+    let (mut hosting, keys) = hosting();
+    // The first one that works, so that no time is lost with the others.
+    let addresses = ("localhost", 0).to_socket_addrs().unwrap();
+    hosting.listen = { addresses }
+        .find(|address| UdpSocket::bind(address).is_ok())
+        .unwrap();
+    let endpoint = server_endpoint(hosting.listen, &hosting.identity, hosting.access).unwrap();
+    let port = endpoint.local_addr().unwrap().port();
+    let host = ScriptedHost { endpoint, keys };
+    let address = format!("localhost:{port}").parse().unwrap();
+
+    let mut window = Setup::default().connect_to(address, &host.keys);
+    let (connection, mut control) = host.accept().await;
+    greeted(&mut control).await;
+    control.send(&Facts(facts())).await;
+
+    window.connected().await;
+    let handshake = connection.handshake_data().unwrap();
+    let handshake = handshake.downcast::<HandshakeData>().unwrap();
+    assert_eq!(handshake.server_name.as_deref(), Some("partitur"));
+}
+
+/// The address that the tests of several addresses type.
+fn typed_pc() -> NetAddress {
+    "pc.test".parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_name_that_leads_nowhere_says_so() {
+    let (_, keys) = hosting();
+    let unknown: Resolver =
+        Box::new(|_, _| async { Err(std::io::Error::other("no such name")) }.boxed());
+
+    for (resolver, error) in [
+        (unknown, "no such name"),
+        (leading_to(&[]), "it has no address"),
+    ] {
+        let setup = Setup {
+            resolver,
+            ..Setup::default()
+        };
+        let mut window = setup.connect_to(typed_pc(), &keys);
+
+        assert_eq!(
+            window.lost().await,
+            format!("cannot connect to pc: cannot look up pc.test: {error}")
+        );
+    }
+}
+
+/// A setup under which every name leads to `addresses`.
+fn leads_to(addresses: &[SocketAddr]) -> Setup {
+    Setup {
+        resolver: leading_to(addresses),
+        ..Setup::default()
+    }
+}
+
+#[tokio::test]
+async fn the_next_address_is_tried() {
+    let host = TestHost::start();
+    let address = host.server.address();
+    let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let silent = swallows.local_addr().unwrap();
+    let another = TestHost::start();
+    let none = "0.0.0.0:7411".parse().unwrap();
+
+    for addresses in [
+        &[silent, address][..],
+        &[address, silent],
+        &[none, address],
+        &[another.server.address(), address],
+    ] {
+        let mut window = leads_to(addresses).connect_to(typed_pc(), &host.keys);
+
+        window.connected().await;
+    }
+}
+
+const OTHER: &str = "the computer at pc.test is not the pc that was paired";
+
+/// An address that refuses does not keep the others from being tried. When none connects, its answer
+/// is what the user reads.
+#[tokio::test]
+async fn an_answer_that_refuses_is_final() {
+    let (host, another) = (TestHost::start(), TestHost::start());
+    host.keys.unpair();
+    let (refuses, another) = (host.server.address(), another.server.address());
+    let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let silent = swallows.local_addr().unwrap();
+    let none = "0.0.0.0:7411".parse().unwrap();
+    let expected = [
+        (vec![another, none], OTHER.to_owned()),
+        (vec![silent, another], OTHER.to_owned()),
+        (vec![another, silent], OTHER.to_owned()),
+        (vec![refuses, silent], UNKNOWN.to_owned()),
+        // The first one counts.
+        (vec![another, refuses], OTHER.to_owned()),
+        (vec![refuses, another], UNKNOWN.to_owned()),
+        // Without an answer, silence says more than an address that is none.
+        (vec![none, silent], no_answer_at(&"pc.test")),
+        (vec![silent, none], no_answer_at(&"pc.test")),
+    ];
+    let windows = expected.map(|(addresses, expected)| {
+        let setup = Setup {
+            limit: Duration::from_secs(5),
+            ..leads_to(&addresses)
+        };
+        (
+            setup.connect_to(typed_pc(), &host.keys),
+            addresses,
+            expected,
+        )
+    });
+
+    for (mut window, addresses, expected) in windows {
+        assert_eq!(window.lost().await, expected, "{addresses:?}");
+    }
+}
+
+/// The time to connect is one for all addresses together.
+#[tokio::test]
+async fn no_address_is_tried_after_the_time_is_up() {
+    let host = TestHost::start();
+    let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addresses = [swallows.local_addr().unwrap(), host.server.address()];
+    let setup = Setup {
+        limit: Duration::from_millis(200),
+        ..leads_to(&addresses)
+    };
+
+    let mut window = setup.connect_to(typed_pc(), &host.keys);
+
+    assert_eq!(window.lost().await, no_answer_at(&"pc.test"));
+}
+
+/// Nothing can end the look-up, so nobody waits for it.
+#[tokio::test]
+async fn a_host_can_be_dropped_during_the_look_up() {
+    let (_, keys) = hosting();
+    let (resolver, look_up) = HangingLookUp::new();
+    let setup = Setup {
+        limit: Duration::from_secs(60),
+        resolver,
+        ..Setup::default()
+    };
+    let mut window = setup.connect_to(typed_pc(), &keys);
+    until(|| look_up.has_begun()).await;
+
+    window.remote.dropped().await;
+
+    assert!(matches!(
+        window.hosts.try_recv(),
+        Ok(HostEvent::Lost { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_look_up_that_hangs_is_given_up() {
+    let (_, keys) = hosting();
+    let (resolver, _look_up) = HangingLookUp::new();
+    let setup = Setup {
+        limit: Duration::from_millis(200),
+        resolver,
+        ..Setup::default()
+    };
+
+    let mut window = setup.connect_to(typed_pc(), &keys);
+
+    assert_eq!(
+        window.lost().await,
+        "cannot connect to pc: cannot look up pc.test: timed out"
     );
 }
 
@@ -502,7 +704,10 @@ async fn an_address_nothing_can_listen_on_is_lost_at_once() {
 async fn a_host_may_have_any_name() {
     let (_, keys) = hosting();
     let (sinks, mut told) = sinks();
-    let to = keys.address("p\0c", "127.0.0.1:0".parse().unwrap());
+    let to = HostAddress {
+        address: "0.0.0.0".parse().unwrap(),
+        ..keys.address("p\0c", "127.0.0.1:7411".parse().unwrap())
+    };
     let version = VERSION.parse().unwrap();
     let _remote = RemoteHost::connect(
         to,

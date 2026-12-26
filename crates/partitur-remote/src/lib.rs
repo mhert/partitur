@@ -10,8 +10,12 @@
 //!
 //! Each side lets in only those whose certificate it remembers. Two computers come to remember each
 //! other's with a code, which the host shows and the user types on the laptop.
+//!
+//! A host listens in the network, and a laptop reaches it by a name or an IP address. Neither says
+//! who answers there: only the certificate does.
 
 mod access;
+mod address;
 mod answer;
 mod code;
 mod endpoint;
@@ -29,8 +33,9 @@ mod test_support;
 mod verify;
 
 pub use access::{Access, InvalidName, LaptopName, PairedLaptop, PairingOffer};
+pub use address::{DEFAULT_PORT, InvalidAddress, NetAddress, Unreachable};
 pub use code::{MalformedCode, NoRandomness, PairingCode};
-pub use endpoint::{AddressError, ConnectError, LoopbackAddr, NotLoopback, ServeError};
+pub use endpoint::{ConnectError, ServeError};
 pub use host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 pub use identity::{Certificate, CertificateError, Fingerprint, FingerprintError, Identity};
 pub use laptop::{HostAddress, RemoteHost, Sinks};

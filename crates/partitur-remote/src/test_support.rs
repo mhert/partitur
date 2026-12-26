@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::{FutureExt, StreamExt};
 use partitur_core::testing::{
     MemoryFiles, MemoryGit, RecordingBackend, RecordingReply, at, single_claude,
 };
@@ -28,15 +28,17 @@ use rustls::sign::CertifiedKey;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
+use tokio::task::spawn_blocking;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
 use crate::access::{Access, LaptopName, PairedLaptop, PairingOffer};
+use crate::address::{NetAddress, Resolver};
 use crate::code::PairingCode;
 use crate::endpoint::{
-    SERVER_NAME, client_endpoint, client_tls, connecting_with, provider, server_endpoint, shown,
+    SERVER_NAME, client_tls, laptop_config, laptop_endpoint, provider, server_endpoint, shown,
 };
 use crate::frame::{MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
@@ -259,7 +261,7 @@ impl Keys {
     pub(crate) fn address(&self, name: &str, address: SocketAddr) -> HostAddress {
         HostAddress {
             host: HostId::new(name),
-            address: address.try_into().unwrap(),
+            address: typed(address),
             certificate: self.host.clone(),
             identity: Arc::clone(&self.laptop),
         }
@@ -292,6 +294,71 @@ pub(crate) fn hosting() -> (Hosting, Keys) {
     (hosting, keys)
 }
 
+/// `address` as the user types it.
+pub(crate) fn typed(address: SocketAddr) -> NetAddress {
+    address.to_string().parse().unwrap()
+}
+
+/// A resolver to which every name leads to `addresses`.
+pub(crate) fn leading_to(addresses: &[SocketAddr]) -> Resolver {
+    let addresses = addresses.to_vec();
+    Box::new(move |_, _| {
+        let addresses = addresses.clone();
+        async move { Ok(addresses) }.boxed()
+    })
+}
+
+/// A look-up that takes as long as this is held, as the system's does that asks a server which does
+/// not answer: it holds a thread, and nothing can end it.
+pub(crate) struct HangingLookUp {
+    begun: Arc<AtomicBool>,
+    /// Dropping it ends the look-up.
+    _release: std::sync::mpsc::Sender<()>,
+}
+
+impl HangingLookUp {
+    pub(crate) fn new() -> (Resolver, Self) {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (released, begun) = (Arc::new(Mutex::new(released)), Arc::<AtomicBool>::default());
+        let look_up = Self {
+            begun: Arc::clone(&begun),
+            _release: release,
+        };
+        let resolver: Resolver = Box::new(move |_, _| {
+            let (released, begun) = (Arc::clone(&released), Arc::clone(&begun));
+            let wait = move || {
+                begun.store(true, Ordering::SeqCst);
+                let _ = released.lock().unwrap().recv();
+            };
+            async move {
+                spawn_blocking(wait).await.unwrap();
+                Ok(Vec::new())
+            }
+            .boxed()
+        });
+        (resolver, look_up)
+    }
+
+    pub(crate) fn has_begun(&self) -> bool {
+        self.begun.load(Ordering::SeqCst)
+    }
+}
+
+/// A laptop's end for the host at `address` that does `tls`.
+pub(crate) fn connecting_with(address: SocketAddr, tls: rustls::ClientConfig) -> Endpoint {
+    laptop_endpoint(address, laptop_config(tls).unwrap()).unwrap()
+}
+
+/// A laptop's end for the host at `address`, which lets in the one that shows `certificate` alone and
+/// shows that of `identity`.
+pub(crate) fn client_endpoint(
+    address: SocketAddr,
+    certificate: &Certificate,
+    identity: &Identity,
+) -> Endpoint {
+    connecting_with(address, client_tls(certificate, identity).unwrap())
+}
+
 /// The certificate of `identity` with the key of another one, as somebody shows it who has only
 /// seen the certificate.
 pub(crate) fn without_its_key(identity: &Certificate) -> CertifiedKey {
@@ -314,7 +381,7 @@ pub(crate) async fn attempt(listen: &str, identity: &Identity, trusted: &Certifi
     let access = keys.access.clone();
     let server = server_endpoint(listen.parse().unwrap(), identity, access).unwrap();
     let address = server.local_addr().unwrap();
-    let client = client_endpoint(address.try_into().unwrap(), trusted, &keys.laptop).unwrap();
+    let client = client_endpoint(address, trusted, &keys.laptop);
     let connecting = client.connect(address, SERVER_NAME).unwrap();
     let (host, laptop) =
         within(async { tokio::join!(async { server.accept().await.unwrap().await }, connecting) })
@@ -359,8 +426,7 @@ pub(crate) struct Stream {
 impl TestLaptop {
     /// Connects to the host at `address` with `keys`.
     pub(crate) async fn connect(address: SocketAddr, keys: &Keys) -> Result<Self, ConnectionError> {
-        let to = address.try_into().unwrap();
-        let endpoint = client_endpoint(to, &keys.host, &keys.laptop).unwrap();
+        let endpoint = client_endpoint(address, &keys.host, &keys.laptop);
         Self::through(&endpoint, address).await
     }
 
@@ -372,7 +438,7 @@ impl TestLaptop {
     ) -> Result<Self, ConnectionError> {
         let mut tls = client_tls(host, identity).unwrap();
         tls.alpn_protocols = vec![b"partitur-pairing-1".to_vec()];
-        let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+        let endpoint = connecting_with(address, tls);
         Self::through(&endpoint, address).await
     }
 

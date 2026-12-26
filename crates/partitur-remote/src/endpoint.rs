@@ -1,13 +1,13 @@
-//! The two ends of a connection between two machines: QUIC on loopback, its certificate and its
-//! settings.
+//! The two ends of a connection between two machines: QUIC, its certificates and its settings.
 //!
-//! For now a host is only reached on the computer it runs on, which [`LoopbackAddr`] makes certain
-//! for both ends. Each end shows the certificate of its [`Identity`] and proves that it has the key.
-//! The laptop lets in the one host whose certificate it was given, and the host the laptops its
-//! [`Access`] knows; [`verify`](crate::verify) has both checks. The one connection that is made
-//! without knowing the other side is that of a [`pairing`](crate::pairing). Both ends speak TLS 1.3
-//! with aws-lc-rs, whatever the process default is, and prefer the post-quantum key exchange
-//! X25519MLKEM768.
+//! A host listens on the address it is given, which may be every one of its computer, so anybody in
+//! the network can knock. A laptop's socket takes any free port, and [`address`](crate::address)
+//! finds the way to the host. Each end shows the certificate of its [`Identity`] and proves that it
+//! has the key. The laptop lets in the one host whose certificate it was given, and the host the
+//! laptops its [`Access`] knows; [`verify`](crate::verify) has both checks. The one connection that
+//! is made without knowing the other side is that of a [`pairing`](crate::pairing). Both ends speak
+//! TLS 1.3 with aws-lc-rs, whatever the process default is, and prefer the post-quantum key
+//! exchange X25519MLKEM768.
 //!
 //! No TLS session is ever resumed, since rustls then takes over the laptop's certificate of the
 //! first connection and does not ask whether that laptop is still paired. The host hands out no
@@ -17,8 +17,7 @@
 //! connection before it knows who is there: [`ARRIVAL_WINDOW`] bytes that nobody has read.
 
 use std::io;
-use std::net::{AddrParseError, IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::str::FromStr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,7 +39,8 @@ use crate::access::Access;
 use crate::identity::{Certificate, CertificateError, Identity};
 use crate::verify::{KnownLaptops, OnlyHost};
 
-/// The name every host's certificate is made for and a laptop connects to.
+/// The name every host's certificate is made for and a laptop asks for in the handshake, whatever
+/// name or address the user typed. It is readable on the way, so it must not say more.
 pub(crate) const SERVER_NAME: &str = "partitur";
 
 /// The code a host closes a connection with whose laptop is not paired, or not any more.
@@ -115,66 +115,6 @@ const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
 /// The most one-way streams the other end may have open, one of which each answer takes.
 const MAX_ONE_WAY_STREAMS: VarInt = VarInt::from_u32(1024);
 
-/// An address of this computer itself, the only kind served or connected to until pairing exists.
-///
-/// ```
-/// use partitur_remote::{AddressError, LoopbackAddr};
-///
-/// let own: LoopbackAddr = "127.0.0.1:7411".parse()?;
-/// assert_eq!(own.get().port(), 7411);
-///
-/// let every = "0.0.0.0:7411".parse::<LoopbackAddr>();
-/// assert!(matches!(every, Err(AddressError::NotLoopback(_))));
-/// # Ok::<(), AddressError>(())
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LoopbackAddr(SocketAddr);
-
-/// An address that is not one of this computer itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("{0} is not an address of this computer; only loopback is served until pairing exists")]
-pub struct NotLoopback(pub SocketAddr);
-
-/// Why a text is no [`LoopbackAddr`].
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[non_exhaustive]
-pub enum AddressError {
-    /// The text is not an IP address with a port.
-    #[error("not an IP address with a port")]
-    Malformed(#[from] AddrParseError),
-    /// The address is another computer's, or stands for every address of this one.
-    #[error(transparent)]
-    NotLoopback(#[from] NotLoopback),
-}
-
-impl LoopbackAddr {
-    /// The address itself.
-    #[must_use]
-    pub fn get(self) -> SocketAddr {
-        self.0
-    }
-}
-
-impl TryFrom<SocketAddr> for LoopbackAddr {
-    type Error = NotLoopback;
-
-    fn try_from(address: SocketAddr) -> Result<Self, Self::Error> {
-        if address.ip().is_loopback() {
-            Ok(Self(address))
-        } else {
-            Err(NotLoopback(address))
-        }
-    }
-}
-
-impl FromStr for LoopbackAddr {
-    type Err = AddressError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        Ok(text.parse::<SocketAddr>()?.try_into()?)
-    }
-}
-
 /// Why a host's side does not start.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -199,17 +139,14 @@ pub enum ServeError {
     Spawn(#[source] io::Error),
 }
 
-/// Why a laptop's side does not start. A host that does not answer is a
-/// [`HostEvent::Lost`](partitur_core::HostEvent::Lost) instead.
+/// Why a laptop's side does not start. An address that leads nowhere and a host that does not
+/// answer are a [`HostEvent::Lost`](partitur_core::HostEvent::Lost) instead.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ConnectError {
     /// The laptop's own certificate cannot be used.
     #[error(transparent)]
     Certificate(#[from] CertificateError),
-    /// The laptop has no socket to connect from.
-    #[error("cannot open a socket to connect from")]
-    Socket(#[source] io::Error),
     /// The runtime of the connection did not start.
     #[error("cannot start the runtime of the connection")]
     Runtime(#[source] io::Error),
@@ -226,7 +163,7 @@ pub enum ConnectError {
 /// Returns [`ServeError::Listen`] when the address cannot be listened on, and
 /// [`ServeError::Certificate`] when the certificate cannot be used.
 pub(crate) fn server_endpoint(
-    listen: LoopbackAddr,
+    listen: SocketAddr,
     identity: &Identity,
     access: Access,
 ) -> Result<Endpoint, ServeError> {
@@ -255,7 +192,7 @@ pub(crate) fn server_tls(
 
 /// A host's end on `listen` that does `tls`.
 pub(crate) fn listening_with(
-    listen: LoopbackAddr,
+    listen: SocketAddr,
     tls: rustls::ServerConfig,
 ) -> Result<Endpoint, ServeError> {
     let crypto = QuicServerConfig::try_from(tls).map_err(no_initial_suite)?;
@@ -263,24 +200,10 @@ pub(crate) fn listening_with(
     let mut transport = transport();
     transport.receive_window(ARRIVAL_WINDOW);
     config.transport_config(Arc::new(transport));
-    let address = listen.get();
-    Endpoint::server(config, address).map_err(|error| ServeError::Listen { address, error })
-}
-
-/// A laptop's end for `host`, which lets in the one that shows `certificate` alone and shows that
-/// of `identity`. Its socket is on the loopback address of the host's family, so nothing outside
-/// this computer reaches it. It has to be made inside a tokio runtime.
-///
-/// # Errors
-///
-/// Returns [`ConnectError::Certificate`] when the certificate of `identity` cannot be used, and
-/// [`ConnectError::Socket`] when no socket can be opened.
-pub(crate) fn client_endpoint(
-    host: LoopbackAddr,
-    certificate: &Certificate,
-    identity: &Identity,
-) -> Result<Endpoint, ConnectError> {
-    connecting_with(host, client_tls(certificate, identity)?)
+    Endpoint::server(config, listen).map_err(|error| ServeError::Listen {
+        address: listen,
+        error,
+    })
 }
 
 /// What a laptop does in the TLS handshake with the host that shows `certificate`.
@@ -313,19 +236,31 @@ pub(crate) fn laptop_tls(
     Ok(tls)
 }
 
-/// A laptop's end for `host` that does `tls`.
-pub(crate) fn connecting_with(
-    host: LoopbackAddr,
+/// What a laptop connects with that does `tls`.
+pub(crate) fn laptop_config(
     tls: rustls::ClientConfig,
-) -> Result<Endpoint, ConnectError> {
+) -> Result<quinn::ClientConfig, CertificateError> {
     let crypto = QuicClientConfig::try_from(tls).map_err(no_initial_suite)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
     config.transport_config(Arc::new(transport()));
-    let own: IpAddr = match host.get() {
-        SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
-        SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+    Ok(config)
+}
+
+/// A laptop's end that connects to `host` with `config`. It is for addresses of that family alone,
+/// and has to be made inside a tokio runtime.
+///
+/// # Errors
+///
+/// Fails when no socket can be opened, as one for IPv6 on a computer without it.
+pub(crate) fn laptop_endpoint(
+    host: SocketAddr,
+    config: quinn::ClientConfig,
+) -> io::Result<Endpoint> {
+    let own: IpAddr = match host {
+        SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+        SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
     };
-    let mut endpoint = Endpoint::client((own, 0).into()).map_err(ConnectError::Socket)?;
+    let mut endpoint = Endpoint::client((own, 0).into())?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
 }
@@ -374,45 +309,7 @@ mod tests {
     use rustls::{NamedGroup, RootCertStore};
 
     use super::*;
-    use crate::test_support::{attempt, hosting, pair, within};
-
-    fn loopback(text: &str) -> LoopbackAddr {
-        text.parse().unwrap()
-    }
-
-    #[test]
-    fn only_this_computers_addresses_are_loopback() {
-        for other in ["0.0.0.0:0", "192.0.2.1:0", "[::]:0"] {
-            let address: SocketAddr = other.parse().unwrap();
-
-            assert_eq!(LoopbackAddr::try_from(address), Err(NotLoopback(address)));
-            assert!(
-                matches!(
-                    other.parse::<LoopbackAddr>(),
-                    Err(AddressError::NotLoopback(NotLoopback(refused))) if refused == address
-                ),
-                "{other}"
-            );
-        }
-        for own in ["127.0.0.1:0", "127.0.0.2:0", "[::1]:0"] {
-            assert_eq!(loopback(own).get().to_string(), own);
-        }
-        assert!(matches!(
-            "pc:7411".parse::<LoopbackAddr>(),
-            Err(AddressError::Malformed(_))
-        ));
-    }
-
-    #[test]
-    fn a_refused_address_says_why() {
-        let refused = "192.0.2.1:7411".parse::<LoopbackAddr>().unwrap_err();
-
-        assert_eq!(
-            refused.to_string(),
-            "192.0.2.1:7411 is not an address of this computer; \
-             only loopback is served until pairing exists"
-        );
-    }
+    use crate::test_support::{attempt, client_endpoint, hosting, pair, within};
 
     /// Either is enough to keep a laptop from resuming, so no connection shows that one is missing.
     #[test]
@@ -504,16 +401,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_laptops_socket_is_on_the_loopback_address_of_its_hosts_family() {
+    async fn a_laptops_socket_is_on_the_unspecified_address_of_its_hosts_family() {
         let (_, keys) = hosting();
 
         for own in own_addresses() {
-            let host = loopback(&format!("{own}:7411"));
+            let host: SocketAddr = format!("{own}:7411").parse().unwrap();
 
-            let endpoint = client_endpoint(host, &keys.host, &keys.laptop).unwrap();
+            let endpoint = client_endpoint(host, &keys.host, &keys.laptop);
 
             let address = endpoint.local_addr().unwrap();
-            assert_eq!(address.ip(), host.get().ip());
+            assert!(address.ip().is_unspecified());
+            assert_eq!(address.is_ipv6(), host.is_ipv6());
             assert_ne!(address.port(), 0);
         }
     }
@@ -525,7 +423,7 @@ mod tests {
         let first = server_endpoint(host.listen, &host.identity, access).unwrap();
         let taken = first.local_addr().unwrap();
 
-        let second = server_endpoint(taken.try_into().unwrap(), &host.identity, host.access);
+        let second = server_endpoint(taken, &host.identity, host.access);
 
         assert!(
             matches!(

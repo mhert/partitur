@@ -1,12 +1,11 @@
 //! Why a host is not connected any more, or never was, and how the user is told.
 
-use std::net::SocketAddr;
-
 use partitur_core::HostId;
-use quinn::{ConnectError, ConnectionError, TransportErrorCode};
+use quinn::{ConnectionError, TransportErrorCode};
 use thiserror::Error;
 use tokio::task::JoinError;
 
+use crate::address::{NetAddress, Unreachable};
 use crate::endpoint::{ACCESS_DENIED, refused_by_the_host};
 use crate::frame::FrameError;
 use crate::hello::{HelloError, versions_differ};
@@ -20,16 +19,16 @@ pub(super) enum Ended {
     Stopped,
     /// The host did not answer in time, or not all that comes before it is connected.
     #[error("nothing answers at {0}")]
-    NoAnswer(SocketAddr),
+    NoAnswer(NetAddress),
     /// The host at this address shows another certificate than the one that was paired.
     #[error("another computer answers at {0}")]
-    OtherHost(SocketAddr),
+    OtherHost(NetAddress),
     /// The host does not know this computer, or not any more.
     #[error("the host does not know this computer")]
     NotPaired,
-    /// The address is none that can be connected to.
+    /// The address leads to no computer.
     #[error(transparent)]
-    Address(#[from] ConnectError),
+    Unreachable(#[from] Unreachable),
     /// The connection is gone: the host closed it or was not heard of any more.
     #[error(transparent)]
     Gone(#[from] ConnectionError),
@@ -56,10 +55,12 @@ pub(super) enum Ended {
 impl Ended {
     /// Why the connection to the host at `address` ended with `error`. Which side refused the
     /// other's certificate shows in who closed the connection.
-    pub(super) fn gone(error: ConnectionError, address: SocketAddr) -> Self {
+    pub(super) fn gone(error: ConnectionError, address: &NetAddress) -> Self {
         let denied = TransportErrorCode::crypto(ACCESS_DENIED);
         match error {
-            ConnectionError::TransportError(own) if own.code == denied => Self::OtherHost(address),
+            ConnectionError::TransportError(own) if own.code == denied => {
+                Self::OtherHost(address.clone())
+            }
             hosts if refused_by_the_host(&hosts) => Self::NotPaired,
             other => Self::Gone(other),
         }
@@ -69,7 +70,10 @@ impl Ended {
     #[must_use]
     pub(super) fn not_connected(&self, host: &HostId) -> String {
         match self {
-            Self::NoAnswer(address) => format!("{host} does not answer at {address}"),
+            Self::NoAnswer(address) => format!(
+                "{host} does not answer at {address}; check that \"partitur serve\" runs there and \
+                 that the network lets UDP through"
+            ),
             Self::OtherHost(address) => {
                 format!("the computer at {address} is not the {host} that was paired")
             }
@@ -103,6 +107,8 @@ pub(super) fn lost(host: &HostId) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use quinn::ConnectionClose;
 
     use super::*;
@@ -116,7 +122,7 @@ mod tests {
                 frame_type: None,
                 reason: Vec::new().into(),
             });
-            Ended::gone(error, ([127, 0, 0, 1], 7411).into())
+            Ended::gone(error, &"pc".parse().unwrap())
         };
 
         let refused = closed(ACCESS_DENIED);

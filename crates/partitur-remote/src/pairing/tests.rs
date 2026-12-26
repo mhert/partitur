@@ -1,12 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use futures::StreamExt;
 use partitur_core::{HostEvent, HostId, HtmlOffer, ToolNotes};
-use quinn::{ConnectionClose, TransportErrorCode};
+use quinn::{ConnectionClose, Endpoint, TransportErrorCode};
 use rustls::internal::msgs::codec::Codec;
 use rustls::sign::SingleCertAndKey;
 use tokio::io::copy;
@@ -19,8 +19,8 @@ use crate::endpoint::{NOT_PAIRED, listening_with, server_endpoint, server_tls};
 use crate::laptop::{HostAddress, RemoteHost};
 use crate::reason::reason;
 use crate::test_support::{
-    Held, Stream, TestHost, TestLaptop, VERSION, accepted, hosting, offer_a_code, pair as joined,
-    sinks, within, without_its_key,
+    HangingLookUp, Held, Stream, TestHost, TestLaptop, VERSION, accepted, hosting, leading_to,
+    offer_a_code, pair as joined, sinks, typed, within, without_its_key,
 };
 
 const NAME: &str = "my laptop";
@@ -49,11 +49,7 @@ fn pair_with(
     laptop: &Identity,
     code: &PairingCode,
 ) -> Result<Certificate, PairError> {
-    pair(loopback(host.server.address()), laptop, code, &name())
-}
-
-fn loopback(address: SocketAddr) -> LoopbackAddr {
-    address.try_into().unwrap()
+    pair(&typed(host.server.address()), laptop, code, &name())
 }
 
 #[track_caller]
@@ -94,7 +90,7 @@ async fn a_code_pairs_two_computers() {
     let (sinks, mut told) = sinks();
     let to = HostAddress {
         host: HostId::new("pc"),
-        address: loopback(host.server.address()),
+        address: typed(host.server.address()),
         certificate,
         identity: Arc::new(laptop),
     };
@@ -162,11 +158,11 @@ fn a_paired_laptop_may_pair_again() {
     let host = TestHost::start();
     host.keys.unpair();
     let laptop = Identity::generate().unwrap();
-    let address = loopback(host.server.address());
+    let address = typed(host.server.address());
     for name in ["old", "new"] {
         let code = offer_a_code(&host.keys.access);
 
-        pair(address, &laptop, &code, &name.parse().unwrap()).unwrap();
+        pair(&address, &laptop, &code, &name.parse().unwrap()).unwrap();
     }
 
     let paired = PairedLaptop {
@@ -190,15 +186,30 @@ fn pairing_works_inside_a_runtime() {
     let pairing = async move {
         // It ends its own runtime both when it succeeds and when it cannot even begin.
         let laptop = Identity::generate().unwrap();
-        let nowhere = "127.0.0.1:0".parse().unwrap();
-        let error = pair(nowhere, &laptop, &code, &name()).unwrap_err();
-        assert!(matches!(error, PairError::Address { .. }), "{error:?}");
-        assert_eq!(error.to_string(), "cannot connect to 127.0.0.1:0");
+        let nowhere = "0.0.0.0".parse().unwrap();
+        let error = pair(&nowhere, &laptop, &code, &name()).unwrap_err();
+        assert!(matches!(error, PairError::Unreachable(_)), "{error:?}");
+        assert_eq!(
+            reason(&error),
+            "nothing can be reached at 0.0.0.0: invalid remote address: 0.0.0.0:7411"
+        );
         pair_with(&host, &laptop, &code).unwrap()
     };
 
     let paired = runtime.block_on(async { within(tokio::spawn(pairing)).await });
     assert_eq!(paired.unwrap(), certificate);
+}
+
+/// Lets `laptop` pair with the host at `address` with `code`, in the background.
+fn pairing_at(
+    address: NetAddress,
+    laptop: &Arc<Identity>,
+    code: &PairingCode,
+    limit: Duration,
+    resolver: Resolver,
+) -> JoinHandle<Result<Certificate, PairError>> {
+    let (laptop, code) = (Arc::clone(laptop), code.clone());
+    spawn_blocking(move || pair_within(&address, &laptop, &code, &name(), limit, resolver))
 }
 
 /// A host's end that speaks the messages itself. It knows no code.
@@ -229,9 +240,13 @@ impl FakeHost {
         code: &PairingCode,
         limit: Duration,
     ) -> JoinHandle<Result<Certificate, PairError>> {
-        let address = loopback(self.address());
-        let (laptop, code) = (Arc::clone(laptop), code.clone());
-        spawn_blocking(move || pair_within(address, &laptop, &code, &name(), limit))
+        pairing_at(
+            typed(self.address()),
+            laptop,
+            code,
+            limit,
+            system_resolver(),
+        )
     }
 
     /// The next laptop's connection and the stream it opens.
@@ -294,7 +309,7 @@ async fn a_host_that_does_not_know_the_code_is_refused() {
         let error = within(pairing).await.unwrap().unwrap_err();
         let address = host.address();
         assert!(
-            matches!(error, PairError::NotTheHost { address: named } if named == address),
+            matches!(error, PairError::NotTheHost { address: ref named } if *named == typed(address)),
             "{error:?}"
         );
         assert_eq!(
@@ -444,7 +459,7 @@ async fn an_answer_that_is_too_large_or_unknown_is_unexpected() {
 
         let address = host.address();
         assert!(
-            matches!(error, PairError::Unexpected { address: named } if named == address),
+            matches!(error, PairError::Unexpected { address: ref named } if *named == typed(address)),
             "{error:?}"
         );
         assert_eq!(
@@ -479,14 +494,14 @@ async fn a_host_that_goes_is_a_lost_connection() {
         else {
             panic!("not lost: {error:?}");
         };
-        assert_eq!((named, closed.error_code), (address, code.into()));
+        assert_eq!((named, closed.error_code), (typed(address), code.into()));
         assert!(closed.reason.is_empty());
     }
 }
 
 #[test]
 fn how_a_connection_was_refused_is_told_without_its_words() {
-    let address = ([127, 0, 0, 1], 7411).into();
+    let address = &"pc".parse().unwrap();
     let closed = |error_code| {
         ConnectionError::ConnectionClosed(ConnectionClose {
             error_code,
@@ -561,9 +576,13 @@ async fn a_silent_host_is_not_waited_for() {
     let laptop = Arc::new(Identity::generate().unwrap());
     let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
     let nobody = swallows.local_addr().unwrap();
-    let (code, identity) = (new_code(), Arc::clone(&laptop));
-    let pairing =
-        spawn_blocking(move || pair_within(loopback(nobody), &identity, &code, &name(), limit));
+    let pairing = pairing_at(
+        typed(nobody),
+        &laptop,
+        &new_code(),
+        limit,
+        system_resolver(),
+    );
     let host = FakeHost::start();
     // Long enough for the handshake on a busy machine, which the host's end needs to see.
     let quiet = host.paired_by(&laptop, &new_code(), Duration::from_secs(3));
@@ -573,7 +592,7 @@ async fn a_silent_host_is_not_waited_for() {
         let error = within(pairing).await.unwrap().unwrap_err();
 
         assert!(
-            matches!(error, PairError::NoAnswer { address } if address == silent),
+            matches!(error, PairError::NoAnswer { address: ref named } if *named == typed(silent)),
             "{error:?}"
         );
         assert_eq!(
@@ -584,6 +603,100 @@ async fn a_silent_host_is_not_waited_for() {
             )
         );
     }
+}
+
+/// The address that the tests of several addresses type.
+fn pc() -> NetAddress {
+    "pc.test".parse().unwrap()
+}
+
+#[tokio::test]
+async fn a_code_goes_past_the_addresses_where_nothing_answers() {
+    let host = TestHost::start();
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let code = offer_a_code(&host.keys.access);
+    let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let resolver = leading_to(&[
+        "0.0.0.0:7411".parse().unwrap(),
+        swallows.local_addr().unwrap(),
+        host.server.address(),
+    ]);
+
+    let paired = pairing_at(pc(), &laptop, &code, PATIENCE, resolver);
+
+    assert_eq!(within(paired).await.unwrap().unwrap(), host.keys.host);
+}
+
+/// A code may be guessed only five times and works once.
+#[tokio::test]
+async fn a_code_is_shown_to_the_first_that_answers_alone() {
+    let real = TestHost::start();
+    real.keys.unpair();
+    let code = offer_a_code(&real.keys.access);
+    let (of_another_code, without_a_code) = (TestHost::start(), TestHost::start());
+    offer_a_code(&of_another_code.keys.access);
+    let silent = FakeHost::start();
+    let expected = [
+        (of_another_code.server.address(), "WrongCode"),
+        // It refuses the laptop in the handshake or right after it.
+        (without_a_code.server.address(), "NoCode"),
+        (silent.address(), "NoAnswer"),
+    ];
+
+    for (first, expected) in expected {
+        let laptop = Arc::new(Identity::generate().unwrap());
+        let resolver = leading_to(&[first, real.server.address()]);
+        let limit = Duration::from_secs(4);
+        let pairing = pairing_at(pc(), &laptop, &code, limit, resolver);
+        // Takes the proof and says nothing, for longer than a silent address is waited for.
+        let _open = match expected {
+            "NoAnswer" => Some(silent.accept().await),
+            _ => None,
+        };
+
+        let error = within(pairing).await.unwrap().unwrap_err();
+
+        let shown = format!("{error:?}");
+        assert!(shown.starts_with(expected), "{expected}: {shown}");
+        assert!(!real.keys.access.knows(laptop.certificate()));
+    }
+    assert!(real.keys.records.kept().is_empty());
+}
+
+#[tokio::test]
+async fn silence_says_more_than_an_address_that_is_none() {
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let swallows = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (none, silent) = (
+        "0.0.0.0:7411".parse().unwrap(),
+        swallows.local_addr().unwrap(),
+    );
+    let pairing = |addresses: &[SocketAddr], limit| {
+        let resolver = leading_to(addresses);
+        pairing_at(pc(), &laptop, &new_code(), limit, resolver)
+    };
+    let first = pairing(&[none, silent], Duration::from_millis(500));
+    let last = pairing(&[silent, none], PATIENCE);
+
+    for pairing in [first, last] {
+        let error = within(pairing).await.unwrap().unwrap_err();
+        assert!(matches!(error, PairError::NoAnswer { .. }), "{error:?}");
+        assert!(error.to_string().contains("answer at pc.test; "));
+    }
+}
+
+/// The time for the look-up is a part of the whole, also when the resolver cannot be stopped.
+#[tokio::test]
+async fn a_look_up_that_hangs_does_not_hold_up_a_pairing() {
+    let laptop = Arc::new(Identity::generate().unwrap());
+    let (resolver, look_up) = HangingLookUp::new();
+    let limit = Duration::from_millis(200);
+
+    let pairing = pairing_at(pc(), &laptop, &new_code(), limit, resolver);
+
+    let error = within(pairing).await.unwrap().unwrap_err();
+    assert_eq!(reason(&error), "cannot look up pc.test: timed out");
+    assert!(look_up.has_begun());
 }
 
 #[test]
@@ -630,15 +743,12 @@ async fn no_error_shows_the_code() {
     let _: PairingToHost = stream.next().await;
     connection.close(0u8.into(), code.to_string().as_bytes());
     let lost = within(pairing).await.unwrap().unwrap_err();
-    let nowhere = "127.0.0.1:0".parse().unwrap();
-    let unusable = spawn_blocking({
-        let code = code.clone();
-        move || pair(nowhere, &laptop, &code, &name())
-    });
+    let nowhere = "0.0.0.0".parse().unwrap();
+    let unusable = pairing_at(nowhere, &laptop, &code, PATIENCE, system_resolver());
     let unusable = within(unusable).await.unwrap().unwrap_err();
     assert!(matches!(lost, PairError::Connection { .. }), "{lost:?}");
     assert!(
-        matches!(unusable, PairError::Address { .. }),
+        matches!(unusable, PairError::Unreachable(_)),
         "{unusable:?}"
     );
 

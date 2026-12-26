@@ -1,6 +1,11 @@
 //! The thread of one host: it connects, runs the orders of the ports and takes in what the host
 //! sends, until the connection ends for whatever reason, a panic on the thread included.
 //!
+//! A name may lead to several addresses, which are tried until the host is connected at one. An
+//! address where the connection fails does not keep the others from being tried. When none is left,
+//! the user is told the first answer that came, such as that another computer is there, and only
+//! without any that the host does not answer.
+//!
 //! The control stream is written from a channel, and so is each session's stream; every stream
 //! is read by a task of its own, which passes on whole messages. One loop does the rest, and
 //! never waits for the host. When it ends, the connection is closed and its tasks are ended,
@@ -9,27 +14,26 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::error::Error as _;
-use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::FutureExt as _;
 use partitur_core::{
     FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, SessionId, ToolCall, ToolNotes,
     Version,
 };
-use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::ended::{Ended, lost};
 use super::session::{LaneReply, run_lane, write_frames};
 use super::state::{Ending, Taken};
 use super::{Order, SharedState, Sinks, locked};
-use crate::endpoint::{CLOSING_LIMIT, SERVER_NAME};
+use crate::address::{Dialer, Failed, NetAddress};
+use crate::endpoint::CLOSING_LIMIT;
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
 use crate::message::{Answer, Facts, SessionCommand, SessionReport, ToHost};
@@ -43,10 +47,10 @@ pub(super) struct Connector {
     pub(super) host: HostId,
     /// The host as the machine its paths are on.
     pub(super) machine: Machine,
-    pub(super) address: SocketAddr,
+    pub(super) address: NetAddress,
     pub(super) version: Version,
-    /// How long connecting may take.
-    pub(super) limit: Duration,
+    /// When the host has to be connected.
+    pub(super) deadline: Instant,
     pub(super) notes: ToolNotes,
     pub(super) html: HtmlOffer,
     pub(super) sinks: Sinks,
@@ -64,33 +68,31 @@ struct Greeted {
 }
 
 impl Connector {
-    /// Connects through `endpoint` and runs `orders` until the connection ends or one of them
-    /// is to stop.
-    pub(super) async fn run(self, endpoint: Endpoint, mut orders: mpsc::UnboundedReceiver<Order>) {
+    /// Connects with `dialer` and runs `orders` until the connection ends or one of them is to
+    /// stop.
+    pub(super) async fn run(self, mut dialer: Dialer, mut orders: mpsc::UnboundedReceiver<Order>) {
         // A panic leaves nothing half done that is used below: each change of the state is whole.
         // It drops the connection, which closes it, and ends its tasks.
-        let used = AssertUnwindSafe(self.use_host(&endpoint, &mut orders));
+        let used = AssertUnwindSafe(self.use_host(&mut dialer, &mut orders));
         let why = used
             .catch_unwind()
             .await
             .unwrap_or_else(|_| Ended::Failed.disconnected(&self.host));
         self.lose(why);
         // Lets the host hear of it. One that does not answer is not waited for any longer.
-        let _ = timeout(CLOSING_LIMIT, endpoint.wait_idle()).await;
+        let _ = timeout(CLOSING_LIMIT, dialer.wait_idle()).await;
     }
 
-    /// Connects through `endpoint` and serves the ports until the connection ends. Returns why it
-    /// ended or was not made, in the words the user is told.
+    /// Connects with `dialer` and serves the ports until the connection ends. Returns why it ended
+    /// or was not made, in the words the user is told.
     async fn use_host(
         &self,
-        endpoint: &Endpoint,
+        dialer: &mut Dialer,
         orders: &mut mpsc::UnboundedReceiver<Order>,
     ) -> String {
         let greeted = tokio::select! {
             () = stopped(orders) => Err(Ended::Stopped),
-            greeted = timeout(self.limit, self.greet(endpoint)) => {
-                greeted.unwrap_or(Err(Ended::NoAnswer(self.address)))
-            }
+            greeted = self.reach(dialer) => greeted,
         };
         match greeted {
             Ok(greeted) => self.talk(greeted, orders).await,
@@ -98,10 +100,38 @@ impl Connector {
         }
     }
 
-    /// Connects, greets the host on the control stream and reads what the host offers.
-    async fn greet(&self, endpoint: &Endpoint) -> Result<Greeted, Ended> {
-        let connecting = endpoint.connect(self.address, SERVER_NAME)?;
-        let connection = connecting.await.map_err(|error| self.gone(error))?;
+    /// Tries the addresses of `dialer` until the host was greeted at one, and says what the user
+    /// should know when there is none.
+    async fn reach(&self, dialer: &mut Dialer) -> Result<Greeted, Ended> {
+        dialer.look_up().await?;
+        let no_answer = || Ended::NoAnswer(self.address.clone());
+        let (mut answer, mut failed) = (None, None);
+        while let Some(connected) = dialer.next().await {
+            let greeted = match connected {
+                Ok(connection) => timeout_at(self.deadline, self.greet(connection))
+                    .await
+                    .unwrap_or_else(|_| Err(no_answer())),
+                Err(Failed::Refused(error)) => Err(self.gone(error)),
+                Err(Failed::Silent) => Err(no_answer()),
+                Err(Failed::Unreachable(error)) => Err(error.into()),
+            };
+            match greeted {
+                Ok(greeted) => return Ok(greeted),
+                Err(silent @ Ended::NoAnswer(_)) => failed = Some(silent),
+                // Says less than that another address was silent.
+                Err(ended @ Ended::Unreachable(_)) => {
+                    failed.get_or_insert(ended);
+                }
+                Err(ended) => {
+                    answer.get_or_insert(ended);
+                }
+            }
+        }
+        Err(answer.or(failed).unwrap_or_else(no_answer))
+    }
+
+    /// Greets the host over `connection` on the control stream and reads what the host offers.
+    async fn greet(&self, connection: Connection) -> Result<Greeted, Ended> {
         match self.welcomed(&connection).await {
             Ok((to_host, from_host, facts)) => Ok(Greeted {
                 connection,
@@ -131,7 +161,7 @@ impl Connector {
 
     /// Why a connection ended with `error`.
     fn gone(&self, error: ConnectionError) -> Ended {
-        Ended::gone(error, self.address)
+        Ended::gone(error, &self.address)
     }
 
     /// Serves the ports over a connection until it ends, and closes it. Returns why it ended, in

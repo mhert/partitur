@@ -36,13 +36,14 @@
 //!   came from the login shell. On Windows the release workflow installs the setup program,
 //!   smokes the installed `partitur.exe` with `scripts/smoke-windows.ps1` and uninstalls it
 //!   again. Any other argument is a usage error with exit status 2.
-//! - `serve [--listen <address>]` serves this computer's agents, git and files to the Partiturs on
-//!   the same computer that were paired with it ([`serve`]), without a window, until SIGINT, SIGTERM
-//!   or SIGHUP. It reads the user's configuration and writes only below the folder `serve` of the
-//!   data folder, so it runs beside a window, but only once on that folder. Started without a
-//!   terminal it reads the login shell's environment on Linux too. Only a development build offers
-//!   it: to a release build it is a usage error. The
-//!   `orchestrate` example runs its agents through it when `PARTITUR_E2E_SERVE` is `1`.
+//! - `serve [--listen <address>]` serves this computer's agents, git and files to the Partiturs
+//!   that were paired with it ([`serve`]), without a window, until SIGINT, SIGTERM or SIGHUP. It
+//!   listens on every IPv4 address of this computer, or on the one that is given. It reads the
+//!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
+//!   beside a window, but only once on that folder. Started without a terminal it reads the login
+//!   shell's environment on Linux too. Only a development build offers it: to a release build it is
+//!   a usage error. The `orchestrate` example runs its agents through it when `PARTITUR_E2E_SERVE`
+//!   is `1`.
 //! - `pair`, `paired` and `unpair <name>` manage which computers may use `serve`
 //!   ([`pairing_commands`]). They work on the data folder that `serve` uses, start no window, widget
 //!   engine, runtime or log, and exit with status 0 or 1. Where `serve` is not offered, neither are
@@ -98,6 +99,7 @@ mod widget_engine;
 
 use std::env;
 use std::io::{self, IsTerminal};
+use std::net::SocketAddr;
 use std::panic::{self, Location};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -112,7 +114,6 @@ use partitur_core::{
     App, HtmlOffer, MachinePath, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::LoopbackAddr;
 use partitur_store::{DiskAttachments, LockError};
 use partitur_widget_host::{NoWidgetHost, WidgetHost};
 use partitur_widgets::host::{EngineError, EngineHost};
@@ -384,13 +385,13 @@ fn process_env(serves: bool) -> ProcessEnv {
 }
 
 /// Runs `partitur serve` on the user's folders, listening on `listen`, until it is asked to stop.
-fn start_serving(listen: LoopbackAddr) -> anyhow::Result<()> {
+fn start_serving(listen: SocketAddr) -> anyhow::Result<()> {
     init_log();
     install_panic_hook(false);
     let process_env = process_env(true);
     let folders = Folders::open(false)?;
     let (config_file, data_dir) = (folders.config_file(), folders.data_dir());
-    tracing::info!(config = %config_file.display(), data = %data_dir.display(), listen = %listen.get(), "serving");
+    tracing::info!(config = %config_file.display(), data = %data_dir.display(), listen = %listen, "serving");
     serve::serve(
         listen,
         config_file,

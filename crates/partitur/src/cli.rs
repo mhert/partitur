@@ -4,7 +4,7 @@
 //! (see [`crate::import`]) and `import --claude --dry-run` only prints what it would do; the two
 //! flags after `import` may come in either order, and `--claude`, the source, is required.
 //! `serve` serves this computer's agents to another Partitur (see [`crate::serve`]), on
-//! `127.0.0.1:7411` or the loopback address after `--listen`. `pair` offers a code that lets
+//! `0.0.0.0:7411` or the IP address and port after `--listen`. `pair` offers a code that lets
 //! another computer pair with this one, `paired` lists the computers that are paired and `unpair
 //! <name>` removes one (see [`crate::pairing_commands`]). Only a development build offers `serve`,
 //! `pair`, `paired` and `unpair`: to any other they are unknown arguments, and the usage text does
@@ -22,13 +22,15 @@
 //! the session stops. Everything after the `--` belongs to the program.
 
 use std::ffi::OsString;
+use std::net::{AddrParseError, IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use partitur_iced::Run;
-use partitur_remote::{AddressError, InvalidName, LaptopName, LoopbackAddr};
+use partitur_remote::{DEFAULT_PORT, InvalidName, LaptopName};
 
-/// Where `serve` listens unless `--listen` names another address.
-const DEFAULT_LISTEN: &str = "127.0.0.1:7411";
+/// Where `serve` listens unless `--listen` names another address: on every IPv4 address of this
+/// computer.
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), DEFAULT_PORT);
 
 /// What the command line asks the binary to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,7 @@ pub enum Command {
     /// Serve this computer's agents to another Partitur until the process is told to stop.
     Serve {
         /// Where it listens.
-        listen: LoopbackAddr,
+        listen: SocketAddr,
     },
     /// Offer a code that lets another computer pair with this one, print it and exit.
     Pair,
@@ -90,13 +92,13 @@ enum Problem {
     #[error("unknown argument `{}`", .0.to_string_lossy())]
     Unknown(OsString),
     /// `serve` cannot listen on what `--listen` names.
-    #[error("cannot listen on `{address}`: {error}")]
+    #[error("cannot listen on `{address}`: not an IP address with a port")]
     Address {
         /// The argument after `--listen`.
         address: String,
         /// What is wrong with it.
         #[source]
-        error: AddressError,
+        error: AddrParseError,
     },
     /// `unpair` names what no computer can be called.
     #[error("no computer is called `{name}`: {error}")]
@@ -202,7 +204,11 @@ fn import(args: impl Iterator<Item = OsString>, word: OsString) -> Result<Comman
 /// The `serve` command of the arguments after the word itself.
 fn serve(mut args: impl Iterator<Item = OsString>) -> Result<Command, Problem> {
     let address = match args.next() {
-        None => DEFAULT_LISTEN.to_owned(),
+        None => {
+            return Ok(Command::Serve {
+                listen: DEFAULT_LISTEN,
+            });
+        }
         Some(flag) if flag == "--listen" => {
             let address = args.next().ok_or(Problem::Unknown(flag))?;
             address.to_string_lossy().into_owned()
@@ -339,8 +345,6 @@ pub fn needs_widgets(command: &Command) -> bool {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use partitur_remote::NotLoopback;
 
     use super::*;
 
@@ -560,18 +564,24 @@ mod tests {
     }
 
     #[test]
-    fn serve_listens_on_loopback_by_default() {
+    fn serve_listens_on_every_address_by_default() {
         assert_eq!(
             serve(&[]),
             Ok(Command::Serve {
-                listen: "127.0.0.1:7411".parse().unwrap()
+                listen: "0.0.0.0:7411".parse().unwrap()
             })
         );
     }
 
     #[test]
     fn serve_takes_an_address() {
-        for address in ["127.0.0.1:0", "[::1]:7500"] {
+        for address in [
+            "127.0.0.1:0",
+            "[::1]:7500",
+            "0.0.0.0:7411",
+            "[::]:7411",
+            "192.0.2.1:7000",
+        ] {
             assert_eq!(
                 serve(&["--listen", address]),
                 Ok(Command::Serve {
@@ -601,20 +611,16 @@ mod tests {
 
     #[test]
     fn an_address_that_is_none_is_a_usage_error() {
-        let error = serve(&["--listen", "localhost"]).unwrap_err();
+        for address in ["localhost", "pc:7411", "192.0.2.1"] {
+            let error = serve(&["--listen", address]).unwrap_err();
 
-        assert_eq!(
-            error.to_string(),
-            "cannot listen on `localhost`: not an IP address with a port; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>] | pair | paired | unpair <name>]"
-        );
-    }
-
-    #[test]
-    fn another_computers_address_is_refused_with_its_reason() {
-        let error = serve(&["--listen", "192.0.2.1:7411"]).unwrap_err();
-
-        let reason = NotLoopback("192.0.2.1:7411".parse().unwrap()).to_string();
-        assert!(error.to_string().contains(&reason), "{error}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "cannot listen on `{address}`: not an IP address with a port; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>] | pair | paired | unpair <name>]"
+                )
+            );
+        }
     }
 
     #[test]

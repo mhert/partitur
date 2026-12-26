@@ -57,8 +57,8 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::access::Access;
 use crate::answer;
 use crate::endpoint::{
-    CLOSING_LIMIT, CONNECTION_WINDOW, LoopbackAddr, NOT_PAIRED, Protocol, ServeError,
-    peer_certificate, server_endpoint,
+    CLOSING_LIMIT, CONNECTION_WINDOW, NOT_PAIRED, Protocol, ServeError, peer_certificate,
+    server_endpoint,
 };
 use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
@@ -106,8 +106,8 @@ pub struct HostPorts {
 
 /// What a host listens with.
 pub struct Hosting {
-    /// Where it listens.
-    pub listen: LoopbackAddr,
+    /// Where it listens: one address of this computer, or `0.0.0.0` or `[::]` for every one.
+    pub listen: SocketAddr,
     /// Who it is. The laptops know it by the certificate.
     pub identity: Identity,
     /// Whom it lets in. What changes there applies at once, also to who is connected.
@@ -207,7 +207,7 @@ impl Server {
             let _runtime = runtime.enter();
             server_endpoint(listen, &identity, access.clone())?
         };
-        let address = listen.get();
+        let address = listen;
         let address = endpoint
             .local_addr()
             .map_err(|error| ServeError::Listen { address, error })?;

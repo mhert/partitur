@@ -19,7 +19,7 @@ rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
@@ -27,5 +27,5 @@ tracing.workspace = true
 partitur-core = { workspace = true, features = ["testing"] }
 # Reads back whom the log says a host refused.
 tracing-subscriber.workspace = true
-# Passes a packet on between two sides, and pairs from inside a runtime of two threads.
-tokio = { workspace = true, features = ["net", "rt-multi-thread"] }
+# Pairs from inside a runtime of two threads.
+tokio = { workspace = true, features = ["rt-multi-thread"] }

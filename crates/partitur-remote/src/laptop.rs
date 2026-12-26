@@ -37,16 +37,18 @@ use partitur_core::{
     SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
 };
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
+use crate::address::{Dialer, NetAddress, Resolver, system_resolver};
 use crate::answer::{files_failed, files_refused};
-use crate::endpoint::{ConnectError, LoopbackAddr, client_endpoint};
+use crate::endpoint::{ConnectError, client_tls, laptop_config};
 use crate::identity::{Certificate, Identity};
 use crate::message::{OpeningId, SessionCommand, ToHost};
 use connection::Connector;
 use state::{GitAsk, HostState, PictureReader};
 
-/// How long connecting may take, the hello and the host's facts included. QUIC itself gives up a
-/// silent address only after its idle limit.
+/// How long connecting may take: the look-up of the name, all addresses it leads to, the hello and
+/// the host's facts. QUIC itself gives up a silent address only after its idle limit.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
 
 /// The channels the local adapters feed too.
@@ -69,8 +71,8 @@ pub struct Sinks {
 pub struct HostAddress {
     /// The host's name.
     pub host: HostId,
-    /// Where it listens.
-    pub address: LoopbackAddr,
+    /// Where it is reached. The connection's thread looks it up, and the user is shown it as typed.
+    pub address: NetAddress,
     /// The certificate it was paired with. A host that shows another one is refused.
     pub certificate: Certificate,
     /// Who this computer is. The host knows it by the certificate.
@@ -126,8 +128,7 @@ impl RemoteHost {
     ///
     /// # Errors
     ///
-    /// Returns [`ConnectError::Certificate`] when this computer's certificate cannot be used,
-    /// [`ConnectError::Socket`] when there is no socket to connect from, and
+    /// Returns [`ConnectError::Certificate`] when this computer's certificate cannot be used, and
     /// [`ConnectError::Runtime`] and [`ConnectError::Spawn`] when the connection's runtime or
     /// thread cannot be started.
     pub fn connect(
@@ -137,10 +138,12 @@ impl RemoteHost {
         html: HtmlOffer,
         sinks: Sinks,
     ) -> Result<Self, ConnectError> {
-        Self::connect_within(to, version, notes, html, sinks, CONNECT_LIMIT)
+        let resolver = system_resolver();
+        Self::connect_within(to, version, notes, html, sinks, CONNECT_LIMIT, resolver)
     }
 
-    /// [`connect`](Self::connect) with another limit on how long that may take.
+    /// [`connect`](Self::connect) with another limit on how long that may take, and another
+    /// resolver.
     fn connect_within(
         to: HostAddress,
         version: Version,
@@ -148,6 +151,7 @@ impl RemoteHost {
         html: HtmlOffer,
         sinks: Sinks,
         limit: Duration,
+        resolver: Resolver,
     ) -> Result<Self, ConnectError> {
         let HostAddress {
             host,
@@ -159,10 +163,9 @@ impl RemoteHost {
             .enable_all()
             .build()
             .map_err(ConnectError::Runtime)?;
-        let endpoint = {
-            let _runtime = runtime.enter();
-            client_endpoint(address, &certificate, &identity)?
-        };
+        let config = laptop_config(client_tls(&certificate, &identity)?)?;
+        let deadline = Instant::now() + limit;
+        let dialer = Dialer::new(address.clone(), resolver, config, deadline);
         let (orders, given) = mpsc::unbounded_channel();
         // What outlasts the connection holds no sender that would keep the channel open.
         let weak = orders.downgrade();
@@ -176,9 +179,9 @@ impl RemoteHost {
         let connector = Connector {
             host: host.clone(),
             machine: machine.clone(),
-            address: address.get(),
+            address,
             version,
-            limit,
+            deadline,
             notes,
             html,
             sinks,
@@ -187,7 +190,11 @@ impl RemoteHost {
         };
         let thread = std::thread::Builder::new()
             .name(name)
-            .spawn(move || runtime.block_on(connector.run(endpoint, given)))
+            .spawn(move || {
+                runtime.block_on(connector.run(dialer, given));
+                // Dropping it would wait for a look-up that is still under way.
+                runtime.shutdown_background();
+            })
             .map_err(ConnectError::Spawn)?;
         Ok(Self(Arc::new(Inner {
             machine,

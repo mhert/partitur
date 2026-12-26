@@ -26,7 +26,7 @@ use partitur_core::{
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
 use partitur_remote::{
-    Certificate, HostAddress, Identity, NotLoopback, PairError, PairingCode, RemoteHost, Sinks,
+    Certificate, HostAddress, Identity, PairError, PairingCode, RemoteHost, Sinks,
 };
 use partitur_store::{DataLock, StatePaths};
 use tempfile::TempDir;
@@ -564,7 +564,7 @@ fn a_code_pairs_a_laptop_for_good() {
     let pairs = || {
         let host = serving.host();
         let name = "my laptop".parse().unwrap();
-        partitur_remote::pair(host.address, &home.laptop, &code, &name)
+        partitur_remote::pair(&host.address, &home.laptop, &code, &name)
     };
 
     let mut paired = None;
@@ -723,15 +723,26 @@ fn a_changed_configuration_applies_from_the_next_connection() {
 }
 
 #[test]
-fn it_refuses_every_other_address() {
+fn it_serves_on_every_address() {
     let home = Home::new();
+    let mut command = home.serve("0.0.0.0:0");
+    command.stderr(File::create(home.path().join("log")).unwrap());
+    let serving = Serving::run(&home, command);
+    let port = serving.address.strip_prefix("0.0.0.0:").unwrap();
+    let address = format!("127.0.0.1:{port}").parse().unwrap();
+    let host = HostAddress {
+        address,
+        ..serving.host()
+    };
+    let stranger = HostAddress {
+        identity: Arc::new(Identity::generate().unwrap()),
+        ..host.clone()
+    };
 
-    let output = home.refused("0.0.0.0:0");
+    let refused = Laptop::try_connect(stranger).err();
 
-    assert_eq!(output.status.code(), Some(2));
-    let said = String::from_utf8(output.stderr).unwrap();
-    let reason = NotLoopback("0.0.0.0:0".parse().unwrap()).to_string();
-    assert!(said.contains(&reason), "{said}");
+    assert_eq!(refused.as_deref(), Some(UNKNOWN));
+    Laptop::connect(host);
 }
 
 /// The application over `data` and `hosts`, without a configuration of its own.
@@ -898,7 +909,7 @@ fn pair_once_seen(
     let name = "laptop".parse().unwrap();
     let mut paired = None;
     until("the offer", || {
-        match partitur_remote::pair(address, &home.laptop, &code, &name) {
+        match partitur_remote::pair(&address, &home.laptop, &code, &name) {
             Err(error) if not_yet(&error) => false,
             done => {
                 paired = Some(done.unwrap());
@@ -981,7 +992,7 @@ fn a_new_code_replaces_the_old_one() {
     let stranger = Identity::generate().unwrap();
     let name = "stranger".parse().unwrap();
     let address = serving.host().address;
-    let old = partitur_remote::pair(address, &stranger, &first.parse().unwrap(), &name);
+    let old = partitur_remote::pair(&address, &stranger, &first.parse().unwrap(), &name);
     assert!(
         matches!(old, Err(PairError::NoCode | PairError::WrongCode)),
         "{:?}",

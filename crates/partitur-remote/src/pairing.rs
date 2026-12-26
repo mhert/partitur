@@ -23,18 +23,21 @@
 //! is. The words that it closes the connection with are dropped, since anybody could have written
 //! them.
 //!
+//! A name may lead to several addresses. The next one is tried only while nothing has answered: a
+//! code may be guessed five times and works once, so whoever answers first is the only one that
+//! gets a proof, and what it says is final.
+//!
 //! This module has the laptop's side, [`pair`], and what both sides share.
 //! [`host::pairing`](crate::host) has the host's.
 
 #[cfg(test)]
 mod tests;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
+use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -43,10 +46,11 @@ use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
 use crate::access::LaptopName;
+use crate::address::{Dialer, Failed, NetAddress, Resolver, Unreachable, system_resolver};
 use crate::code::{Binding, PairingCode, Side, proof, proves};
 use crate::endpoint::{
-    CLOSING_LIMIT, ConnectError, LoopbackAddr, Protocol, SERVER_NAME, connecting_with, laptop_tls,
-    peer_certificate, provider, refused_by_the_host,
+    CLOSING_LIMIT, ConnectError, Protocol, laptop_config, laptop_tls, peer_certificate, provider,
+    refused_by_the_host,
 };
 use crate::frame::{FrameError, MAX_PAIRING, encode, read};
 use crate::identity::{Certificate, Identity};
@@ -81,7 +85,7 @@ pub enum PairError {
     )]
     NotTheHost {
         /// Where it answers.
-        address: SocketAddr,
+        address: NetAddress,
     },
     /// The host could not write down the pairing. The code is spent all the same.
     #[error(
@@ -96,22 +100,16 @@ pub enum PairError {
     )]
     NoAnswer {
         /// Where it should answer.
-        address: SocketAddr,
+        address: NetAddress,
     },
-    /// The address is none that can be connected to, such as one with the port 0.
-    #[error("cannot connect to {address}")]
-    Address {
-        /// The address.
-        address: SocketAddr,
-        /// What is wrong with it.
-        #[source]
-        error: quinn::ConnectError,
-    },
+    /// The address leads to no computer.
+    #[error(transparent)]
+    Unreachable(#[from] Unreachable),
     /// The connection was refused or ended.
     #[error("the connection to {address} was lost")]
     Connection {
         /// Where the host was.
-        address: SocketAddr,
+        address: NetAddress,
         /// How it ended, without the words the other side gave.
         #[source]
         error: ConnectionError,
@@ -120,7 +118,7 @@ pub enum PairError {
     #[error("the computer at {address} does not follow the pairing")]
     Unexpected {
         /// Where it answers.
-        address: SocketAddr,
+        address: NetAddress,
     },
     /// The thread of the pairing panicked.
     #[error("the pairing ended unexpectedly")]
@@ -134,8 +132,9 @@ pub enum PairError {
 /// certificate, to be kept. The host knows this computer by the certificate of `identity` from then
 /// on and calls it `name`, or something like it when that name is taken.
 ///
-/// This waits for the network, for at most 30 seconds, so it is not for the thread of a window. It
-/// may be called inside an async runtime, since it works on a thread of its own.
+/// This waits for the network, for at most 30 seconds with the look-up of the name, so it is not for
+/// the thread of a window. It may be called inside an async runtime, since it works on a thread of
+/// its own.
 ///
 /// # Errors
 ///
@@ -143,47 +142,51 @@ pub enum PairError {
 /// same when the connection is lost at the very end. That does no harm, and pairing again
 /// replaces it.
 pub fn pair(
-    address: LoopbackAddr,
+    address: &NetAddress,
     identity: &Identity,
     code: &PairingCode,
     name: &LaptopName,
 ) -> Result<Certificate, PairError> {
-    pair_within(address, identity, code, name, LIMIT)
+    pair_within(address, identity, code, name, LIMIT, system_resolver())
 }
 
-/// [`pair`] with another limit on how long that may take.
+/// [`pair`] with another limit on how long that may take and another resolver.
 fn pair_within(
-    address: LoopbackAddr,
+    address: &NetAddress,
     identity: &Identity,
     code: &PairingCode,
     name: &LaptopName,
     limit: Duration,
+    resolver: Resolver,
 ) -> Result<Certificate, PairError> {
+    let deadline = Instant::now() + limit;
     let pairing = Pairing {
-        address: address.get(),
+        address,
         identity,
         code,
         name,
+        deadline,
     };
     on_its_own_thread(|| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(ConnectError::Runtime)?;
-        runtime.block_on(async {
-            let check = Arc::new(AnyHost::new());
-            let tls = laptop_tls(check, Protocol::Pairing, identity).map_err(ConnectError::from)?;
-            let endpoint = connecting_with(address, tls)?;
-            let deadline = Instant::now() + limit;
-            let paired = timeout_at(deadline, pairing.exchange(&endpoint)).await;
+        let check = Arc::new(AnyHost::new());
+        let tls = laptop_tls(check, Protocol::Pairing, identity).map_err(ConnectError::from)?;
+        let config = laptop_config(tls).map_err(ConnectError::from)?;
+        let mut dialer = Dialer::new(address.clone(), resolver, config, deadline);
+        let paired = runtime.block_on(async {
+            let paired = pairing.reach(&mut dialer).await;
             // Lets the host hear that the connection is closed, which it is by now. One that does
             // not answer is not waited for any longer.
             let closing = deadline.min(Instant::now() + CLOSING_LIMIT);
-            let _ = timeout_at(closing, endpoint.wait_idle()).await;
-            paired.unwrap_or(Err(PairError::NoAnswer {
-                address: pairing.address,
-            }))
-        })
+            let _ = timeout_at(closing, dialer.wait_idle()).await;
+            paired
+        });
+        // Dropping it would wait for a look-up that is still under way.
+        runtime.shutdown_background();
+        paired
     })
 }
 
@@ -202,28 +205,54 @@ fn on_its_own_thread<T: Send>(
 
 /// What a laptop pairs with.
 struct Pairing<'a> {
-    address: SocketAddr,
+    address: &'a NetAddress,
     identity: &'a Identity,
     code: &'a PairingCode,
     name: &'a LaptopName,
+    /// When it has to be done.
+    deadline: Instant,
 }
 
 impl Pairing<'_> {
-    /// Connects through `endpoint` and does the laptop's part. The connection is closed when this
-    /// returns. The certificate is that of a host that has proved to know the code.
-    async fn exchange(&self, endpoint: &Endpoint) -> Result<Certificate, PairError> {
+    /// Pairs with whoever answers first at the addresses of `dialer`.
+    async fn reach(&self, dialer: &mut Dialer) -> Result<Certificate, PairError> {
+        dialer.look_up().await?;
+        let no_answer = || PairError::NoAnswer {
+            address: self.address.clone(),
+        };
+        let mut failed = None;
+        while let Some(connected) = dialer.next().await {
+            match connected {
+                // Whatever comes of it, nobody else is given a proof.
+                Ok(connection) => {
+                    let paired = timeout_at(self.deadline, self.exchange(connection)).await;
+                    return paired.unwrap_or_else(|_| Err(no_answer()));
+                }
+                Err(Failed::Refused(error)) => return Err(lost(self.address, error)),
+                Err(Failed::Silent) => failed = Some(no_answer()),
+                // Says less than that another address was silent.
+                Err(Failed::Unreachable(error)) => {
+                    failed.get_or_insert(error.into());
+                }
+            }
+        }
+        Err(failed.unwrap_or_else(no_answer))
+    }
+
+    /// Does the laptop's part over `connection`, which is closed when this returns. The certificate
+    /// is that of a host that has proved to know the code.
+    async fn exchange(&self, connection: Connection) -> Result<Certificate, PairError> {
         let address = self.address;
-        let connecting = endpoint.connect(address, SERVER_NAME);
-        let connecting = connecting.map_err(|error| PairError::Address { address, error })?;
-        let connection = connecting.await.map_err(|error| lost(address, error))?;
-        let unexpected = || PairError::Unexpected { address };
+        let unexpected = || PairError::Unexpected {
+            address: address.clone(),
+        };
         let host = peer_certificate(&connection).ok_or_else(unexpected)?;
         let binding = binding(&connection, self.identity.certificate(), &host);
         let binding = binding.ok_or_else(unexpected)?;
         let opened = connection.open_bi().await;
         let (to_host, from_host) = opened.map_err(|error| lost(address, error))?;
         let mut talk = Talk {
-            address,
+            address: address.clone(),
             connection,
             to_host,
             from_host,
@@ -233,7 +262,9 @@ impl Pairing<'_> {
         match talk.next().await? {
             PairingToLaptop::HostProves { proof } => {
                 if !proves(self.code, Side::Host, &binding, &proof) {
-                    return Err(PairError::NotTheHost { address });
+                    return Err(PairError::NotTheHost {
+                        address: address.clone(),
+                    });
                 }
             }
             PairingToLaptop::Refused(PairingRefusal::WrongCode) => {
@@ -261,7 +292,7 @@ impl Pairing<'_> {
 
 /// The laptop's end of the stream of a pairing. Dropping it closes the connection.
 struct Talk {
-    address: SocketAddr,
+    address: NetAddress,
     connection: Connection,
     to_host: SendStream,
     from_host: RecvStream,
@@ -278,23 +309,25 @@ impl Talk {
         let message = read(&mut self.from_host, MAX_PAIRING).await;
         let message = message.map_err(|error| self.failed(&error))?;
         message.ok_or(PairError::Unexpected {
-            address: self.address,
+            address: self.address.clone(),
         })
     }
 
     /// Why a message could not be sent or read: the connection is lost, or the host does not do
     /// what it should.
     fn failed(&self, error: &FrameError) -> PairError {
-        let address = self.address;
+        let address = &self.address;
         match (error, self.connection.close_reason()) {
             (FrameError::Io(_), Some(error)) => lost(address, error),
-            _ => PairError::Unexpected { address },
+            _ => PairError::Unexpected {
+                address: address.clone(),
+            },
         }
     }
 }
 
 /// Why the connection to `address` ended with `error`.
-fn lost(address: SocketAddr, mut error: ConnectionError) -> PairError {
+fn lost(address: &NetAddress, mut error: ConnectionError) -> PairError {
     if refused_by_the_host(&error) {
         return PairError::NoCode;
     }
@@ -303,7 +336,10 @@ fn lost(address: SocketAddr, mut error: ConnectionError) -> PairError {
         ConnectionError::ApplicationClosed(close) => close.reason.clear(),
         _ => {}
     }
-    PairError::Connection { address, error }
+    PairError::Connection {
+        address: address.clone(),
+        error,
+    }
 }
 
 /// What the proofs of a pairing over `connection` are bound to: 32 bytes that TLS derives from the

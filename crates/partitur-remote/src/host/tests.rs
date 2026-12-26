@@ -22,15 +22,13 @@ use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use thiserror::Error;
 
 use super::*;
-use crate::endpoint::{
-    SERVER_NAME, client_endpoint, client_tls, connecting_with, listening_with, provider,
-    server_tls, shown,
-};
+use crate::endpoint::{SERVER_NAME, client_tls, listening_with, provider, server_tls, shown};
 use crate::hello::HelloError;
 use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{
-    Keys, MemoryRecords, Pair, Side, Stream, TestLaptop, accepted, capture_the_log, dropping,
-    facts, hosting, laptop_with, logged, offer_a_code, pair, ports, until, within, without_its_key,
+    Keys, MemoryRecords, Pair, Side, Stream, TestLaptop, accepted, capture_the_log,
+    client_endpoint, connecting_with, dropping, facts, hosting, laptop_with, logged, offer_a_code,
+    pair, ports, until, within, without_its_key,
 };
 
 const VERSION: &str = "0.9.0";
@@ -1046,8 +1044,7 @@ async fn a_server_that_is_dropped_has_ended_its_connections() {
 async fn a_server_that_is_dropped_does_not_wait_for_a_laptop_that_gave_up_at_once() {
     let mut host = TestHost::start();
     let address = host.server.address();
-    let to = address.try_into().unwrap();
-    let laptop = client_endpoint(to, &host.keys.host, &host.keys.laptop).unwrap();
+    let laptop = client_endpoint(address, &host.keys.host, &host.keys.laptop);
     // Dropped before anything was sent, so all that the host hears is that it is closed.
     drop(laptop.connect(address, SERVER_NAME).unwrap());
     // The host has heard it when it serves the next laptop.
@@ -1104,7 +1101,7 @@ fn an_address_in_use_is_named() {
     let make = || Err::<HostPorts, _>(NoAgents(std::io::Error::other("not asked")));
     let (first, _) = serving(make, Limits::default());
     let (mut hosting, _) = hosting();
-    hosting.listen = first.address().try_into().unwrap();
+    hosting.listen = first.address();
 
     let second = Server::start(hosting, make);
 
@@ -1152,7 +1149,7 @@ async fn connect_with(
 ) -> Result<TestLaptop, ConnectionError> {
     let mut tls = client_tls(&keys.host, &keys.laptop).unwrap();
     change(&mut tls);
-    let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+    let endpoint = connecting_with(address, tls);
     TestLaptop::through(&endpoint, address).await
 }
 
@@ -1238,8 +1235,7 @@ async fn a_known_certificate_without_its_key_is_refused() {
 async fn an_unpaired_laptop_is_cut_off_and_stays_out() {
     let mut host = TestHost::start();
     let address = host.server.address();
-    let to = address.try_into().unwrap();
-    let endpoint = client_endpoint(to, &host.keys.host, &host.keys.laptop).unwrap();
+    let endpoint = client_endpoint(address, &host.keys.host, &host.keys.laptop);
     let laptop = TestLaptop::through(&endpoint, address).await.unwrap();
     let mut control = laptop.greet(VERSION).await.unwrap();
     control.next::<Facts>().await;
@@ -1430,7 +1426,7 @@ async fn every_connection_is_checked_anew() {
         shown: certificate,
         asked: Arc::clone(&asked),
     });
-    let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+    let endpoint = connecting_with(address, tls);
 
     for connections in 1..=2 {
         let laptop = TestLaptop::through(&endpoint, address).await.unwrap();
@@ -1463,7 +1459,7 @@ async fn a_laptop_never_resumes() {
         shown: Arc::new(CertifiedKey::from_der(chain, key, &provider()).unwrap()),
         asked: Arc::clone(&asked),
     });
-    let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+    let endpoint = connecting_with(address, tls);
 
     for connections in 1..=2 {
         let host = async { server.accept().await.unwrap().await.unwrap() };
@@ -1571,8 +1567,7 @@ async fn a_sender_has_to_show_its_address_first() {
     let host = TestHost::start();
     let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let relays = relay.local_addr().unwrap();
-    let to = relays.try_into().unwrap();
-    let endpoint = client_endpoint(to, &host.keys.host, &host.keys.laptop).unwrap();
+    let endpoint = client_endpoint(relays, &host.keys.host, &host.keys.laptop);
     let _connecting = endpoint.connect(relays, SERVER_NAME).unwrap();
     let mut packet = [0; 2048];
 
@@ -1660,7 +1655,7 @@ async fn whoever_takes_too_long_makes_room() {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+            let endpoint = connecting_with(address, tls);
             // It may have to wait for its place first.
             while !matches!(
                 endpoint.connect(address, SERVER_NAME).unwrap().await,

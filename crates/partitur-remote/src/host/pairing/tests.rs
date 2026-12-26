@@ -11,12 +11,12 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::code::{PairingCode, Side, proof, proves};
-use crate::endpoint::{SERVER_NAME, client_endpoint, client_tls};
+use crate::endpoint::{SERVER_NAME, client_tls};
 use crate::host::{HostPorts, Limits, Server};
 use crate::identity::Identity;
 use crate::test_support::{
-    Held, Kept, Keys, Stream, TestLaptop, capture_the_log, dropping, hosting, logged, offer_a_code,
-    until, within,
+    Held, Kept, Keys, Stream, TestLaptop, capture_the_log, client_endpoint, dropping, hosting,
+    logged, offer_a_code, until, within,
 };
 
 /// A host that offers a code, and knows a laptop that has nothing to do with it.
@@ -340,7 +340,7 @@ async fn taking_nothing(address: SocketAddr, keys: &Keys, identity: &Identity) -
     let mut transport = quinn::TransportConfig::default();
     transport.stream_receive_window(0_u32.into());
     config.transport_config(Arc::new(transport));
-    let endpoint = client_endpoint(address.try_into().unwrap(), &keys.host, identity).unwrap();
+    let endpoint = client_endpoint(address, &keys.host, identity);
     let connecting = endpoint.connect_with(config, address, SERVER_NAME).unwrap();
     within(connecting).await.unwrap()
 }

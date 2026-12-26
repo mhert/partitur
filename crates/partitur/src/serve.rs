@@ -8,9 +8,10 @@
 //! from the next connection on. One that cannot be used is logged, and the built-in
 //! configuration takes its place.
 //!
-//! It lets in the laptops that were paired with it and nobody else. Which these are, and the
-//! identity the laptops know this computer by, is in the files of [`HostFiles`]. One that cannot be
-//! read stops the start.
+//! It listens in the network, on every IPv4 address of this computer unless it is given one, so
+//! anybody there can knock. It lets in the laptops that were paired with it and nobody else. Which
+//! these are, and the identity the laptops know this computer by, is in the files of [`HostFiles`].
+//! One that cannot be read stops the start.
 //!
 //! A laptop that proves to know the offered code is paired while the program runs: the code is
 //! withdrawn, the laptop gets a file, and from then on it is let in. When the code cannot be
@@ -43,8 +44,8 @@ use futures::channel::mpsc::unbounded;
 use partitur_core::Version;
 use partitur_process::ProcessEnv;
 use partitur_remote::{
-    Access, Certificate, HostPorts, Hosting, LaptopName, LoopbackAddr, PairingCode, PairingRecords,
-    RecordsError, Server, Sinks,
+    Access, Certificate, HostPorts, Hosting, LaptopName, PairingCode, PairingRecords, RecordsError,
+    Server, Sinks,
 };
 use partitur_store::StatePaths;
 
@@ -65,7 +66,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// from there, when the signals cannot be listened for, when `listen` cannot be listened on, when a
 /// thread cannot be started, and when standard output is closed.
 pub(crate) fn serve(
-    listen: LoopbackAddr,
+    listen: SocketAddr,
     config_file: PathBuf,
     data_dir: &Path,
     process_env: ProcessEnv,
