@@ -40,7 +40,8 @@
 //!   the same computer ([`serve`]), without a window, until SIGINT, SIGTERM or SIGHUP. It reads the
 //!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
 //!   beside a window. Started without a terminal it reads the login shell's environment on Linux
-//!   too. Only a development build offers it: to a release build it is a usage error.
+//!   too. Only a development build offers it: to a release build it is a usage error. The
+//!   `orchestrate` example runs its agents through it when `PARTITUR_E2E_SERVE` is `1`.
 //! - `import --claude` imports the sessions of the Claude Code accounts the configuration names
 //!   into the data folder ([`import`]) and prints what it did; `import --claude --dry-run` only
 //!   prints the plan and writes nothing. It runs before any window, log or widget engine starts,

@@ -22,13 +22,26 @@
 //! CLAUDE_CONFIG_DIR=$HOME/.claude-main cargo run -p partitur --example orchestrate
 //! PARTITUR_E2E_COMMAND=copilot PARTITUR_E2E_ARGS=--acp cargo run -p partitur --example orchestrate
 //! PARTITUR_E2E_COMMAND=opencode PARTITUR_E2E_ARGS=acp cargo run -p partitur --example orchestrate
+//! cargo build -p partitur && PARTITUR_E2E_SERVE=1 cargo run -p partitur --example orchestrate
 //! ```
+//!
+//! With `PARTITUR_E2E_SERVE=1` the same run goes through a served machine: the example starts the
+//! `partitur serve` built beside it, connects to it as the host `pc` and opens the project there,
+//! so that every agent is a child of that program. The program's configuration and data go to a
+//! third temporary folder, and the run fails before it connects when the program names a
+//! certificate anywhere else. The example's own configuration then names a command that does not
+//! exist, so a session started on the wrong side fails instead of passing unseen. A lost host
+//! fails the run with its reason. However the run ends, the program is asked to end with SIGTERM,
+//! which ends its agents, and is waited for; only an example that is itself killed leaves the
+//! program running, whose agents then end with the lost connection. Only on Linux can the program
+//! be given folders of its own while its agents keep the user's login, so elsewhere the example
+//! refuses the variable.
 //!
 //! Each session's system-prompt text is written to
 //! `agent-instructions/sessions/<session>.<connection>/partitur.instructions.md` in the
 //! throwaway data folder, one folder per connection, and the adapter is given that folder as
 //! the app gives it its own, so an agent that reads it from a folder (GitHub Copilot CLI) gets
-//! it here too.
+//! it here too. On a served machine that is the data folder of the host, below `serve`.
 //!
 //! Environment:
 //! - `PARTITUR_E2E_COMMAND`: the adapter command line, split on whitespace (default
@@ -36,22 +49,28 @@
 //!   not on `PATH`).
 //! - `PARTITUR_E2E_ARGS`: more arguments, split on whitespace and put after those of
 //!   `PARTITUR_E2E_COMMAND`; none by default.
+//! - `PARTITUR_E2E_SERVE`: `1` runs the agents on a served machine, as above. It needs a
+//!   development build of the program (`cargo build -p partitur`), which running the example does
+//!   not build. Any other value is an error.
 //! - The adapter inherits the example's environment, so `CLAUDE_CONFIG_DIR` (or
-//!   `COPILOT_HOME` for Copilot) selects the login it uses.
-//! - `RUST_LOG` filters the log written to stderr; the default is `warn`.
+//!   `COPILOT_HOME` for Copilot) selects the login it uses. On a served machine too: no login
+//!   shell is asked, whose startup files could name another one.
+//! - `RUST_LOG` filters the log written to stderr; the default is `warn`, and for the served
+//!   program its own.
 
 use std::collections::HashMap;
 use std::env;
 use std::error::Error;
 use std::fmt::Display;
 use std::fs;
-use std::io;
-use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use directories::BaseDirs;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
@@ -61,10 +80,12 @@ use partitur::{Composed, Setup, compose};
 use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BranchChoice, ChildChoice, ChildOutcome, Entry,
-    FilesEvent, MachinePath, ModuleEvent, OrchestratorTool, PartiturTool, PeerTool, ProjectId,
-    Scope, SessionId, SessionNode, SessionTool, Status, StopReason, ToolCall, ToolStatus,
+    FilesEvent, HostEvent, HostId, Machine, MachinePath, ModuleEvent, OrchestratorTool,
+    PartiturTool, PeerTool, ProjectId, Scope, SessionId, SessionNode, SessionTool, Status,
+    StopReason, StoreEvent, ToolCall, ToolStatus,
 };
 use partitur_process::ProcessEnv;
+use partitur_remote::{Certificate, HostAddress};
 use partitur_store::StatePaths;
 use tracing_subscriber::EnvFilter;
 
@@ -82,6 +103,23 @@ const INSTRUCTIONS: &str = "Reply briefly.\n";
 
 /// The backend every session runs on.
 const BACKEND: &str = "claude";
+
+/// The variable that puts the agents on a served machine.
+const SERVE: &str = "PARTITUR_E2E_SERVE";
+
+/// The name the served machine is given.
+const HOST: &str = "pc";
+
+/// The one backend of the example's own configuration when the agents belong on the served
+/// machine: a command found nowhere, so no session can start on this side.
+const NO_AGENT: &str = "partitur-e2e-runs-no-agent-here";
+
+/// How long the served program may take to say where it listens, and to end once it is asked to.
+const SERVE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long the loss of the host is waited for once a run on it has failed. What the loss ends is
+/// reported right before it.
+const LOSS_LIMIT: Duration = Duration::from_secs(1);
 
 /// The longest text printed on one line; longer text is cut with an ellipsis.
 const LINE_LIMIT: usize = 160;
@@ -108,24 +146,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Opens `folder` as a project, which is scanned and has its settings read in the background,
-/// and waits for `events` to bring the answers.
-fn opened(
-    app: &mut App,
-    events: &mut UnboundedReceiver<FilesEvent>,
-    folder: &Path,
-) -> Result<ProjectId, BoxError> {
-    app.open_project(&MachinePath::local(folder));
-    loop {
-        let event = block_on(events.next()).ok_or("the files port stopped")?;
-        if let Some(project) = app.apply_files_event(event)? {
-            return Ok(project);
-        }
-    }
-}
-
-/// Builds the project and the app, prompts the orchestrator and drives it to the end.
+/// Builds the project and runs the orchestration on it, on this side or through a served machine.
 fn run(started: Instant) -> Result<(), BoxError> {
+    let served = served()?;
     let project_dir = tempfile::tempdir()?;
     let data_dir = tempfile::tempdir()?;
     create_project(project_dir.path())?;
@@ -137,24 +160,95 @@ fn run(started: Instant) -> Result<(), BoxError> {
             data_dir.path().display()
         ),
     );
-
-    // The adapter is configured as a user would configure it: a `config.toml` in the throwaway
-    // data folder names the one backend, and the application is composed on it as the program
-    // composes itself, without a window.
     let (command, args) = adapter_command()?;
     say(started, format!("adapter {command} {}", args.join(" ")));
-    let config_file = data_dir.path().join("config.toml");
-    fs::write(&config_file, config_text(&command, &args))?;
-    let paths = StatePaths::under(data_dir.path());
+    if !served {
+        let config = config_text(&command, &args, toml::Table::new());
+        let root = MachinePath::local(project_dir.path());
+        say_instructions(started, &StatePaths::under(data_dir.path()));
+        return orchestrate(
+            started,
+            project_dir.path(),
+            &root,
+            data_dir.path(),
+            &config,
+            None,
+        );
+    }
+    // Outlives the program, which is ended below.
+    let host_dir = tempfile::tempdir()?;
+    let host = Host::start(host_dir.path(), &command, &args)?;
+    say(
+        started,
+        format!(
+            "host {HOST} · pid {} · listening on {}",
+            host.program.id(),
+            host.listens
+        ),
+    );
+    let ran = host.address().and_then(|address| {
+        let root = MachinePath::new(Machine::Host(HostId::new(HOST)), project_dir.path());
+        if let Some(folder) = host.certificate.parent() {
+            say_instructions(started, &StatePaths::under(folder));
+        }
+        let config = config_text(NO_AGENT, &[], toml::Table::new());
+        orchestrate(
+            started,
+            project_dir.path(),
+            &root,
+            data_dir.path(),
+            &config,
+            Some(address),
+        )
+    });
+    let ended = host.end();
+    match &ended {
+        Ok(()) => say(started, format!("host {HOST} · ended")),
+        Err(error) => say(started, format!("host {HOST} · {error}")),
+    }
+    ran.and(ended)
+}
+
+/// Whether the agents run on a served machine, as [`SERVE`] says.
+fn served() -> Result<bool, BoxError> {
+    match env::var_os(SERVE) {
+        None => Ok(false),
+        Some(value) if value == "1" => Ok(true),
+        Some(value) => Err(format!("{SERVE} is `{}`, not `1`", value.display()).into()),
+    }
+}
+
+/// Prints where `paths` has the sessions' system-prompt texts.
+fn say_instructions(started: Instant, paths: &StatePaths) {
     say(
         started,
         format!("instructions {}", paths.instructions_dir().display()),
     );
+}
+
+/// Composes the app on the data folder `data` and the configuration `config`, opens `root`, which
+/// is `project` on the machine the agents run on, and drives the orchestration to its end. That
+/// machine is `host`, or this side without one.
+fn orchestrate(
+    started: Instant,
+    project: &Path,
+    root: &MachinePath,
+    data: &Path,
+    config: &str,
+    host: Option<HostAddress>,
+) -> Result<(), BoxError> {
+    // The adapter is configured as a user would configure it: a `config.toml` in the throwaway
+    // data folder names the one backend, and the application is composed on it as the program
+    // composes itself, without a window.
+    let config_file = data.join("config.toml");
+    fs::write(&config_file, config)?;
+    let hosted = host.is_some();
     let Composed {
         mut app,
         backend_events: events,
+        host_events,
         mut store_events,
-        mut files_events,
+        files_events,
         tool_calls,
         // Every child here works on the checked-out repository, so nothing queues git work,
         // and nothing searches or edits a setting: those receivers stay unread, and are kept
@@ -166,46 +260,23 @@ fn run(started: Instant) -> Result<(), BoxError> {
         ..
     } = compose(Setup {
         config_file,
-        data_dir: data_dir.path().to_path_buf(),
+        data_dir: data.to_path_buf(),
         // The adapter inherits the example's environment, with nothing added.
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
-        hosts: Vec::new(),
+        hosts: host.into_iter().collect(),
     })?;
-    // As the window does at its start; the data folder is new, so no child waits yet.
-    app.report_waiting_at_start()?;
-
-    let project = opened(&mut app, &mut files_events, project_dir.path())?;
-    let orchestrator = app.new_session(project, Scope::Project)?;
-    // An orchestrator asks before reading or searching too; granting those without asking
-    // keeps the run from waiting on a user who is not there. Changing calls stay denied.
-    app.set_auto_allow(orchestrator.clone(), true)?;
-    app.submit_prompt(PROMPT)?;
-    say(started, "prompted the orchestrator");
-
-    let mut run = Run::new(started, orchestrator);
-    run.observe(&mut app)?;
-    let received = forward(events, tool_calls, files_events);
-    loop {
-        let remaining = DEADLINE
-            .checked_sub(started.elapsed())
-            .ok_or("the deadline passed")?;
-        let incoming = match received.recv_timeout(remaining) {
-            Ok(incoming) => incoming,
-            Err(RecvTimeoutError::Timeout) => return Err("the deadline passed".into()),
-            Err(RecvTimeoutError::Disconnected) => return Err("the backend stopped".into()),
-        };
-        take(&mut app, &mut run, incoming)?;
-        // A write the store failed stops the run.
-        while let Ok(event) = store_events.try_recv() {
-            app.apply_store_event(event)?;
-        }
-        if run.observe(&mut app)? {
-            break;
-        }
+    let received = forward(events, tool_calls, files_events, host_events);
+    let driven = drive(started, &mut app, &received, &mut store_events, root);
+    if let Err(error) = driven {
+        // What a lost host ends can be read before its loss, which alone has the reason.
+        return Err(match hosted.then(|| loss(&received)).flatten() {
+            Some(reason) => format!("{error} · {reason}").into(),
+            None => error,
+        });
     }
     for repository in REPOSITORIES {
-        let hello = project_dir.path().join(repository).join("HELLO.md");
+        let hello = project.join(repository).join("HELLO.md");
         match fs::read_to_string(&hello) {
             Ok(content) => say(
                 started,
@@ -215,6 +286,301 @@ fn run(started: Instant) -> Result<(), BoxError> {
         }
     }
     Ok(())
+}
+
+/// Prompts an orchestrator of the project at `root` and feeds `app` what is `received` until the
+/// run is complete.
+fn drive(
+    started: Instant,
+    app: &mut App,
+    received: &mpsc::Receiver<Incoming>,
+    store_events: &mut UnboundedReceiver<StoreEvent>,
+    root: &MachinePath,
+) -> Result<(), BoxError> {
+    // As the window does at its start; the data folder is new, so no child waits yet.
+    app.report_waiting_at_start()?;
+
+    let project = opened(started, app, received, root)?;
+    let orchestrator = app.new_session(project, Scope::Project)?;
+    // An orchestrator asks before reading or searching too; granting those without asking
+    // keeps the run from waiting on a user who is not there. Changing calls stay denied.
+    app.set_auto_allow(orchestrator.clone(), true)?;
+    app.submit_prompt(PROMPT)?;
+    say(started, "prompted the orchestrator");
+
+    let mut run = Run::new(started, orchestrator);
+    run.observe(app)?;
+    loop {
+        take(app, &mut run, next(started, received)?)?;
+        // A write the store failed stops the run.
+        while let Ok(event) = store_events.try_recv() {
+            app.apply_store_event(event)?;
+        }
+        if run.observe(app)? {
+            return Ok(());
+        }
+    }
+}
+
+/// What is `received` next, waited for until the run's deadline.
+fn next(started: Instant, received: &mpsc::Receiver<Incoming>) -> Result<Incoming, BoxError> {
+    let remaining = DEADLINE
+        .checked_sub(started.elapsed())
+        .ok_or("the deadline passed")?;
+    received
+        .recv_timeout(remaining)
+        .map_err(|error| match error {
+            RecvTimeoutError::Timeout => "the deadline passed".into(),
+            RecvTimeoutError::Disconnected => "the backend stopped".into(),
+        })
+}
+
+/// Opens `root` as a project, once its host is connected when it is on one. The folder is scanned
+/// and has its settings read in the background; the answers are waited for.
+fn opened(
+    started: Instant,
+    app: &mut App,
+    received: &mpsc::Receiver<Incoming>,
+    root: &MachinePath,
+) -> Result<ProjectId, BoxError> {
+    if *root.machine() == Machine::Local {
+        app.open_project(root);
+    }
+    loop {
+        match next(started, received)? {
+            Incoming::Files(event) => {
+                if let Some(project) = app.apply_files_event(event)? {
+                    return Ok(project);
+                }
+            }
+            Incoming::Host(event) => {
+                take_host(app, event)?;
+                say(started, format!("host {HOST} · connected"));
+                app.open_project(root);
+            }
+            // No session is open yet, so neither has anything to say of the run.
+            Incoming::Event(event) => app.apply_event(event)?,
+            Incoming::Tool(call) => app.call_tool(call)?,
+        }
+    }
+}
+
+/// Hands `app` what is heard of the host.
+///
+/// # Errors
+///
+/// Returns why the host is lost, when it is.
+fn take_host(app: &mut App, event: HostEvent) -> Result<(), BoxError> {
+    let lost = match &event {
+        HostEvent::Connected { .. } => None,
+        HostEvent::Lost { reason, .. } => Some(reason.clone()),
+    };
+    app.apply_host_event(event);
+    lost.map_or(Ok(()), |reason| Err(reason.into()))
+}
+
+/// Why the host is lost, when that is `received` within [`LOSS_LIMIT`]. Everything received before
+/// it is dropped: the run has failed.
+fn loss(received: &mpsc::Receiver<Incoming>) -> Option<String> {
+    let deadline = Instant::now() + LOSS_LIMIT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match received.recv_timeout(remaining) {
+            Ok(Incoming::Host(HostEvent::Lost { reason, .. })) => return Some(reason),
+            Ok(_) if !remaining.is_zero() => {}
+            _ => return None,
+        }
+    }
+}
+
+/// A running `partitur serve` on folders of its own. Dropping it ends it.
+struct Host {
+    program: Child,
+    /// Where it says it listens.
+    listens: String,
+    /// The file it says its certificate is in.
+    certificate: PathBuf,
+}
+
+impl Host {
+    /// Starts the program with its configuration and data below `folder`, its one backend running
+    /// `command` with `args`, and waits until it listens.
+    ///
+    /// # Errors
+    ///
+    /// Fails where the program cannot be kept off the user's folders, when it was not built, when
+    /// it does not listen in time and when it keeps its certificate outside `folder`.
+    fn start(folder: &Path, command: &str, args: &[String]) -> Result<Self, BoxError> {
+        if !cfg!(target_os = "linux") {
+            return Err(format!(
+                "{SERVE} works on Linux only: elsewhere `partitur serve` would use the user's own \
+                 configuration and data"
+            )
+            .into());
+        }
+        // A relative folder in these variables is ignored, and the user's would be used.
+        let folder = fs::canonicalize(folder)?;
+        let (config_home, data_home) = (folder.join("config"), folder.join("data"));
+        let config_dir = config_home.join("partitur");
+        fs::create_dir_all(&config_dir)?;
+        fs::write(
+            config_dir.join("config.toml"),
+            config_text(command, args, own_env()?),
+        )?;
+        let program = Command::new(program()?)
+            .args(["serve", "--listen", "127.0.0.1:0"])
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("XDG_DATA_HOME", &data_home)
+            // Without a terminal the program asks the login shell for the environment, whose
+            // startup files could name another login than the example was started with. A shell
+            // that cannot be started leaves the inherited environment.
+            .env("SHELL", folder.join("no-shell"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut host = Self {
+            program,
+            listens: String::new(),
+            certificate: PathBuf::new(),
+        };
+        let stdout = host
+            .program
+            .stdout
+            .take()
+            .ok_or("partitur serve has no standard output")?;
+        (host.listens, host.certificate) = announced(stdout)?;
+        if !host.certificate.starts_with(&folder) {
+            return Err(format!(
+                "partitur serve does not keep to {}: its certificate is {}",
+                folder.display(),
+                host.certificate.display()
+            )
+            .into());
+        }
+        Ok(host)
+    }
+
+    /// The host as [`compose`] is told of it.
+    fn address(&self) -> Result<HostAddress, BoxError> {
+        Ok(HostAddress {
+            host: HostId::new(HOST),
+            address: self.listens.parse()?,
+            certificate: Certificate::from_der(fs::read(&self.certificate)?)?,
+        })
+    }
+
+    /// Ends the program and its agents.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the program does not end in time or not with success.
+    fn end(mut self) -> Result<(), BoxError> {
+        let status = self.stop()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("partitur serve ended with {status}").into())
+        }
+    }
+
+    /// Asks the program to end, unless it has already, and waits for it. One that does not end in
+    /// time is killed.
+    fn stop(&mut self) -> Result<ExitStatus, BoxError> {
+        if let Some(status) = self.program.try_wait()? {
+            return Ok(status);
+        }
+        let asked = Command::new("kill")
+            .args(["-TERM", &self.program.id().to_string()])
+            .status();
+        let deadline = Instant::now() + SERVE_LIMIT;
+        while matches!(&asked, Ok(sent) if sent.success()) && Instant::now() < deadline {
+            if let Some(status) = self.program.try_wait()? {
+                return Ok(status);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.program.kill()?;
+        self.program.wait()?;
+        Err(
+            "partitur serve did not end when asked to and was killed; look for agents it left"
+                .into(),
+        )
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        // Has nothing left to do after `end`.
+        if let Err(error) = self.stop() {
+            eprintln!("{error}");
+        }
+    }
+}
+
+/// The `partitur` built beside this example.
+fn program() -> Result<PathBuf, BoxError> {
+    let example = env::current_exe()?;
+    let program = example
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("the example is in no build folder")?
+        .join("partitur");
+    if !program.is_file() {
+        return Err(format!(
+            "there is no {}: run `cargo build -p partitur` first",
+            program.display()
+        )
+        .into());
+    }
+    Ok(program)
+}
+
+/// The variables [`Host::start`] changes for the program, as the example has them, or as they are
+/// taken to be without them. The backend sets them back for its agents, which keep settings and
+/// logins in these folders.
+fn own_env() -> Result<toml::Table, BoxError> {
+    let dirs = BaseDirs::new().ok_or("there is no home folder")?;
+    let shell = env::var_os("SHELL").map_or_else(|| "/bin/sh".into(), PathBuf::from);
+    let mut own = toml::Table::new();
+    for (name, path) in [
+        ("SHELL", shell.as_path()),
+        ("XDG_CONFIG_HOME", dirs.config_dir()),
+        ("XDG_DATA_HOME", dirs.data_dir()),
+    ] {
+        let value = path
+            .to_str()
+            .ok_or_else(|| format!("{name} is not UTF-8"))?;
+        own.insert(name.into(), value.into());
+    }
+    Ok(own)
+}
+
+/// Where the program writing `stdout` says that it listens and where its certificate is.
+fn announced(stdout: ChildStdout) -> Result<(String, PathBuf), BoxError> {
+    let (sender, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().take(2) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = Instant::now() + SERVE_LIMIT;
+    let told = |what: &str| -> Result<String, BoxError> {
+        let line = lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => "partitur serve did not say in time where it listens",
+                RecvTimeoutError::Disconnected => {
+                    "partitur serve ended before it said where it listens; only a development \
+                     build offers it"
+                }
+            })??;
+        line.strip_prefix(what)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("partitur serve said `{line}`, not `{what}…`").into())
+    };
+    Ok((told("listening on ")?, told("certificate ")?.into()))
 }
 
 /// Creates the repositories of the throwaway project under `root`.
@@ -250,11 +616,15 @@ fn adapter_command() -> Result<(String, Vec<String>), BoxError> {
     Ok((program.to_owned(), args))
 }
 
-/// The text of a `config.toml` whose one backend, [`BACKEND`], runs `command` with `args`.
-fn config_text(command: &str, args: &[String]) -> String {
+/// The text of a `config.toml` whose one backend, [`BACKEND`], runs `command` with `args` and the
+/// variables `env` added to its environment.
+fn config_text(command: &str, args: &[String], env: toml::Table) -> String {
     let mut backend = toml::Table::new();
     backend.insert("command".into(), command.into());
     backend.insert("args".into(), args.to_vec().into());
+    if !env.is_empty() {
+        backend.insert("env".into(), env.into());
+    }
     let mut backends = toml::Table::new();
     backends.insert(BACKEND.into(), backend.into());
     let mut config = toml::Table::new();
@@ -262,12 +632,14 @@ fn config_text(command: &str, args: &[String]) -> String {
     config.to_string()
 }
 
-/// What reaches the main loop: an event of the backend, a call of Partitur's tools or an
-/// answer of the files port, such as the read of the files a first prompt waits for.
+/// What reaches the main loop: an event of the backend, a call of Partitur's tools, an answer of
+/// the files port, such as the read of the files a first prompt waits for, or what is heard of
+/// the host.
 enum Incoming {
     Event(BackendEvent),
     Tool(ToolCall),
     Files(FilesEvent),
+    Host(HostEvent),
 }
 
 /// Hands `incoming` to `app`, reporting a backend event or a tool call in `run` first.
@@ -284,16 +656,18 @@ fn take(app: &mut App, run: &mut Run, incoming: Incoming) -> Result<(), BoxError
         Incoming::Files(event) => {
             app.apply_files_event(event)?;
         }
+        Incoming::Host(event) => take_host(app, event)?,
     }
     Ok(())
 }
 
-/// Moves the backend's events, the tool server's calls and the files port's answers, as they
-/// arrive, to a channel the main loop can wait on with a timeout.
+/// Moves the backend's events, the tool server's calls, the files port's answers and what is heard
+/// of the hosts, as they arrive, to a channel the main loop can wait on with a timeout.
 fn forward(
     events: UnboundedReceiver<BackendEvent>,
     tool_calls: UnboundedReceiver<ToolCall>,
     files: UnboundedReceiver<FilesEvent>,
+    hosts: UnboundedReceiver<HostEvent>,
 ) -> mpsc::Receiver<Incoming> {
     let (sender, received) = mpsc::channel();
     // The events stream ends the merged one: its end is marked by a `None`, so the loop stops
@@ -304,7 +678,11 @@ fn forward(
         .chain(stream::once(future::ready(None)));
     let tool_calls = tool_calls.map(|call| Some(Incoming::Tool(call)));
     let files = files.map(|event| Some(Incoming::Files(event)));
-    let mut merged = stream::select(events, stream::select(tool_calls, files));
+    let hosts = hosts.map(|event| Some(Incoming::Host(event)));
+    let mut merged = stream::select(
+        events,
+        stream::select(tool_calls, stream::select(files, hosts)),
+    );
     thread::spawn(move || {
         while let Some(Some(incoming)) = block_on(merged.next()) {
             if sender.send(incoming).is_err() {
