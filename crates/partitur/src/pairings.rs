@@ -29,8 +29,9 @@
 //! **Two processes.** `partitur pair` and `partitur unpair` change files beside a running
 //! `partitur serve`. Each laptop has a file of its own, so that neither side writes a list that is
 //! older than the other's change. Whoever changes a file holds the lock on `pairings.lock`, from
-//! the look at what is there until the change is done, and the others wait. So the code that
-//! `serve` removes once it is spent is the one it has compared, never a newer one that was offered
+//! the look at what is there until the change is done, and the others wait. After three seconds
+//! they give up with [`PairingsError::Busy`] and have changed nothing. So the code that `serve`
+//! removes once it is spent is the one it has compared, never a newer one that was offered
 //! in between, and two who need an identity at once get the same. Reading takes no lock, since a
 //! file is replaced as a whole. The system frees a lock when its process ends, however it ends.
 //! The files that are locked are empty and stay.
@@ -38,6 +39,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io;
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -71,7 +73,13 @@ const LAPTOP_SUFFIX: &str = ".json";
 /// How long a start of `serve` waits for those who only ask whether one runs.
 const PATIENCE: Duration = Duration::from_secs(1);
 
-/// How long it waits before it tries again.
+/// How long a change waits for another one. A change takes milliseconds, on a slow disk perhaps a
+/// second. A process that was stopped in the middle of one holds the lock until it goes on, and
+/// `serve` must not wait for that: until it has read the files again, a laptop that was unpaired
+/// stays connected.
+const CHANGE_PATIENCE: Duration = Duration::from_secs(3);
+
+/// How long either waits before it tries again.
 const PAUSE: Duration = Duration::from_millis(20);
 
 /// Why the files of the pairings cannot be read or written.
@@ -95,6 +103,15 @@ pub enum PairingsError {
         /// What is wrong with it.
         #[source]
         error: Damage,
+    },
+    /// Another Partitur did not finish its own change in time. Nothing was changed.
+    #[error(
+        "{} is locked: another Partitur is changing the pairings; try again, or end the one that hangs",
+        path.display()
+    )]
+    Busy {
+        /// The file that is locked.
+        path: PathBuf,
     },
     /// Another `partitur serve` runs on the same data folder.
     #[error("partitur serve runs here already")]
@@ -128,9 +145,10 @@ pub enum Damage {
 /// # Errors
 ///
 /// Returns [`PairingsError::Damaged`] when the file is there and holds no identity, and another
-/// [`PairingsError`] when it cannot be read, or the identity cannot be made or written.
+/// [`PairingsError`] when it cannot be read, or the identity cannot be made or written, among them
+/// [`PairingsError::Busy`] when another process does not finish making it.
 pub fn own_identity(data_dir: &Path) -> Result<Identity, PairingsError> {
-    Folder(data_dir.join(LAPTOP)).identity()
+    Folder::new(data_dir.join(LAPTOP)).identity()
 }
 
 /// The files of this computer as a host, below the folder `serve` of the data folder.
@@ -149,7 +167,7 @@ pub(crate) struct ServeLock {
 impl HostFiles {
     /// The files below `data_dir`. Nothing is read or made yet.
     pub(crate) fn under(data_dir: &Path) -> Self {
-        let folder = Folder(data_dir.join(HOST));
+        let folder = Folder::new(data_dir.join(HOST));
         Self { folder }
     }
 
@@ -163,12 +181,8 @@ impl HostFiles {
     pub(crate) fn lock(&self) -> Result<ServeLock, PairingsError> {
         let path = self.folder.file(SERVE_LOCK);
         let file = self.folder.open_lock(&path)?;
-        let start = Instant::now();
-        while held_elsewhere(file.try_lock(), &path)? {
-            if start.elapsed() >= PATIENCE {
-                return Err(PairingsError::Served);
-            }
-            thread::sleep(PAUSE);
+        if !lock_within(PATIENCE, &file, &path)? {
+            return Err(PairingsError::Served);
         }
         Ok(ServeLock { _file: file })
     }
@@ -226,7 +240,8 @@ impl HostFiles {
     ///
     /// # Errors
     ///
-    /// Fails as [`laptops`](Self::laptops) does, and when the file cannot be written.
+    /// Fails as [`laptops`](Self::laptops) does, when the file cannot be written, and with
+    /// [`PairingsError::Busy`] when another change does not end.
     pub(crate) fn remember(
         &self,
         name: &LaptopName,
@@ -235,19 +250,19 @@ impl HostFiles {
         let _turn = self.folder.turn()?;
         let mut others = self.laptops()?;
         others.retain(|other| other.certificate != *certificate);
-        let mut free = name.clone();
-        // One of the names is free: they all differ, and there is one more than other laptops.
-        for number in (2..).take(others.len()) {
-            if !others.iter().any(|other| other.name == free) {
-                break;
-            }
-            free = name.numbered(number);
-        }
+        // No two numbers give the same name, so one number more than there are other laptops is
+        // enough. The name itself does not count: where it is cut, its own number gives it again.
+        let numbers = (2..).take(others.len() + 1);
+        let mut names = iter::once(name.clone()).chain(numbers.map(|number| name.numbered(number)));
+        let free = names.find(|name| others.iter().all(|other| other.name != *name));
+        let path = self.laptop_file(certificate);
+        // Not reached, but a name that is taken must never be given.
+        let free = free.ok_or_else(|| io_error(&path)(io::Error::other("no name is free")))?;
         let file = LaptopFile {
             name: free.to_string(),
             certificate: BASE64.encode(certificate.as_der()),
         };
-        save(&self.laptop_file(certificate), &file)?;
+        save(&path, &file)?;
         Ok(PairedLaptop {
             name: free,
             certificate: certificate.clone(),
@@ -258,7 +273,8 @@ impl HostFiles {
     ///
     /// # Errors
     ///
-    /// Fails as [`laptops`](Self::laptops) does, and when the file cannot be removed.
+    /// Fails as [`laptops`](Self::laptops) does, when the file cannot be removed, and with
+    /// [`PairingsError::Busy`] when another change does not end.
     pub(crate) fn forget(&self, name: &LaptopName) -> Result<bool, PairingsError> {
         let _turn = self.folder.turn()?;
         let mut laptops = self.laptops()?;
@@ -284,7 +300,8 @@ impl HostFiles {
     ///
     /// # Errors
     ///
-    /// Fails when the file cannot be written.
+    /// Fails when the file cannot be written, and with [`PairingsError::Busy`] when another change
+    /// does not end.
     pub(crate) fn set_offer(&self, offer: &PairingOffer) -> Result<(), PairingsError> {
         let _turn = self.folder.turn()?;
         // A time before 1970 becomes 1970, which is over too.
@@ -300,7 +317,8 @@ impl HostFiles {
     ///
     /// # Errors
     ///
-    /// Fails as [`offer`](Self::offer) does, and when the file cannot be removed.
+    /// Fails as [`offer`](Self::offer) does, when the file cannot be removed, and with
+    /// [`PairingsError::Busy`] when another change does not end.
     pub(crate) fn withdraw(&self, code: &PairingCode) -> Result<(), PairingsError> {
         let _turn = self.folder.turn()?;
         let offer = self.offer()?;
@@ -320,11 +338,20 @@ impl HostFiles {
 
 /// A folder with an identity, whose files are changed by one process at a time.
 #[derive(Debug)]
-struct Folder(PathBuf);
+struct Folder {
+    path: PathBuf,
+    /// How long a change waits for another one.
+    patience: Duration,
+}
 
 impl Folder {
+    fn new(path: PathBuf) -> Self {
+        let patience = CHANGE_PATIENCE;
+        Self { path, patience }
+    }
+
     fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
+        self.path.join(name)
     }
 
     /// The identity that is kept here, made now when there is none.
@@ -343,12 +370,15 @@ impl Folder {
         Ok(identity)
     }
 
-    /// Waits until nobody else changes a file here. Nobody does until the returned file is
-    /// dropped. It is held for no longer than it takes to read and write a few small files.
+    /// Waits until nobody else changes a file here, or fails with [`PairingsError::Busy`] when that
+    /// takes too long. Nobody else does until the returned file is dropped. It is held for no
+    /// longer than it takes to read and write a few small files.
     fn turn(&self) -> Result<File, PairingsError> {
         let path = self.file(CHANGE_LOCK);
         let file = self.open_lock(&path)?;
-        file.lock().map_err(io_error(&path))?;
+        if !lock_within(self.patience, &file, &path)? {
+            return Err(PairingsError::Busy { path });
+        }
         Ok(file)
     }
 
@@ -364,7 +394,7 @@ impl Folder {
             std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
             std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
         }
-        folder.create(&self.0).map_err(io_error(&self.0))?;
+        folder.create(&self.path).map_err(io_error(&self.path))?;
         file.open(path).map_err(io_error(path))
     }
 }
@@ -477,6 +507,18 @@ fn if_there<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>, Pairings
     }
 }
 
+/// Locks `file`, which is the one at `path`. Returns whether that was possible within `limit`.
+fn lock_within(limit: Duration, file: &File, path: &Path) -> Result<bool, PairingsError> {
+    let start = Instant::now();
+    while held_elsewhere(file.try_lock(), path)? {
+        if start.elapsed() >= limit {
+            return Ok(false);
+        }
+        thread::sleep(PAUSE);
+    }
+    Ok(true)
+}
+
 /// Whether `tried`, a try to lock the file at `path`, found that somebody else holds it.
 fn held_elsewhere(tried: Result<(), TryLockError>, path: &Path) -> Result<bool, PairingsError> {
     match tried {
@@ -544,6 +586,22 @@ mod tests {
     fn offers(files: &HostFiles, code: &PairingCode) -> bool {
         let offer = files.offer().unwrap();
         offer.is_some_and(|offer| offer.code.is_same(code))
+    }
+
+    /// Every file below `folder` with what it holds, by path.
+    fn contents(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                found.extend(contents(&path));
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                found.push((path, bytes));
+            }
+        }
+        found.sort();
+        found
     }
 
     /// Leaves the first half of the file at `path`.
@@ -711,6 +769,27 @@ mod tests {
         let second = files.remember(&longest, &certificate()).unwrap();
 
         assert_eq!(second.name, name(&format!("{} 2", "x".repeat(62))));
+    }
+
+    #[test]
+    fn a_name_that_ends_in_its_number_is_given_once() {
+        // Cut and numbered again, each of these is itself at its own number.
+        for (letters, number, laptops) in [(62, 2, 2), (61, 2, 2), (61, 10, 12), (60, 10, 12)] {
+            let dir = tempfile::tempdir().unwrap();
+            let files = host_files(&dir);
+            let numbered = name(&format!("{} {number}", "x".repeat(letters)));
+            assert_eq!(numbered.numbered(number), numbered);
+
+            for _ in 0..laptops {
+                files.remember(&numbered, &certificate()).unwrap();
+            }
+
+            let mut given = names(&files);
+            given.dedup();
+            assert_eq!(given.len(), laptops, "{given:?}");
+            assert!(files.forget(&numbered).unwrap());
+            assert_eq!(names(&files).len(), laptops - 1);
+        }
     }
 
     #[test]
@@ -940,6 +1019,48 @@ mod tests {
                 is_done.recv().unwrap();
             });
         }
+    }
+
+    #[test]
+    fn a_change_that_hangs_elsewhere_stops_no_other_for_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = host_files(&dir);
+        files.folder.patience = MOMENT;
+        let old = code();
+        files.set_offer(&offer(&old)).unwrap();
+        files.remember(&name("laptop"), &certificate()).unwrap();
+        let before = contents(&dir.path().join("serve"));
+        let path = dir.path().join("serve/pairings.lock");
+        let hanging = File::options().write(true).open(&path).unwrap();
+        hanging.lock().unwrap();
+        let start = Instant::now();
+
+        for error in [
+            files.set_offer(&offer(&code())).unwrap_err(),
+            files.withdraw(&old).unwrap_err(),
+            files.remember(&name("new"), &certificate()).unwrap_err(),
+            files.forget(&name("laptop")).unwrap_err(),
+            files.identity().unwrap_err(),
+        ] {
+            assert!(matches!(error, PairingsError::Busy { .. }), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{} is locked: another Partitur is changing the pairings; try again, or end \
+                     the one that hangs",
+                    path.display()
+                )
+            );
+        }
+
+        // Each of the five waited for its own limit, and not for the usual one.
+        let waited = start.elapsed();
+        assert!(waited >= 5 * MOMENT, "{waited:?}");
+        assert!(waited < 5 * CHANGE_PATIENCE, "{waited:?}");
+        // Windows lets nobody read a file that is locked.
+        drop(hanging);
+        assert_eq!(contents(&dir.path().join("serve")), before);
+        assert!(files.forget(&name("laptop")).unwrap());
     }
 
     #[test]
