@@ -33,6 +33,10 @@ The host's firewall has to let UDP through on that port. Keep a host that is on 
 as a rented server, behind a VPN and let `serve` listen on the VPN's address, or allow only your
 own address in the firewall.
 
+At most 16 computers can be on their way to a connection at the same time, 4 of them from the same
+address. So one stranger cannot keep your laptop out, but one with many addresses can, for as long
+as they go on. Laptops that are connected already notice nothing.
+
 When the connection is lost, the agents that ran for that laptop end. The next connection starts
 new ones.
 
@@ -75,8 +79,24 @@ Everything is in Partitur's data folder: on Linux `~/.local/share/partitur`, on 
 | `remote/identity.json` | the laptop's certificate and private key |
 
 On Linux and macOS only your user can read them. **Whoever copies an `identity.json` can pose as
-that computer**, so leave these files out of anything you share, and be careful with backups. If a
-laptop's file got into other hands, run `partitur unpair` on the host, delete the file on the laptop
-and pair again. If a host's did, delete it there, and pair every laptop again.
+that computer**, so leave these files out of anything you share, and be careful with backups.
 
 A file that is damaged is never replaced without a word: `serve` does not start and names it.
+
+## When a key got into other hands
+
+**The host's:** stop `partitur serve` first, since it goes on with the old key for as long as it
+runs. Then delete `serve/identity.json`, start `serve` again and pair every laptop again. Until a
+laptop is paired again, it still trusts the old key.
+
+**A laptop's**, or the whole laptop: run `partitur unpair` on the host. That ends the connection and
+the agents, but not everything that was done before: whoever had the key could run commands as your
+user, so a program they left behind goes on, and may have read the host's key or paired another
+computer. If you cannot rule that out, treat your account on the host as broken into:
+
+1. Stop `partitur serve`, and end every program you do not know.
+2. Delete the folder `serve` in the data folder. This removes the host's key and every pairing.
+3. Change the logins and keys that the account could read, the agents' among them.
+4. Start `serve` again and pair the computers you trust.
+
+If you still have the laptop, delete its `remote/identity.json` before you pair it again.
