@@ -206,6 +206,8 @@ impl fmt::Debug for Identity {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::error::Error as _;
+
     use super::*;
     use crate::test_support::attempt;
 
@@ -231,17 +233,11 @@ mod tests {
         let one = Identity::generate().unwrap();
         let other = Identity::generate().unwrap();
 
-        let result = Identity::from_parts(one.certificate().clone(), other.key_der().to_vec());
+        let key = other.key_der().to_vec();
+        let error = Identity::from_parts(one.certificate().clone(), key).unwrap_err();
 
-        assert!(
-            matches!(
-                result,
-                Err(CertificateError::Unusable(rustls::Error::InconsistentKeys(
-                    _
-                )))
-            ),
-            "{result:?}"
-        );
+        let cause = error.source().unwrap().to_string();
+        assert!(cause.contains("keys may not be consistent"), "{cause}");
     }
 
     #[test]

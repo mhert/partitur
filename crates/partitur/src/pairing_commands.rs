@@ -74,10 +74,8 @@ pub(crate) fn unpair(
     if !HostFiles::under(data_dir).forget(name)? {
         bail!("no computer named \"{name}\" is paired");
     }
-    writeln!(
-        out,
-        "{name} is not paired any more. If it was connected, its agents here are ending."
-    )?;
+    let agents = "If it was connected, its agents here are ending.";
+    writeln!(out, "{name} is not paired any more. {agents}")?;
     Ok(out.flush()?)
 }
 

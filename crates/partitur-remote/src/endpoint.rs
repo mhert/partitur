@@ -496,7 +496,8 @@ mod tests {
             let written = Arc::clone(&written);
             writers.spawn(async move {
                 let bytes = vec![0; 64 * 1024];
-                while let Ok(count) = stream.write(&bytes).await {
+                loop {
+                    let count = stream.write(&bytes).await.unwrap();
                     written.fetch_add(count, Ordering::Relaxed);
                 }
             });

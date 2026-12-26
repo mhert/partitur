@@ -330,11 +330,7 @@ impl HangingLookUp {
                 begun.store(true, Ordering::SeqCst);
                 let _ = released.lock().unwrap().recv();
             };
-            async move {
-                spawn_blocking(wait).await.unwrap();
-                Ok(Vec::new())
-            }
-            .boxed()
+            spawn_blocking(wait).map(|_| Ok(Vec::new())).boxed()
         });
         (resolver, look_up)
     }
