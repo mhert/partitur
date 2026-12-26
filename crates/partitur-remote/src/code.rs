@@ -69,8 +69,8 @@ impl PairingCode {
     }
 }
 
-/// Reads a code as people type it: upper or lower case, with spaces and `-` anywhere, `I` and `L`
-/// for `1` and `O` for `0`.
+/// Reads a code as people type or paste it: upper or lower case, with white space, line ends
+/// included, and `-` anywhere, `I` and `L` for `1` and `O` for `0`.
 ///
 /// ```
 /// use partitur_remote::PairingCode;
@@ -85,7 +85,9 @@ impl FromStr for PairingCode {
     type Err = MalformedCode;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut typed = text.chars().filter(|typed| !matches!(typed, ' ' | '-'));
+        let mut typed = text
+            .chars()
+            .filter(|&typed| !typed.is_whitespace() && typed != '-');
         let mut characters = [0; LENGTH];
         for character in &mut characters {
             *character = typed.next().and_then(canonical).ok_or(MalformedCode)?;
@@ -263,6 +265,8 @@ mod tests {
 
         assert_eq!(read.to_string(), "ABCDE-FGHJK-MNPQR-STVWX-YZ011-2");
         assert!(read.is_same(&code("ABCDEFGHJKMNPQRSTVWXYZ0112")));
+        // As it is pasted: with a line end, a tab or a no-break space.
+        assert!(read.is_same(&code("ABCDE-FGHJK-MNPQR\r\n\tSTVWX\u{a0}YZ011-2\n")));
         assert_eq!(
             code(&"OIL".repeat(9)[..26]).to_string(),
             code(&"011".repeat(9)[..26]).to_string()

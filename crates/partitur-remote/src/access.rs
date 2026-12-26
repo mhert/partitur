@@ -33,13 +33,15 @@ const GUESSES: u32 = 5;
 /// The most characters of a [`LaptopName`].
 const MAX_NAME: usize = 64;
 
-/// A text is no [`LaptopName`].
+/// A text is no [`LaptopName`]: it is empty or too long, or holds a character that is not allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a computer's name has 1 to 64 characters and no line break")]
 pub struct InvalidName;
 
-/// What a paired laptop is called: 1 to 64 characters, none of them a control character, and no
-/// space at either end. Reading one cuts such spaces off.
+/// What a paired laptop is called: 1 to 64 characters and no space at either end. Reading one cuts
+/// such spaces off. None of the characters is a control character, breaks the line or changes the
+/// direction of the text: the name comes from another computer, and the line it is printed in must
+/// not look like another laptop's.
 ///
 /// ```
 /// use partitur_remote::LaptopName;
@@ -59,11 +61,27 @@ impl FromStr for LaptopName {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let name = text.trim();
         let fits = (1..=MAX_NAME).contains(&name.chars().count());
-        if !fits || name.contains(char::is_control) {
+        if !fits || name.contains(breaks_the_line) {
             return Err(InvalidName);
         }
         Ok(Self(name.to_owned()))
     }
+}
+
+/// Whether `character` is a control character, or one that ends the line or changes the direction
+/// of the text without being one.
+fn breaks_the_line(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{61c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 impl fmt::Display for LaptopName {
@@ -176,11 +194,17 @@ impl Access {
 
     /// Replaces the known laptops. The connection of one that is gone ends. The same laptops in
     /// another order are no change.
+    ///
+    /// A list that was read before a laptop was written, and is set after that laptop was
+    /// [learned](Self::learn), removes the laptop again. The caller therefore never lets reading
+    /// the list and setting it overlap with writing a laptop and learning it.
     pub fn set_laptops(&self, laptops: Vec<PairedLaptop>) {
         self.change_laptops(|_| laptops);
     }
 
-    /// Adds a laptop, in place of one with the same certificate.
+    /// Adds a laptop, in place of one with the same certificate. The caller has written it before,
+    /// and never lets the two overlap with reading a list for
+    /// [`set_laptops`](Self::set_laptops), which says why.
     pub fn learn(&self, laptop: PairedLaptop) {
         self.change_laptops(|known| {
             let mut laptops = known.to_vec();
@@ -732,5 +756,26 @@ mod tests {
             InvalidName.to_string(),
             "a computer's name has 1 to 64 characters and no line break"
         );
+    }
+
+    #[test]
+    fn a_name_neither_breaks_its_line_nor_turns_it_round() {
+        let marks = "\u{2028}\u{2029}\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
+                     \u{2066}\u{2067}\u{2068}\u{2069}";
+        for mark in marks.chars() {
+            let text = format!("my{mark}laptop");
+
+            assert_eq!(text.parse::<LaptopName>(), Err(InvalidName), "{text:?}");
+        }
+        // Their neighbours are allowed: some languages need the joiners in a name.
+        for text in [
+            "a\u{200c}b",
+            "a\u{200d}b",
+            "a\u{202f}b",
+            "a\u{2065}b",
+            "a\u{206a}b",
+        ] {
+            assert_eq!(text.parse::<LaptopName>().unwrap().to_string(), text);
+        }
     }
 }
