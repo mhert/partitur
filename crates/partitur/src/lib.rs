@@ -37,7 +37,7 @@
 //!   smokes the installed `partitur.exe` with `scripts/smoke-windows.ps1` and uninstalls it
 //!   again. Any other argument is a usage error with exit status 2.
 //! - `serve [--listen <address>]` serves this computer's agents, git and files to a Partitur on
-//!   the same computer ([`serve`]), without a window, until SIGINT or SIGTERM. It reads the
+//!   the same computer ([`serve`]), without a window, until SIGINT, SIGTERM or SIGHUP. It reads the
 //!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
 //!   beside a window. Started without a terminal it reads the login shell's environment on Linux
 //!   too. Only a development build offers it: to a release build it is a usage error.
@@ -337,12 +337,16 @@ fn updates(
 }
 
 /// Writes the log to stderr, filtered by `RUST_LOG`, `partitur=info` by default.
+/// What cannot be written, as once the terminal is closed, is lost and nothing else happens.
 fn init_log() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("partitur=info")),
         )
         .with_writer(io::stderr)
+        // Otherwise it reports a failed write on stderr itself, which panics there, and once more
+        // as the panic is logged. That aborts the process and leaves its agents running.
+        .log_internal_errors(false)
         .with_ansi(io::stderr().is_terminal())
         .init();
 }

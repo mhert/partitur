@@ -1,7 +1,8 @@
 //! `partitur serve`: this computer's agents, git and files for another Partitur.
 //!
-//! [`serve`] listens until the process is asked to stop, by SIGINT or SIGTERM and on Windows by
-//! Ctrl-C. It opens no window and has no app: the Partitur that connects has both, and keeps the
+//! [`serve`] listens until the process is asked to stop, by SIGINT, SIGTERM or SIGHUP and on
+//! Windows by Ctrl-C. SIGHUP, which a closed terminal sends, ends it also when it was started
+//! with `nohup`. It opens no window and has no app: the Partitur that connects has both, and keeps the
 //! projects and the conversations. Each connection gets adapters of its own, started by
 //! [`machine`], which end with it. `config.toml` is read anew for each, so a changed one applies
 //! from the next connection on. One that cannot be used is logged, and the built-in
@@ -133,7 +134,7 @@ fn announce(out: &mut impl Write, address: SocketAddr, certificate: &Path) -> io
     out.flush()
 }
 
-/// Listens for SIGINT and SIGTERM from the call on, which has to be made inside a runtime. What
+/// Listens for SIGINT, SIGTERM and SIGHUP from the call on, which has to be made inside a runtime. What
 /// it returns resolves at the first of them.
 #[cfg(unix)]
 fn asked_to_stop() -> io::Result<impl Future<Output = ()>> {
@@ -141,10 +142,12 @@ fn asked_to_stop() -> io::Result<impl Future<Output = ()>> {
 
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
     Ok(async move {
         tokio::select! {
             _ = interrupt.recv() => {}
             _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
         }
     })
 }

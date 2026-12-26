@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
@@ -27,7 +27,7 @@ use partitur_store::{DataLock, StatePaths};
 use tempfile::TempDir;
 
 /// How long anything may take before its test fails.
-const LIMIT: Duration = Duration::from_secs(30);
+const LIMIT: Duration = Duration::from_secs(15);
 
 /// The name the host is given.
 const PC: &str = "pc";
@@ -98,6 +98,7 @@ impl Home {
             .env_remove("XDG_DATA_HOME")
             // Without a terminal the program asks the login shell, which must not be the user's.
             .env("SHELL", self.0.path().join("no-shell"))
+            .env_remove("RUST_LOG")
             // A program that opened a window all the same would fail, not show one.
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
@@ -134,27 +135,26 @@ impl Serving {
     /// Starts the program on `home` and waits until it says that it listens.
     fn start(home: &Home) -> Self {
         let log = File::create(home.0.path().join("log")).unwrap();
+        Self::logging_to(home, log)
+    }
+
+    /// Starts the program as [`start`](Self::start) does, with `log` as its standard error.
+    fn logging_to(home: &Home, log: impl Into<Stdio>) -> Self {
         let mut program = home
             .serve("127.0.0.1:0")
             .stdout(Stdio::piped())
             .stderr(log)
             .spawn()
             .unwrap();
-        let said = BufReader::new(program.stdout.take().unwrap());
-        let (tell, lines) = mpsc::channel();
-        thread::spawn(move || {
-            for line in said.lines() {
-                // A test that failed meanwhile reads no more.
-                let _ = tell.send(line.unwrap());
-            }
-        });
+        let stdout = program.stdout.take().unwrap();
         let mut serving = Self {
             program,
             address: String::new(),
             certificate: PathBuf::new(),
         };
-        let told = |what: &str| {
-            let line = lines.recv_timeout(LIMIT).unwrap();
+        let mut lines = read_until(stdout, "certificate ").into_iter();
+        let mut told = |what: &str| {
+            let line = lines.next().unwrap();
             line.strip_prefix(what)
                 .unwrap_or_else(|| panic!("not `{what}…`: {line}"))
                 .to_owned()
@@ -203,6 +203,27 @@ impl Drop for Serving {
             self.end("-TERM");
         }
     }
+}
+
+/// The lines of `from` up to the first that has `last` in it, that one included. `from` is closed
+/// then: whoever still writes to it gets an error.
+fn read_until(from: impl Read + Send + 'static, last: &'static str) -> Vec<String> {
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        let mut lines = BufReader::new(from).lines();
+        let mut read = Vec::new();
+        while let Some(line) = lines.next() {
+            let line = line.unwrap();
+            let done = line.contains(last);
+            read.push(line);
+            if done {
+                drop(lines);
+                let _ = tell.send(read);
+                return;
+            }
+        }
+    });
+    told.recv_timeout(LIMIT).unwrap()
 }
 
 /// The next item of `channel`; the test fails when none comes in time.
@@ -449,7 +470,7 @@ fn it_runs_beside_the_window() {
 
 #[test]
 fn a_signal_ends_it_and_its_agents() {
-    for signal in ["-TERM", "-INT"] {
+    for signal in ["-TERM", "-INT", "-HUP"] {
         let home = Home::new();
         let mut serving = Serving::start(&home);
         let mut laptop = Laptop::connect(serving.host());
@@ -463,4 +484,22 @@ fn a_signal_ends_it_and_its_agents() {
         assert!(status.success(), "{signal}: {status}");
         assert!(!alive(agent), "{signal}: the agent still runs");
     }
+}
+
+#[test]
+fn it_ends_in_order_when_its_terminal_is_gone() {
+    let home = Home::new();
+    let (terminal, log) = io::pipe().unwrap();
+    let mut serving = Serving::logging_to(&home, log);
+    let mut laptop = Laptop::connect(serving.host());
+    laptop.open(home.0.path());
+    let agent = fs::read_to_string(home.pid_file()).unwrap();
+    let agent = agent.trim();
+    // Its standard output is closed already. From here on it cannot write its log either.
+    read_until(terminal, "a laptop is connected");
+
+    let status = serving.end("-HUP");
+
+    assert!(status.success(), "{status}");
+    assert!(!alive(agent), "the agent still runs");
 }
