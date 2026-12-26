@@ -37,6 +37,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use partitur_core::NetAddress;
 use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature};
@@ -46,7 +47,7 @@ use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
 use crate::access::LaptopName;
-use crate::address::{Dialer, Failed, NetAddress, Resolver, Unreachable, system_resolver};
+use crate::address::{Dialer, Failed, Resolver, Unreachable, system_resolver};
 use crate::code::{Binding, PairingCode, Side, proof, proves};
 use crate::endpoint::{
     CLOSING_LIMIT, ConnectError, Protocol, laptop_config, laptop_tls, peer_certificate, provider,

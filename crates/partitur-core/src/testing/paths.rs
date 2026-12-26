@@ -1,5 +1,5 @@
 //! Short ways to name a [`MachinePath`] in a test: [`at`] on this computer and [`at_host`] on
-//! another machine, and [`on_disk`] to look at one. The fakes and helpers here take any
+//! another machine, whose name [`host`] makes, and [`on_disk`] to look at one. The fakes and helpers here take any
 //! [`TestPath`], so a test that is about one computer may go on writing plain paths.
 
 use std::path::{Path, PathBuf};
@@ -22,7 +22,17 @@ pub fn at(path: impl Into<PathBuf>) -> MachinePath {
     reason = "a test says itself which machine it means"
 )]
 pub fn at_host(host: &str, path: impl Into<PathBuf>) -> MachinePath {
-    MachinePath::new(Machine::Host(HostId::new(host)), path)
+    MachinePath::new(Machine::Host(self::host(host)), path)
+}
+
+/// The host called `name`.
+///
+/// # Panics
+///
+/// Panics when no host can be called that.
+#[allow(clippy::unwrap_used)]
+pub fn host(name: &str) -> HostId {
+    HostId::try_from(name).unwrap()
 }
 
 /// `path` as the file system of this computer knows it, for a test that looks at the folder

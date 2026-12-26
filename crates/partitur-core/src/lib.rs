@@ -29,6 +29,7 @@ mod link_target;
 mod linkify;
 mod listeners;
 mod machine_path;
+mod net_address;
 mod notifications;
 mod notifier;
 mod notify_event;
@@ -82,8 +83,8 @@ pub use command_check::{
 };
 pub use config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
-    ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, NoConfigFile,
-    ProblemAt, Thinking, WriteRefusal,
+    ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, HostConfig,
+    HostEntry, NoConfigFile, ProblemAt, Thinking, WriteRefusal,
 };
 pub use configure_draft::ConfigureDraft;
 pub use drawing::{
@@ -106,8 +107,8 @@ pub use host::{HostEvent, HostFacts, NotConnected};
 pub use html_offer::HtmlOffer;
 pub use ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, HostId,
-    InvalidBackendId, InvalidRepositoryId, PermissionId, PermissionOptionId, ProjectId, ProposalId,
-    QuestionId, RepositoryId, RequestId, ReviewId, SessionId, ToolCallId,
+    InvalidBackendId, InvalidHostId, InvalidRepositoryId, PermissionId, PermissionOptionId,
+    ProjectId, ProposalId, QuestionId, RepositoryId, RequestId, ReviewId, SessionId, ToolCallId,
 };
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
 pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_content};
@@ -115,6 +116,7 @@ pub use link_opener::{LinkOpener, LinkOpenerError};
 pub use link_target::{FileTarget, LinkTarget, classify, file_uri_path};
 pub use linkify::linkify;
 pub use machine_path::{Machine, MachinePath, WrongMachine, stored as stored_path};
+pub use net_address::{DEFAULT_PORT, InvalidAddress, NetAddress};
 pub use notifications::FocusRule;
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
 pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};

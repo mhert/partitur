@@ -69,7 +69,7 @@ impl Setup {
     fn connect_to(self, address: NetAddress, keys: &Keys) -> Window {
         let (sinks, told) = sinks();
         let to = HostAddress {
-            host: HostId::new("pc"),
+            host: partitur_core::testing::host("pc"),
             address,
             certificate: keys.host.clone(),
             identity: Arc::clone(&keys.laptop),
@@ -108,7 +108,9 @@ impl Window {
     /// Waits until the host is lost, and returns the reason.
     async fn lost(&mut self) -> String {
         match next(&mut self.hosts).await {
-            HostEvent::Lost { host, reason } if host == HostId::new("pc") => reason,
+            HostEvent::Lost { host, reason } if host == partitur_core::testing::host("pc") => {
+                reason
+            }
             other => panic!("not lost: {other:?}"),
         }
     }
@@ -307,7 +309,7 @@ async fn connecting_reports_what_the_host_offers() {
     assert_eq!(
         next(&mut window.hosts).await,
         HostEvent::Connected {
-            host: HostId::new("pc"),
+            host: partitur_core::testing::host("pc"),
             facts: HostFacts {
                 home: Some(at_host("pc", "/home/pc")),
                 temp_dirs: vec![at_host("pc", "/tmp")],
@@ -315,7 +317,7 @@ async fn connecting_reports_what_the_host_offers() {
             },
         }
     );
-    assert_eq!(window.remote.host(), &HostId::new("pc"));
+    assert_eq!(window.remote.host(), &partitur_core::testing::host("pc"));
 }
 
 /// What the user reads when nothing answers at `address`.
@@ -705,32 +707,6 @@ async fn a_look_up_that_hangs_is_given_up() {
     assert_eq!(
         window.lost().await,
         "cannot connect to pc: cannot look up pc.test: timed out"
-    );
-}
-
-/// A thread's name must not hold a null byte.
-#[tokio::test]
-async fn a_host_may_have_any_name() {
-    let (_, keys) = hosting();
-    let (sinks, mut told) = sinks();
-    let to = HostAddress {
-        address: "0.0.0.0".parse().unwrap(),
-        ..keys.address("p\0c", "127.0.0.1:7411".parse().unwrap())
-    };
-    let version = VERSION.parse().unwrap();
-    let _remote = RemoteHost::connect(
-        to,
-        version,
-        ToolNotes::default(),
-        HtmlOffer::default(),
-        sinks,
-    )
-    .unwrap();
-
-    let lost = next(&mut told.hosts).await;
-    assert!(
-        matches!(&lost, HostEvent::Lost { host, .. } if *host == HostId::new("p\0c")),
-        "{lost:?}"
     );
 }
 
@@ -1160,7 +1136,7 @@ async fn another_machines_path_is_refused() {
     let (mut window, side) = host.connected(Setup::default()).await;
     let wrong = |path| WrongMachine {
         path,
-        asked: Machine::Host(HostId::new("pc")),
+        asked: Machine::Host(partitur_core::testing::host("pc")),
     };
     let session = SessionId::new();
     let setup = || SessionSetup::for_role(ToolRole::Plain);
@@ -1294,7 +1270,7 @@ async fn a_picture_that_cannot_be_asked_for_is_told_at_once() {
 
     let wrong = WrongMachine {
         path: at("/w/a.png"),
-        asked: Machine::Host(HostId::new("pc")),
+        asked: Machine::Host(partitur_core::testing::host("pc")),
     };
     let mut read = window.read_image(at("/w/a.png"));
     let refused = (Err(FilesError::WrongMachine(wrong)), true);
@@ -1303,7 +1279,7 @@ async fn a_picture_that_cannot_be_asked_for_is_told_at_once() {
     host.server.dropped().await;
     window.lost().await;
     let mut read = window.read_image(at_host("pc", "/w/a.png"));
-    let lost = NotConnected(HostId::new("pc"));
+    let lost = NotConnected(partitur_core::testing::host("pc"));
     let refused = (Err(FilesError::NotConnected(lost)), true);
     assert_eq!(read.try_recv().unwrap(), refused);
 

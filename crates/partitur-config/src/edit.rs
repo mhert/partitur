@@ -9,7 +9,8 @@
 //! the file. A renamed backend keeps its place and its comments, a new one goes after the
 //! last backend (as a `[backends.<id>]` table, or as dotted keys or an inline table when
 //! `backends` itself is written that way), and an existing `env` is edited in the form it
-//! has. A file without `backends` ran on the built-in backend, so the first backend added
+//! has. The same holds for the hosts, and the last one takes the `hosts` table with it. A file
+//! without `backends` ran on the built-in backend, so the first backend added
 //! there goes beside it, and it becomes the default; a backend added beside the only one of a
 //! file that names no default makes that one the default. A `window_frame` left from an older
 //! version is dropped on every edit.
@@ -17,7 +18,7 @@
 use std::collections::BTreeMap;
 
 use partitur_backend_acp::ThinkingDisplay;
-use partitur_core::{BackendEntry, BackendId, ConfigEdit, Thinking};
+use partitur_core::{BackendEntry, BackendId, ConfigEdit, HostEntry, HostId, Thinking};
 use partitur_store::toml_text::{EditError, Kept, Map, prefix, prepend, strings, take_heading};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
@@ -61,6 +62,8 @@ pub fn apply_edit(text: &str, edit: &ConfigEdit) -> Result<String, EditError> {
         } => put_backend(&mut doc, previous.as_ref(), id, entry),
         ConfigEdit::RemoveBackend(id) => remove_backend(&mut doc, id),
         ConfigEdit::SetDefault(id) => set_top(&mut doc, "default", Some(Value::from(id.as_str()))),
+        ConfigEdit::PutHost { id, entry } => put_host(&mut doc, id, entry),
+        ConfigEdit::RemoveHost(id) => remove_host(&mut doc, id),
     }
     Ok(doc.to_string())
 }
@@ -170,22 +173,62 @@ fn put_one(
             backends.rename(old.as_str(), id.as_str());
         }
     }
-    let backends = root.entry("backends").or_insert_with(|| {
+    write_in(doc, "backends", id.as_str(), |backend, kept| {
+        write_entry(backend, entry, kept);
+    });
+}
+
+/// Lets `write` fill the entry `name` of the table `table`, both made when they are missing. The
+/// comments of removed keys that `write` hands back are kept.
+fn write_in(
+    doc: &mut DocumentMut,
+    table: &str,
+    name: &str,
+    write: impl FnOnce(&mut Map<'_>, &mut Vec<Kept>),
+) {
+    let entries = doc.as_table_mut().entry(table).or_insert_with(|| {
         let mut table = Table::new();
         table.set_implicit(true);
         Item::Table(table)
     });
     let mut kept = Vec::new();
-    if let Some(mut backends) = Map::of(backends) {
-        if !backends.contains(id.as_str()) {
-            backends.insert_entry(id.as_str());
+    if let Some(mut entries) = Map::of(entries) {
+        if !entries.contains(name) {
+            entries.insert_entry(name);
         }
-        if let Some(mut backend) = backends.child(id.as_str()) {
-            write_entry(&mut backend, entry, &mut kept);
+        if let Some(mut entry) = entries.child(name) {
+            write(&mut entry, &mut kept);
         }
     }
     for kept in kept {
         kept.give(doc);
+    }
+}
+
+/// Adds or replaces the host `id`.
+fn put_host(doc: &mut DocumentMut, id: &HostId, entry: &HostEntry) {
+    write_in(doc, "hosts", id.as_str(), |host, kept| {
+        host.set("address", Value::from(entry.address.as_str()));
+        match &entry.file_opener {
+            Some(opener) => host.set("file_opener", Value::from(opener.as_str())),
+            None => kept.extend(host.remove("file_opener")),
+        }
+    });
+}
+
+/// Removes a host, keeping the same comments as [`remove_backend`], and the `hosts` table with the
+/// last one.
+fn remove_host(doc: &mut DocumentMut, id: &HostId) {
+    let Some(mut hosts) = doc.as_table_mut().get_mut("hosts").and_then(Map::of) else {
+        return;
+    };
+    let kept = hosts.remove(id.as_str());
+    let last = hosts.keys().is_empty();
+    if let Some(kept) = kept {
+        kept.give(doc);
+    }
+    if last {
+        set_top(doc, "hosts", None);
     }
 }
 

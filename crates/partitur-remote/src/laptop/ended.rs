@@ -1,11 +1,11 @@
 //! Why a host is not connected any more, or never was, and how the user is told.
 
-use partitur_core::HostId;
+use partitur_core::{HostId, NetAddress};
 use quinn::{ConnectionError, TransportErrorCode};
 use thiserror::Error;
 use tokio::task::JoinError;
 
-use crate::address::{NetAddress, Unreachable};
+use crate::address::Unreachable;
 use crate::endpoint::{ACCESS_DENIED, refused_by_the_host};
 use crate::frame::FrameError;
 use crate::hello::{HelloError, versions_differ};

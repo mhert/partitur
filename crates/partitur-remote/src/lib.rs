@@ -33,11 +33,12 @@ mod test_support;
 mod verify;
 
 pub use access::{Access, InvalidName, LaptopName, PairedLaptop, PairingOffer};
-pub use address::{DEFAULT_PORT, InvalidAddress, NetAddress, Unreachable};
+pub use address::Unreachable;
 pub use code::{MalformedCode, NoRandomness, PairingCode};
 pub use endpoint::{ConnectError, ServeError};
 pub use host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 pub use identity::{Certificate, CertificateError, Fingerprint, FingerprintError, Identity};
 pub use laptop::{HostAddress, RemoteHost, Sinks};
 pub use pairing::{PairError, pair};
+pub use partitur_core::{DEFAULT_PORT, InvalidAddress, NetAddress};
 pub use router::{LocalPorts, Routed, route};

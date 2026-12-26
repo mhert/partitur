@@ -29,8 +29,8 @@ use crate::clock::Clock as _;
 use crate::host::{HostEvent, HostFacts, NotConnected};
 use crate::ids::ProposalId;
 use crate::ids::{
-    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, HostId, PermissionId,
-    PermissionOptionId, ProjectId, QuestionId, ReviewId, SessionId,
+    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
+    ProjectId, QuestionId, ReviewId, SessionId,
 };
 use crate::orchestrator::{rejection_prompt, settings_prompt};
 use crate::project::Project;
@@ -4832,7 +4832,7 @@ fn turn_ends_as_the_host_is_lost(approved: &ChildSettings) -> Family {
         AgentUpdate::ConfigOptions(agent_options("sonnet")),
     );
     approved_mid_turn(&mut family, approved);
-    let lost = NotConnected(HostId::new("pc"));
+    let lost = NotConnected(crate::testing::host("pc"));
     family.fixture.backend.fail_next_call_with(lost.into());
     send(
         &mut family.fixture,
@@ -4912,7 +4912,7 @@ fn a_connected_host_applies_only_the_settings_that_waited_for_it() {
         .unwrap();
 
     family.fixture.app.apply_host_event(HostEvent::Connected {
-        host: HostId::new("elsewhere"),
+        host: crate::testing::host("elsewhere"),
         facts: HostFacts {
             home: None,
             temp_dirs: Vec::new(),

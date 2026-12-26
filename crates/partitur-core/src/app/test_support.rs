@@ -34,9 +34,8 @@ use crate::backend::{
 };
 use crate::host::{HostEvent, HostFacts};
 use crate::ids::{
-    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, HostId,
-    PermissionId, PermissionOptionId, ProjectId, ProposalId, RepositoryId, RequestId, SessionId,
-    ToolCallId,
+    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
+    PermissionOptionId, ProjectId, ProposalId, RepositoryId, RequestId, SessionId, ToolCallId,
 };
 use crate::orchestrator::{child_result_prompt, title_proposal_prompt};
 use crate::project::Project;
@@ -527,7 +526,7 @@ pub(crate) fn remote_project() -> Project {
 /// `/home/pc` and the temporary folder `/scratch`.
 pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
     app.apply_host_event(HostEvent::Connected {
-        host: HostId::new("pc"),
+        host: crate::testing::host("pc"),
         facts: HostFacts {
             home: Some(on_pc("/home/pc")),
             temp_dirs: vec![on_pc("/scratch")],
@@ -547,7 +546,7 @@ pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
 /// Lets the connection to `pc` go.
 pub(crate) fn lose_pc(app: &mut App) {
     app.apply_host_event(HostEvent::Lost {
-        host: HostId::new("pc"),
+        host: crate::testing::host("pc"),
         reason: "the connection to pc was lost".into(),
     });
 }

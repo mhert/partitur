@@ -103,7 +103,7 @@ fn answered(request: u64, answers: Vec<Result<FilesAnswer, FilesError>>) -> File
 }
 
 fn not_connected(host: &str) -> NotConnected {
-    NotConnected(HostId::new(host))
+    NotConnected(partitur_core::testing::host(host))
 }
 
 fn fetch(repository: MachinePath) -> GitStep {

@@ -641,6 +641,7 @@ fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
         path: PathBuf::from("/home/me/.config/partitur/config.toml"),
         fingerprint: Fingerprint(fingerprint),
         values: ConfigValues {
+            hosts: Vec::new(),
             worktree_path: None,
             link_opener: None,
             file_opener: None,
@@ -652,6 +653,7 @@ fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
             unresolved: BTreeSet::new(),
         },
         applied: Ok(AppliedConfig {
+            hosts: Vec::new(),
             global: SettingsLayer::default(),
             default: backends[0].id.clone(),
             backends,

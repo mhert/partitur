@@ -152,6 +152,7 @@ fn every_name() -> Vec<String> {
 /// backends the app has does.
 fn set_global_layer(app: &mut App, layer: SettingsLayer) {
     let applied = AppliedConfig {
+        hosts: Vec::new(),
         global: layer,
         backends: app.backends().to_vec(),
         default: app.default_backend().clone(),

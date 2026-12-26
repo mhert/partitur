@@ -18,7 +18,9 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use crate::ids::{BackendId, BackendInfo};
+use crate::file_opener::FileOpener;
+use crate::ids::{BackendId, BackendInfo, HostId};
+use crate::net_address::NetAddress;
 use crate::settings::SettingsLayer;
 
 /// A command port to `config.toml`, like [`Files`](crate::Files): every method queues a
@@ -92,6 +94,26 @@ pub struct BackendEntry {
     pub thinking: Thinking,
 }
 
+/// One host as `config.toml` spells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostEntry {
+    /// Where it is reached.
+    pub address: String,
+    /// The command its files are opened with here, when the file sets one.
+    pub file_opener: Option<String>,
+}
+
+/// One host the app can use, from a file that applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostConfig {
+    /// What it is called.
+    pub host: HostId,
+    /// Where it is reached.
+    pub address: NetAddress,
+    /// The command its files are opened with here.
+    pub file_opener: Option<FileOpener>,
+}
+
 /// One change to `config.toml`, applied by [`ConfigFile::write`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigEdit {
@@ -121,6 +143,15 @@ pub enum ConfigEdit {
     RemoveBackend(BackendId),
     /// Makes this backend the default one.
     SetDefault(BackendId),
+    /// Adds or replaces a host. A host is never renamed, since its projects name it.
+    PutHost {
+        /// What the host is called.
+        id: HostId,
+        /// Where it is.
+        entry: HostEntry,
+    },
+    /// Removes a host.
+    RemoveHost(HostId),
 }
 
 /// What `config.toml` holds, as the settings dialog shows it.
@@ -144,6 +175,8 @@ pub struct ConfigValues {
     pub backends: Vec<(BackendId, BackendEntry)>,
     /// The backends whose command was not found.
     pub unresolved: BTreeSet<BackendId>,
+    /// The hosts the file names, by name.
+    pub hosts: Vec<(HostId, HostEntry)>,
 }
 
 /// What the core runs with, once `config.toml` applies.
@@ -157,6 +190,8 @@ pub struct AppliedConfig {
     pub default: BackendId,
     /// Whether Partitur checks for updates.
     pub update_check: bool,
+    /// The hosts that can be used, by name.
+    pub hosts: Vec<HostConfig>,
 }
 
 /// Where in `config.toml` a [`ConfigProblem`] lies.
@@ -167,6 +202,8 @@ pub enum ProblemAt {
     Setting(&'static str),
     /// The backends: none defined, an unknown default or a missing one.
     Backends,
+    /// The hosts: one whose address or file opener cannot be used.
+    Hosts,
     /// The file as a whole: an unknown key or a value of the wrong type.
     File,
 }

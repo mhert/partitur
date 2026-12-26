@@ -20,8 +20,8 @@ use futures::channel::mpsc::{TryRecvError, UnboundedReceiver, unbounded};
 use partitur::{Composed, Setup, compose};
 use partitur_core::testing::at_host;
 use partitur_core::{
-    App, Backend, BackendEvent, BackendId, HostEvent, HostId, HtmlOffer, MachinePath, RequestId,
-    Scope, SessionId, SessionSetup, ToolNotes, ToolRole,
+    App, Backend, BackendEvent, BackendId, HostEvent, HtmlOffer, MachinePath, RequestId, Scope,
+    SessionId, SessionSetup, ToolNotes, ToolRole,
 };
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
@@ -287,7 +287,7 @@ impl Serving {
         let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
         let certificate = BASE64.decode(file["certificate"].as_str().unwrap());
         HostAddress {
-            host: HostId::new(PC),
+            host: partitur_core::testing::host(PC),
             address: self.address.parse().unwrap(),
             certificate: Certificate::from_der(certificate.unwrap()).unwrap(),
             identity: Arc::clone(&self.laptop),

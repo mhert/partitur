@@ -319,7 +319,7 @@ mod tests {
 
     #[test]
     fn a_long_version_of_the_host_leaves_which_side_to_update() {
-        let pc = HostId::new("pc");
+        let pc = partitur_core::testing::host("pc");
         let ours = version("0.9.0");
         for (number, older) in [("0.8.0", "pc"), ("1.0.0", "this computer")] {
             let theirs = version(&format!("{number}-{}", "a".repeat(60_000)));
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn different_versions_name_the_older_side() {
-        let pc = HostId::new("pc");
+        let pc = partitur_core::testing::host("pc");
         let (older, newer) = (version("0.8.0"), version("0.9.0"));
 
         assert_eq!(

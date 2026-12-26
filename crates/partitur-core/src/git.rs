@@ -654,7 +654,7 @@ mod tests {
     )]
 
     use super::*;
-    use crate::ids::HostId;
+
     use crate::machine_path::Machine;
     use crate::testing::{at, at_host};
 
@@ -946,11 +946,11 @@ mod tests {
                 }),
                 GitError::Rejected { .. } => Some(GitError::WrongMachine(WrongMachine {
                     path: place("/w/r"),
-                    asked: Machine::Host(HostId::new("mac")),
+                    asked: Machine::Host(crate::testing::host("mac")),
                 })),
-                GitError::WrongMachine(_) => {
-                    Some(GitError::NotConnected(NotConnected(HostId::new("mac"))))
-                }
+                GitError::WrongMachine(_) => Some(GitError::NotConnected(NotConnected(
+                    crate::testing::host("mac"),
+                ))),
                 GitError::NotConnected(_) => Some(GitError::TooOld {
                     found: "2.0".into(),
                     minimum: "2.30".into(),
@@ -990,7 +990,7 @@ mod tests {
 
     #[test]
     fn every_git_event_survives_the_wire() {
-        let pc = Machine::Host(HostId::new("pc"));
+        let pc = Machine::Host(crate::testing::host("pc"));
 
         let sent = serde_json::to_string(&every_event(|path| at(path))).unwrap();
         let read: Vec<GitEvent> = serde_json::from_str(&sent).unwrap();

@@ -80,11 +80,12 @@ impl WrongMachine {
 /// assert!(file.starts_with(&folder));
 /// assert!(file.on(&Machine::Local).is_ok());
 ///
-/// let refused = file.on(&Machine::Host(HostId::new("pc"))).unwrap_err();
+/// let refused = file.on(&Machine::Host(HostId::try_from("pc")?)).unwrap_err();
 /// assert_eq!(
 ///     refused.to_string(),
 ///     "/work/shop/src/main.rs is on this computer, not on pc"
 /// );
+/// # Ok::<(), partitur_core::InvalidHostId>(())
 /// ```
 ///
 /// Nothing reads, runs or opens it without naming the machine:
@@ -341,11 +342,11 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::ids::HostId;
+
     use crate::testing::{at, at_host};
 
     fn pc() -> Machine {
-        Machine::Host(HostId::new("pc"))
+        Machine::Host(crate::testing::host("pc"))
     }
 
     #[test]
@@ -362,7 +363,7 @@ mod tests {
         assert_eq!(error.to_string(), "/w/a is on this computer, not on pc");
         assert!(
             at_host("pc", "/w/a")
-                .on(&Machine::Host(HostId::new("mac")))
+                .on(&Machine::Host(crate::testing::host("mac")))
                 .is_err()
         );
     }

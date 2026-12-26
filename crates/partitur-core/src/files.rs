@@ -389,7 +389,7 @@ mod tests {
     )]
 
     use super::*;
-    use crate::ids::{HostId, RepositoryId};
+    use crate::ids::RepositoryId;
     use crate::machine_path::Machine;
     use crate::settings::{Level, RepositorySettings, SettingsLayer};
     use crate::testing::{at, at_host};
@@ -518,11 +518,11 @@ mod tests {
             }),
             FilesError::Io { .. } => Some(FilesError::WrongMachine(WrongMachine {
                 path: place("/w/b"),
-                asked: Machine::Host(HostId::new("mac")),
+                asked: Machine::Host(crate::testing::host("mac")),
             })),
-            FilesError::WrongMachine(_) => {
-                Some(FilesError::NotConnected(NotConnected(HostId::new("mac"))))
-            }
+            FilesError::WrongMachine(_) => Some(FilesError::NotConnected(NotConnected(
+                crate::testing::host("mac"),
+            ))),
             FilesError::NotConnected(_) => Some(FilesError::Settings("bad".into())),
             FilesError::Settings(_) => Some(FilesError::Image("no picture".into())),
             FilesError::Image(_) => Some(FilesError::Unavailable("gone".into())),
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn every_files_event_survives_the_wire() {
-        let pc = Machine::Host(HostId::new("pc"));
+        let pc = Machine::Host(crate::testing::host("pc"));
 
         let sent = serde_json::to_string(&every_event(|path| at(path))).unwrap();
         let read: FilesEvent = serde_json::from_str(&sent).unwrap();

@@ -44,7 +44,7 @@ impl HostFacts {
     ///     backends: Vec::new(),
     ///     default: BackendId::try_from("claude")?,
     /// };
-    /// let pc = Machine::Host(HostId::new("pc"));
+    /// let pc = Machine::Host(HostId::try_from("pc")?);
     /// let facts = told.placed_on(&pc);
     ///
     /// assert_eq!(facts.home, Some(MachinePath::new(pc, "/home/pc")));
@@ -121,14 +121,14 @@ mod tests {
         let read: HostFacts = serde_json::from_str(&text).unwrap();
         assert_eq!(read, facts(|path| at(path)));
         assert_eq!(
-            read.placed_on(&Machine::Host(HostId::new("pc"))),
+            read.placed_on(&Machine::Host(crate::testing::host("pc"))),
             facts(|path| at_host("pc", path))
         );
     }
 
     #[test]
     fn a_host_that_is_not_connected_is_named() {
-        let error = NotConnected(HostId::new("pc"));
+        let error = NotConnected(crate::testing::host("pc"));
 
         assert_eq!(error.to_string(), "pc is not connected");
         let text = serde_json::to_string(&error).unwrap();

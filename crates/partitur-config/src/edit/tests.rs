@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 
-use partitur_core::{BackendEntry, BackendId, ConfigEdit, Thinking};
+use partitur_core::testing::host;
+use partitur_core::{BackendEntry, BackendId, ConfigEdit, HostEntry, Thinking};
 
 use super::{EditError, apply_edit};
 
@@ -632,4 +633,82 @@ fn a_configured_backend_is_spelled_as_the_file_has_it() {
             thinking: Thinking::Omitted,
         }
     );
+}
+
+fn put_host(name: &str, address: &str, file_opener: Option<&str>) -> ConfigEdit {
+    ConfigEdit::PutHost {
+        id: host(name),
+        entry: HostEntry {
+            address: address.into(),
+            file_opener: file_opener.map(str::to_owned),
+        },
+    }
+}
+
+#[test]
+fn a_host_goes_below_what_is_there() {
+    assert_eq!(
+        edit("", &put_host("pc", "pc:7411", None)),
+        "[hosts.pc]\naddress = \"pc:7411\"\n"
+    );
+    let text = "# mine\nupdate_check = false\n\n[backends.a] # main\ncommand = \"c\"\n";
+    let with_pc = edit(text, &put_host("pc", "pc", Some("code {path}")));
+    assert_eq!(
+        with_pc,
+        format!("{text}\n[hosts.pc]\naddress = \"pc\"\nfile_opener = \"code {{path}}\"\n")
+    );
+    assert_eq!(
+        edit(&with_pc, &put_host("a", "10.0.0.7", None)),
+        format!("{with_pc}\n[hosts.a]\naddress = \"10.0.0.7\"\n")
+    );
+}
+
+#[test]
+fn a_changed_host_keeps_its_comments_and_loses_an_emptied_opener() {
+    let text = "[hosts.pc] # at home\naddress = \"pc\" # wired\nfile_opener = \"code\"\n";
+
+    assert_eq!(
+        edit(text, &put_host("pc", "10.0.0.7", None)),
+        "[hosts.pc] # at home\naddress = \"10.0.0.7\" # wired\n"
+    );
+
+    let inline = "hosts = { pc = { address = \"pc\" } }\n";
+    assert_eq!(
+        edit(inline, &put_host("pc", "pc:1", None)),
+        "hosts = { pc = { address = \"pc:1\" } }\n"
+    );
+}
+
+#[test]
+fn removing_the_last_host_removes_the_table() {
+    let text = "[hosts.a]\naddress = \"a\"\n\n[hosts.b]\naddress = \"b\"\n";
+    let left = edit(text, &ConfigEdit::RemoveHost(host("b")));
+    assert_eq!(left, "[hosts.a]\naddress = \"a\"\n");
+    assert_eq!(edit(&left, &ConfigEdit::RemoveHost(host("b"))), left);
+    assert_eq!(edit(&left, &ConfigEdit::RemoveHost(host("a"))), "");
+
+    for text in [
+        "[hosts]\n\n[hosts.a]\naddress = \"a\"\n",
+        "hosts = { a = { address = \"a\" } }\n",
+    ] {
+        assert_eq!(edit(text, &ConfigEdit::RemoveHost(host("a"))), "", "{text}");
+    }
+    let text = "update_check = false\n";
+    assert_eq!(edit(text, &ConfigEdit::RemoveHost(host("a"))), text);
+}
+
+#[test]
+fn every_edit_of_a_host_leaves_a_file_that_loads() {
+    let path = std::path::Path::new("/c/config.toml");
+    for text in [
+        "",
+        "[serve]\nlisten = \"127.0.0.1:7411\"\n",
+        "default = \"a\"\n[backends.a]\ncommand = \"c\"\n",
+    ] {
+        let added = edit(text, &put_host("pc", "pc", None));
+        assert!(crate::parse(&added, path).is_ok(), "{added}");
+        let removed = edit(&added, &ConfigEdit::RemoveHost(host("pc")));
+        assert_eq!(removed, text);
+        assert!(crate::parse(&removed, path).is_ok(), "{removed}");
+    }
 }

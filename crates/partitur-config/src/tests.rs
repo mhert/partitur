@@ -7,15 +7,17 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::env;
+use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use directories::BaseDirs;
 use partitur_backend_acp::{ADAPTER_COMMAND, AcpConfig, AgentKind, ThinkingDisplay};
+use partitur_core::testing::host;
 use partitur_core::{
-    BackendId, BackendInfo, LinkOpenerError, NotifyEvent, NotifyEventError, PatternError,
-    SessionFailure, SettingError,
+    BackendId, BackendInfo, FileOpener, HostConfig, LinkOpenerError, NotifyEvent, NotifyEventError,
+    PatternError, SessionFailure, SettingError,
 };
 use partitur_store::StatePaths;
 use tempfile::TempDir;
@@ -90,6 +92,8 @@ fn entry(command: &str, args: &[&str]) -> BackendConfig {
 /// A configuration of the given entries without a `default`.
 fn config_of(entries: &[(&str, BackendConfig)]) -> Config {
     Config {
+        hosts: BTreeMap::new(),
+        serve: crate::file::ServeTable::default(),
         default: None,
         worktree_path: None,
         link_opener: None,
@@ -694,7 +698,7 @@ fn an_unknown_default_names_the_file() {
 
 #[test]
 fn an_empty_table_is_an_error() {
-    for content in ["", "[backends]\n", "default = \"claude\"\n[backends]\n"] {
+    for content in ["[backends]\n", "default = \"claude\"\n[backends]\n"] {
         let (_dir, path) = config_file(content);
 
         let error = Config::load(&path).unwrap_err();
@@ -1809,4 +1813,113 @@ fn a_malformed_global_check_model_stops_the_start() {
         ConfigError::Setting { path: p, key: "command_check_model", source: SettingError::CheckModel(value) }
             if *p == path && value == "haiku"
     ));
+}
+
+#[test]
+fn a_file_without_backends_runs_the_built_in_one() {
+    for content in [
+        "",
+        "update_check = false\n",
+        "[hosts.pc]\naddress = \"pc\"\n",
+        "[serve]\nlisten = \"127.0.0.1:7411\"\n",
+        "default = \"claude\"\n",
+    ] {
+        let (_dir, path) = config_file(content);
+
+        let config = Config::load(&path).unwrap();
+
+        assert_eq!(config.backends, Config::builtin().backends, "{content:?}");
+        let (_, default) = listing(&config).unwrap();
+        assert_eq!(default.as_str(), "claude");
+    }
+    let (_dir, path) = config_file("default = \"work\"\n");
+    let error = Config::load(&path).unwrap_err();
+    assert!(
+        matches!(&error, ConfigError::UnknownDefault { default, .. } if default.as_str() == "work"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn hosts_are_read_by_name() {
+    let (_dir, path) = config_file(
+        "[hosts.server]\naddress = \"10.0.0.7\"\n\
+         [hosts.pc]\naddress = \"pc:7000\"\nfile_opener = \"code -g {path}:{line}\"\n",
+    );
+    let config = Config::load(&path).unwrap();
+
+    assert_eq!(
+        hosts(&config, &path).unwrap(),
+        [
+            HostConfig {
+                host: host("pc"),
+                address: "pc:7000".parse().unwrap(),
+                file_opener: Some(FileOpener::parse("code -g {path}:{line}").unwrap()),
+            },
+            HostConfig {
+                host: host("server"),
+                address: "10.0.0.7".parse().unwrap(),
+                file_opener: None,
+            },
+        ]
+    );
+    assert_eq!(hosts(&Config::builtin(), &path).unwrap(), []);
+}
+
+#[test]
+fn a_host_that_cannot_be_used_is_named_with_the_reason() {
+    for (table, reason) in [
+        (
+            "address = \"http://pc\"",
+            "its address is not a name or an IP address, with or without a port",
+        ),
+        (
+            "address = \"pc\"\nfile_opener = \"code {file}\"",
+            "unknown placeholder {file} in file_opener; use {path} or {line}",
+        ),
+        (
+            "address = \"pc\"\nfile_opener = \"\"",
+            "file_opener names no program",
+        ),
+    ] {
+        let (_dir, path) = config_file(&format!("[hosts.pc]\n{table}\n"));
+        let config = Config::load(&path).unwrap();
+
+        let error = hosts(&config, &path).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!("invalid host pc in the config file {}", path.display())
+        );
+        assert_eq!(error.source().unwrap().to_string(), reason);
+    }
+}
+
+#[test]
+fn tables_of_the_wrong_form_are_refused() {
+    for content in [
+        "[hosts.pc]\n",
+        "[hosts.pc]\naddress = \"pc\"\nport = 1\n",
+        "[hosts.\"my pc\"]\naddress = \"pc\"\n",
+        "[hosts.\"a/b\"]\naddress = \"pc\"\n",
+        "[serve]\nlisten = \"pc:7411\"\n",
+        "[serve]\nlisten = \"0.0.0.0\"\n",
+        "[serve]\nport = 7411\n",
+    ] {
+        let (_dir, path) = config_file(content);
+
+        let error = Config::load(&path).unwrap_err();
+
+        assert!(matches!(error, ConfigError::Parse { .. }), "{content:?}");
+    }
+}
+
+#[test]
+fn serve_listens_where_the_file_says() {
+    assert_eq!(parse("").serve.listen, None);
+    assert_eq!(parse("[serve]\n").serve.listen, None);
+    assert_eq!(
+        parse("[serve]\nlisten = \"[::]:7000\"\n").serve.listen,
+        Some("[::]:7000".parse().unwrap())
+    );
 }

@@ -307,6 +307,7 @@ mod tests {
     /// `config.toml` with the backends `home` (the default) and `work`.
     fn config() -> ConfigSnapshot {
         let applied = AppliedConfig {
+            hosts: Vec::new(),
             global: SettingsLayer::default(),
             backends: vec![backend("home", "home-acp"), backend("work", "work-acp")],
             default: backend_id("home"),

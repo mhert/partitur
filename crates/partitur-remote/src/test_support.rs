@@ -19,7 +19,7 @@ use partitur_core::testing::{
 };
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
-    FilesEvent, GitEvent, HostEvent, HostFacts, HostId, HtmlOffer, MachinePath, PartiturTool,
+    FilesEvent, GitEvent, HostEvent, HostFacts, HtmlOffer, MachinePath, NetAddress, PartiturTool,
     PeerTool, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId, SessionSetup,
     ToolCall, ToolNotes,
 };
@@ -35,7 +35,7 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
 use crate::access::{Access, LaptopName, PairedLaptop, PairingOffer};
-use crate::address::{NetAddress, Resolver};
+use crate::address::Resolver;
 use crate::code::PairingCode;
 use crate::endpoint::{
     SERVER_NAME, client_tls, laptop_config, laptop_endpoint, provider, server_endpoint, shown,
@@ -260,7 +260,7 @@ impl Keys {
     /// The host `name` at `address`, as the laptop is told of it.
     pub(crate) fn address(&self, name: &str, address: SocketAddr) -> HostAddress {
         HostAddress {
-            host: HostId::new(name),
+            host: partitur_core::testing::host(name),
             address: typed(address),
             certificate: self.host.clone(),
             identity: Arc::clone(&self.laptop),

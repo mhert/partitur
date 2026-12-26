@@ -32,14 +32,14 @@ use futures::channel::mpsc::UnboundedSender as Sink;
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
     Files, FilesError, FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitEvent, GitQuery,
-    GitRequestId, GitStep, HostEvent, HostId, HtmlOffer, Machine, MachinePath, NotConnected,
-    PermissionId, PermissionOptionId, PictureBytes, PromptContent, RequestId, SessionId,
-    SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
+    GitRequestId, GitStep, HostEvent, HostId, HtmlOffer, Machine, MachinePath, NetAddress,
+    NotConnected, PermissionId, PermissionOptionId, PictureBytes, PromptContent, RequestId,
+    SessionId, SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::address::{Dialer, NetAddress, Resolver, system_resolver};
+use crate::address::{Dialer, Resolver, system_resolver};
 use crate::answer::{files_failed, files_refused};
 use crate::endpoint::{ConnectError, client_tls, laptop_config};
 use crate::identity::{Certificate, Identity};
@@ -174,8 +174,7 @@ impl RemoteHost {
         let state = Arc::new(Mutex::new(HostState::new(host.clone())));
         let machine = Machine::Host(host.clone());
         let files = sinks.files.clone();
-        // A thread's name must not hold a null byte.
-        let name = format!("remote-{host}").replace('\0', "");
+        let name = format!("remote-{host}");
         let connector = Connector {
             host: host.clone(),
             machine: machine.clone(),

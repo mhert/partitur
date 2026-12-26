@@ -412,7 +412,7 @@ mod tests {
     )]
 
     use partitur_core::testing::at;
-    use partitur_core::{HostId, Machine, MachinePath, RepositoryId, Scope};
+    use partitur_core::{Machine, MachinePath, RepositoryId, Scope};
 
     use super::git::tests::init_repo;
     use super::*;
@@ -1024,7 +1024,7 @@ mod tests {
         init_repo(&repo);
         let setup = Setup::new();
         // The same folder as the session's, but on another computer.
-        let pc = Machine::Host(HostId::new("pc"));
+        let pc = Machine::Host(partitur_core::testing::host("pc"));
         let mut remote = discover_project(&scan_folder(&repo).unwrap());
         remote.root = MachinePath::new(pc.clone(), &repo);
         for repository in &mut remote.repositories {

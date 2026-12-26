@@ -441,7 +441,7 @@ fn the_options_of_a_session_nothing_knows_go_nowhere() {
 
 /// The machine `pc`.
 fn pc() -> Machine {
-    Machine::Host(HostId::new("pc"))
+    Machine::Host(crate::testing::host("pc"))
 }
 
 /// [`wanted`] on `pc`.
@@ -508,7 +508,7 @@ fn a_lost_host_drops_its_probes_and_closes_none() {
     };
 
     assert_eq!(
-        probes.host_lost(&HostId::new("pc")),
+        probes.host_lost(&crate::testing::host("pc")),
         [ProbeEffect::Dropped {
             session: session.clone()
         }]
@@ -516,5 +516,5 @@ fn a_lost_host_drops_its_probes_and_closes_none() {
 
     assert!(!probes.is_probe(session));
     assert!(probes.finds_models(&LOCAL, &backend("b")));
-    assert_eq!(probes.host_lost(&HostId::new("pc")), []);
+    assert_eq!(probes.host_lost(&crate::testing::host("pc")), []);
 }

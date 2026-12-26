@@ -172,6 +172,8 @@ pub enum EditTarget {
     Setting(&'static str),
     /// The backends and the default one.
     Backends,
+    /// The hosts.
+    Hosts,
     /// The check for updates.
     UpdateCheck,
 }
@@ -322,6 +324,7 @@ impl SettingsDialog {
             Err(problem) => match problem.at {
                 ProblemAt::Setting(key) => target == EditTarget::Setting(key),
                 ProblemAt::Backends => target == EditTarget::Backends,
+                ProblemAt::Hosts => target == EditTarget::Hosts,
                 ProblemAt::File => false,
             },
         }
@@ -489,7 +492,10 @@ impl SettingsDialog {
                 .iter_mut()
                 .find(|row| row.original() == Some(id))
                 .map(|row| &mut row.error),
-            ConfigEdit::Notify(_) | ConfigEdit::UpdateCheck(_) => None,
+            ConfigEdit::Notify(_)
+            | ConfigEdit::UpdateCheck(_)
+            | ConfigEdit::PutHost { .. }
+            | ConfigEdit::RemoveHost(_) => None,
         };
         match error {
             Some(error) => *error = Some(message),

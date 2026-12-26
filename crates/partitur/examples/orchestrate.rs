@@ -193,7 +193,7 @@ fn run(started: Instant) -> Result<(), BoxError> {
     );
     let ran = host.pair(data_dir.path()).and_then(|address| {
         say(started, format!("host {HOST} · paired"));
-        let root = MachinePath::new(Machine::Host(HostId::new(HOST)), project_dir.path());
+        let root = MachinePath::new(Machine::Host(HostId::try_from(HOST)?), project_dir.path());
         say_instructions(started, &StatePaths::under(&host.serves));
         let config = config_text(NO_AGENT, &[], toml::Table::new());
         orchestrate(
@@ -481,7 +481,7 @@ impl Host {
             }
         };
         Ok(HostAddress {
-            host: HostId::new(HOST),
+            host: HostId::try_from(HOST)?,
             address,
             certificate,
             identity: Arc::new(identity),

@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use partitur_backend_acp::ThinkingDisplay;
 use partitur_core::{
     AppliedConfig, BackendEntry, BackendId, ConfigFileError, ConfigProblem, ConfigSnapshot,
-    ConfigValues, Fingerprint, ProblemAt, Thinking,
+    ConfigValues, Fingerprint, HostEntry, HostId, ProblemAt, Thinking,
 };
 use partitur_store::toml_text::{fingerprint, syntax};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use super::file::parse;
-use super::{BackendConfig, Config, ConfigError, global_settings, listing, update_check};
+use super::{BackendConfig, Config, ConfigError, global_settings, hosts, listing, update_check};
 
 /// The snapshot of the file at `path` with the text `text`; `None` is a file that does not
 /// exist, which shows no backends and applies [`Config::builtin`].
@@ -52,6 +52,7 @@ pub fn snapshot(
                 default: None,
                 backends: Vec::new(),
                 unresolved: BTreeSet::new(),
+                hosts: Vec::new(),
             },
             applied: apply(&Config::builtin(), path).map_err(|error| problem(&error)),
         });
@@ -69,7 +70,8 @@ pub fn snapshot(
 }
 
 /// The problem `error` is to the settings dialog: an invalid setting lies at that setting; no
-/// backends, an unknown default and a missing one lie at the backends; everything else, such
+/// backends, an unknown default and a missing one lie at the backends; a host that cannot be used
+/// lies at the hosts, and the message names it; everything else, such
 /// as an unknown key or a value of the wrong type, at the file. The message leaves out the
 /// file's path: for a setting it is why the value is invalid, for a parse error the parser's
 /// message without the excerpt of the file.
@@ -92,6 +94,7 @@ pub fn problem(error: &ConfigError) -> ConfigProblem {
             ProblemAt::Backends,
             "the config file configures several backends but names no default".to_owned(),
         ),
+        ConfigError::Host { host, source, .. } => (ProblemAt::Hosts, format!("{host}: {source}")),
         ConfigError::Parse { source, .. } => (ProblemAt::File, source.message().to_owned()),
         ConfigError::Io { source, .. } => (ProblemAt::File, source.to_string()),
         ConfigError::CommandNotFound { .. } | ConfigError::NoDefault => {
@@ -110,10 +113,11 @@ fn apply(config: &Config, path: &Path) -> Result<AppliedConfig, ConfigError> {
         backends,
         default,
         update_check: update_check(config),
+        hosts: hosts(config, path)?,
     })
 }
 
-/// The values of the document `doc`: every key with the right type, the backends in id order
+/// The values of the document `doc`: every key with the right type, the backends and hosts in id order
 /// and those whose command `found` cannot find as unresolved.
 fn values(doc: &DocumentMut, found: &dyn Fn(&BackendConfig) -> bool) -> ConfigValues {
     let string = |key: &str| doc.get(key).and_then(Item::as_str).map(str::to_owned);
@@ -126,6 +130,19 @@ fn values(doc: &DocumentMut, found: &dyn Fn(&BackendConfig) -> bool) -> ConfigVa
                 .filter_map(|(name, item)| {
                     let id = BackendId::try_from(name).ok()?;
                     Some((id, backend(item.as_table_like()?)?))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let hosts: BTreeMap<HostId, HostEntry> = doc
+        .get("hosts")
+        .and_then(Item::as_table_like)
+        .map(|table| {
+            table
+                .iter()
+                .filter_map(|(name, item)| {
+                    let id = HostId::try_from(name).ok()?;
+                    Some((id, host(item.as_table_like()?)?))
                 })
                 .collect()
         })
@@ -145,7 +162,18 @@ fn values(doc: &DocumentMut, found: &dyn Fn(&BackendConfig) -> bool) -> ConfigVa
         default: string("default").and_then(|name| BackendId::try_from(name.as_str()).ok()),
         backends: backends.into_iter().collect(),
         unresolved,
+        hosts: hosts.into_iter().collect(),
     }
+}
+
+/// The host the table `table` spells, when it has a string `address`; its file opener only when that
+/// is a string.
+fn host(table: &dyn TableLike) -> Option<HostEntry> {
+    let string = |key: &str| table.get(key).and_then(Item::as_str).map(str::to_owned);
+    Some(HostEntry {
+        address: string("address")?,
+        file_opener: string("file_opener"),
+    })
 }
 
 /// The backend the table `table` spells, when it has a string `command`; its other keys only

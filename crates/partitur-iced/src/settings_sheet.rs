@@ -384,6 +384,7 @@ fn section_flagged(dialog: &SettingsDialog, section: Section) -> bool {
                     problem,
                     Some(
                         ProblemAt::File
+                            | ProblemAt::Hosts
                             | ProblemAt::Setting(
                                 "worktree_path"
                                     | "link_opener"
@@ -795,6 +796,7 @@ mod tests {
 
     fn values() -> ConfigValues {
         ConfigValues {
+            hosts: Vec::new(),
             worktree_path: None,
             link_opener: None,
             file_opener: None,
@@ -815,6 +817,7 @@ mod tests {
             fingerprint: Fingerprint(fingerprint),
             values: values(),
             applied: Ok(AppliedConfig {
+                hosts: Vec::new(),
                 global: SettingsLayer::default(),
                 backends,
                 default,

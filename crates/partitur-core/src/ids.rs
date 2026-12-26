@@ -127,10 +127,6 @@ string_id!(
     ConfigValueId
 );
 string_id!(
-    /// Names another machine that runs agents for this Partitur.
-    HostId
-);
-string_id!(
     /// Identifies one choice offered in a permission request.
     PermissionOptionId
 );
@@ -264,6 +260,74 @@ impl BackendId {
     }
 }
 
+/// Names another machine that runs agents for this Partitur, as the user calls it: 1 to 32 of the
+/// letters `A` to `Z` in either case, the digits, `-`, `_` and `.`.
+///
+/// The name stands in `config.toml`, in the tree and in messages. So deserializing one checks it
+/// too.
+///
+/// ```
+/// use partitur_core::{HostId, InvalidHostId};
+///
+/// let pc = HostId::try_from("home-pc")?;
+/// assert_eq!(pc.to_string(), "home-pc");
+/// assert_eq!(HostId::try_from("my pc"), Err(InvalidHostId));
+/// # Ok::<(), InvalidHostId>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct HostId(String);
+
+/// The rejection reason for a [`HostId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("a host is named with 1 to 32 letters, digits, '-', '_' and '.'")]
+pub struct InvalidHostId;
+
+/// The most characters the name of a host has.
+const MAX_HOST_NAME: usize = 32;
+
+impl HostId {
+    /// Returns the name as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<&str> for HostId {
+    type Error = InvalidHostId;
+
+    /// # Errors
+    ///
+    /// Returns [`InvalidHostId`] when `value` is not a name a host can have.
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::try_from(value.to_owned())
+    }
+}
+
+impl TryFrom<String> for HostId {
+    type Error = InvalidHostId;
+
+    /// # Errors
+    ///
+    /// Returns [`InvalidHostId`] when `value` is not a name a host can have.
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let fits = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+        // Every character that fits is one byte long.
+        if (1..=MAX_HOST_NAME).contains(&value.len()) && value.chars().all(fits) {
+            Ok(Self(value))
+        } else {
+            Err(InvalidHostId)
+        }
+    }
+}
+
+impl fmt::Display for HostId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl TryFrom<&str> for BackendId {
     type Error = InvalidBackendId;
 
@@ -319,6 +383,26 @@ mod tests {
     )]
 
     use super::*;
+
+    #[test]
+    fn a_host_name_follows_its_rule() {
+        let longest = "a".repeat(32);
+        for name in ["pc", "P", "0", "home-pc_2.local", &longest] {
+            assert_eq!(HostId::try_from(name).unwrap().as_str(), name);
+            let read: HostId = serde_json::from_value(name.into()).unwrap();
+            assert_eq!(read.to_string(), name);
+            assert_eq!(serde_json::to_value(&read).unwrap(), name);
+        }
+        let too_long = "a".repeat(33);
+        for name in [
+            "", " ", "my pc", "a/b", "a\\b", "a\nb", "bäro", "a:b", &too_long,
+        ] {
+            assert_eq!(HostId::try_from(name), Err(InvalidHostId), "{name:?}");
+            let read: Result<HostId, _> = serde_json::from_value(name.into());
+            let error = read.unwrap_err().to_string();
+            assert!(error.contains("1 to 32 letters"), "{error}");
+        }
+    }
 
     #[test]
     fn repository_ids_reject_empty_and_separators() {
@@ -405,7 +489,6 @@ mod tests {
         assert_eq!(ConfigId::new("model").to_string(), "model");
         assert_eq!(ConfigValueId::new("fast").to_string(), "fast");
         assert_eq!(PermissionOptionId::new("allow").to_string(), "allow");
-        assert_eq!(HostId::new("pc").to_string(), "pc");
         assert_eq!(BackendSessionId::new("s-1").as_str(), "s-1");
         assert_eq!(RepositoryId::try_from("api").unwrap().to_string(), "api");
     }

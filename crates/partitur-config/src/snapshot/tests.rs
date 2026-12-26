@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use partitur_core::testing::host;
 use partitur_core::{
-    BackendEntry, BackendId, BackendInfo, ConfigFileError, ConfigProblem, Fingerprint, ProblemAt,
-    Thinking,
+    BackendEntry, BackendId, BackendInfo, ConfigFileError, ConfigProblem, Fingerprint, HostEntry,
+    ProblemAt, Thinking,
 };
 
 use super::{fingerprint, problem, snapshot};
@@ -190,7 +191,7 @@ fn an_unknown_default_is_a_backends_problem() {
 #[test]
 fn no_backends_is_a_backends_problem() {
     assert_eq!(
-        problem_of("update_check = true\n"),
+        problem_of("[backends]\n"),
         ConfigProblem {
             at: ProblemAt::Backends,
             message: "the config file configures no backend".into(),
@@ -409,6 +410,51 @@ fn other_errors_are_file_problems_without_the_path() {
         ConfigProblem {
             at: ProblemAt::File,
             message: "the configuration names no default backend it configures".into(),
+        }
+    );
+}
+
+#[test]
+fn hosts_are_shown_and_apply() {
+    let text = "[hosts.server]\naddress = \"s\"\n\
+                [hosts.pc]\naddress = \"pc\"\nfile_opener = \"code\"\n";
+
+    let snap = snapshot(&path(), Some(text), &everywhere).unwrap();
+
+    let entry = |address: &str, file_opener: Option<&str>| HostEntry {
+        address: address.into(),
+        file_opener: file_opener.map(str::to_owned),
+    };
+    assert_eq!(
+        snap.values.hosts,
+        [
+            (host("pc"), entry("pc", Some("code"))),
+            (host("server"), entry("s", None)),
+        ]
+    );
+    let applied = snap.applied.unwrap();
+    let named: Vec<_> = applied.hosts.iter().map(|one| one.host.as_str()).collect();
+    assert_eq!(named, ["pc", "server"]);
+}
+
+#[test]
+fn a_wrong_host_lies_at_the_hosts() {
+    let text = "[hosts.a]\naddress = \"a b\"\n[hosts.pc]\naddress = \"pc\"\n\
+                [hosts.\"no name\"]\naddress = \"x\"\n[hosts.none]\n";
+    let snap = snapshot(&path(), Some(text), &everywhere).unwrap();
+    let named: Vec<_> = snap
+        .values
+        .hosts
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(named, ["a", "pc"]);
+
+    assert_eq!(
+        problem_of("[hosts.a]\naddress = \"a b\"\n"),
+        ConfigProblem {
+            at: ProblemAt::Hosts,
+            message: "a: its address is not a name or an IP address, with or without a port".into(),
         }
     );
 }

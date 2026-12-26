@@ -39,6 +39,7 @@ fn settings() -> Settings {
 
 fn applied(update_check: bool) -> AppliedConfig {
     AppliedConfig {
+        hosts: Vec::new(),
         global: layer("xdg-open"),
         backends: vec![backend("codex"), backend("gemini")],
         default: BackendId::try_from("gemini").unwrap(),
@@ -332,7 +333,7 @@ fn the_check_model_is_the_projects_else_the_global_one() {
 
 /// The machine `pc`.
 fn pc() -> Machine {
-    Machine::Host(HostId::new("pc"))
+    Machine::Host(crate::testing::host("pc"))
 }
 
 /// What `pc` offers: the backend `remote`, its home and its temporary folder.
@@ -348,7 +349,7 @@ fn pc_facts() -> HostFacts {
 #[test]
 fn each_machine_has_its_own_facts() {
     let mut settings = settings();
-    settings.host_connected(HostId::new("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("pc"), pc_facts());
 
     assert_eq!(settings.backends(&Machine::Local), &[backend("claude")]);
     assert_eq!(settings.backends(&pc()), &[backend("remote")]);
@@ -373,7 +374,7 @@ fn each_machine_has_its_own_facts() {
 #[test]
 fn a_host_offers_nothing_while_it_is_not_connected() {
     let mut settings = settings();
-    let mac = Machine::Host(HostId::new("mac"));
+    let mac = Machine::Host(crate::testing::host("mac"));
     let nothing = |settings: &Settings, machine: &Machine| {
         assert!(settings.backends(machine).is_empty());
         assert_eq!(settings.default_backend(machine), None);
@@ -383,22 +384,22 @@ fn a_host_offers_nothing_while_it_is_not_connected() {
     nothing(&settings, &pc());
     assert_eq!(
         settings.connected(&pc()),
-        Err(NotConnected(HostId::new("pc")))
+        Err(NotConnected(crate::testing::host("pc")))
     );
 
-    settings.host_connected(HostId::new("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("pc"), pc_facts());
     assert_eq!(settings.connected(&pc()), Ok(()));
     nothing(&settings, &mac);
     assert_eq!(
         settings.connected(&mac),
-        Err(NotConnected(HostId::new("mac")))
+        Err(NotConnected(crate::testing::host("mac")))
     );
 
-    settings.host_lost(&HostId::new("pc"));
+    settings.host_lost(&crate::testing::host("pc"));
     nothing(&settings, &pc());
     assert_eq!(
         settings.connected(&pc()),
-        Err(NotConnected(HostId::new("pc")))
+        Err(NotConnected(crate::testing::host("pc")))
     );
     assert_eq!(settings.connected(&Machine::Local), Ok(()));
 }
@@ -406,7 +407,7 @@ fn a_host_offers_nothing_while_it_is_not_connected() {
 #[test]
 fn a_changed_config_file_leaves_the_hosts_backends() {
     let mut settings = settings();
-    settings.host_connected(HostId::new("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("pc"), pc_facts());
 
     settings.apply(applied(true));
 
@@ -421,7 +422,7 @@ fn a_changed_config_file_leaves_the_hosts_backends() {
 #[test]
 fn the_rules_of_a_project_are_read_with_its_machines_backends() {
     let mut settings = settings();
-    settings.host_connected(HostId::new("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("pc"), pc_facts());
     let project = ProjectId::new();
     settings.set_project(
         project.clone(),

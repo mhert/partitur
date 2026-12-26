@@ -1,4 +1,4 @@
-//! Where a host is reached: the address the user types, and the way from there to a connection.
+//! The way from the address the user types to a connection.
 //!
 //! A [`NetAddress`] is a name or an IP address with a port. The name is looked up each time a
 //! connection is made, and it may lead to several addresses. [`Dialer`] tries them one after
@@ -17,15 +17,13 @@
 //! a runtime that a [`Dialer`] was used in has to be ended with `shutdown_background`.
 
 use std::collections::VecDeque;
-use std::fmt;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr};
-use std::num::NonZeroU16;
-use std::str::FromStr;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use partitur_core::NetAddress;
 use quinn::{ClientConfig, Connecting, Connection, ConnectionError, Endpoint};
 use thiserror::Error;
 use tokio::net::lookup_host;
@@ -33,87 +31,8 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::endpoint::{SERVER_NAME, laptop_endpoint, without_words};
 
-/// The port a host listens on, and is reached at, unless another one is named.
-pub const DEFAULT_PORT: u16 = 7411;
-
 /// How long an address has to answer while there are others to try.
 const EACH: Duration = Duration::from_secs(3);
-
-/// Where a host is reached: a name or an IP address, and a port, which is [`DEFAULT_PORT`] when it
-/// is left out. An IPv6 address with a port stands in brackets. `Display` gives what was typed.
-///
-/// ```
-/// use partitur_remote::{InvalidAddress, NetAddress};
-///
-/// let pc: NetAddress = "pc.fritz.box".parse()?;
-/// assert_eq!(pc.to_string(), "pc.fritz.box");
-/// assert!("[::1]:7000".parse::<NetAddress>().is_ok());
-///
-/// assert_eq!("http://pc".parse::<NetAddress>(), Err(InvalidAddress));
-/// # Ok::<(), InvalidAddress>(())
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NetAddress {
-    text: String,
-    /// The name or the IP address, without brackets.
-    host: String,
-    port: u16,
-}
-
-/// A text that is no [`NetAddress`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("not a name or an IP address, with or without a port")]
-pub struct InvalidAddress;
-
-impl FromStr for NetAddress {
-    type Err = InvalidAddress;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let (host, port) = split(text).ok_or(InvalidAddress)?;
-        Ok(Self {
-            text: text.to_owned(),
-            host: host.to_owned(),
-            port,
-        })
-    }
-}
-
-impl fmt::Display for NetAddress {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
-    }
-}
-
-/// The host and the port that `text` names.
-fn split(text: &str) -> Option<(&str, u16)> {
-    // Its colons are no sign of a port.
-    if text.parse::<Ipv6Addr>().is_ok() {
-        return Some((text, DEFAULT_PORT));
-    }
-    let (host, rest) = if let Some(bracketed) = text.strip_prefix('[') {
-        let (host, rest) = bracketed.split_once(']')?;
-        host.parse::<Ipv6Addr>().ok()?;
-        (host, rest)
-    } else {
-        let (host, rest) = text.split_at(text.find(':').unwrap_or(text.len()));
-        is_name(host).then_some((host, rest))?
-    };
-    if rest.is_empty() {
-        return Some((host, DEFAULT_PORT));
-    }
-    let port = rest.strip_prefix(':')?;
-    // Parsing alone would take a sign.
-    let digits = port.bytes().all(|byte| byte.is_ascii_digit());
-    let port: NonZeroU16 = digits.then(|| port.parse().ok())??;
-    Some((host, port.get()))
-}
-
-/// Whether `host` can be a name, which an IPv4 address looks like too. Whether there is a computer
-/// of that name, the look-up tells.
-fn is_name(host: &str) -> bool {
-    let fits = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | '.');
-    !host.is_empty() && host.chars().all(fits)
-}
 
 /// Why an address leads to no computer at all.
 #[derive(Debug, Error)]
@@ -195,8 +114,8 @@ impl Dialer {
 
     /// Finds out which addresses [`next`](Self::next) has to try.
     pub(crate) async fn look_up(&mut self) -> Result<(), Unreachable> {
-        let NetAddress { host, port, .. } = &self.address;
-        let found = timeout_at(self.deadline, (self.resolver)(host.clone(), *port)).await;
+        let (host, port) = (self.address.host(), self.address.port());
+        let found = timeout_at(self.deadline, (self.resolver)(host.to_owned(), port)).await;
         let found = match found.map_err(io::Error::from).flatten() {
             Ok(found) if found.is_empty() => {
                 Err(io::Error::new(io::ErrorKind::NotFound, "it has no address"))
@@ -256,52 +175,7 @@ impl Dialer {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
-
     use super::*;
-
-    #[test]
-    fn an_address_is_a_name_or_an_ip_with_or_without_a_port() {
-        for (text, host, port) in [
-            ("pc", "pc", 7411),
-            ("pc:7000", "pc", 7000),
-            ("pc.fritz.box", "pc.fritz.box", 7411),
-            ("my-pc_2:65535", "my-pc_2", 65535),
-            ("büro", "büro", 7411),
-            ("192.0.2.1", "192.0.2.1", 7411),
-            ("192.0.2.1:7000", "192.0.2.1", 7000),
-            ("::1", "::1", 7411),
-            ("[::1]", "::1", 7411),
-            ("[::1]:7000", "::1", 7000),
-        ] {
-            let address: NetAddress = text.parse().unwrap();
-
-            assert_eq!((address.host.as_str(), address.port), (host, port));
-            assert_eq!(address.to_string(), text);
-        }
-        for text in [
-            "",
-            "pc:",
-            "pc:0",
-            "pc:70000",
-            "pc:+7000",
-            "pc:7000:7000",
-            "a b",
-            " pc",
-            "http://pc",
-            ":7411",
-            "[pc]:7000",
-            "[::1",
-            "[::1]7000",
-            "[192.0.2.1]:7000",
-        ] {
-            assert_eq!(text.parse::<NetAddress>(), Err(InvalidAddress), "{text}");
-        }
-        assert_eq!(
-            InvalidAddress.to_string(),
-            "not a name or an IP address, with or without a port"
-        );
-    }
 
     #[test]
     fn a_silent_address_has_three_seconds_while_others_are_left() {

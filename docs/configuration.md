@@ -135,6 +135,36 @@ thinking = "summarized"
   ```
 - The old single `[backend]` block is no longer accepted; unknown keys are errors.
 
+### Hosts
+
+A host is another computer whose projects run there ([remote](remote.md)). The file names each
+host this computer is paired with:
+
+```toml
+[hosts.pc]
+address = "pc:7411"
+file_opener = "code --remote ssh-remote+pc -g {path}:{line}"
+```
+
+- Each key under `hosts` is a host's name: 1 to 32 letters, digits, `-`, `_` and `.`. Projects on
+  the host are kept under this name.
+- `address` is required: a name or an IP address, with a port or without one, which is then 7411.
+  An IPv6 address with a port is in brackets, as in `[fd00::7]:7411`.
+- `file_opener` is optional. It is the command *this* computer opens a file of that host with,
+  written like the [global one](#settings).
+
+On the host itself, the table `serve` says where `partitur serve` listens:
+
+```toml
+[serve]
+listen = "0.0.0.0:7411"
+```
+
+- `listen` is an IP address with a port; a name is refused.
+
+A Partitur older than these two tables refuses a file that has one of them, as it does with every
+unknown key.
+
 ## Window
 
 The toolbar is the window's title bar: drag its empty area to move the window, double-click

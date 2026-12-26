@@ -112,8 +112,28 @@
 //! update_check = false
 //! ```
 //!
-//! A name must be non-empty and contain no `/` or `\`. `command` is required; `default` may
-//! be left out when only one backend is configured.
+//! Every entry of the `hosts` table is another computer whose projects the app opens, once the two
+//! are paired. A name has 1 to 32 letters, digits, `-`, `_` and `.`. `address` is a name or an IP
+//! address, whose port is 7411 when it is left out; `file_opener` is the command this computer
+//! opens the host's files with, spelled as the global one:
+//!
+//! ```toml
+//! [hosts.pc]
+//! address = "pc:7411"
+//! file_opener = "code --remote ssh-remote+pc -g {path}:{line}"
+//! ```
+//!
+//! On such a host, `listen` in the table `serve` is the IP address and port `partitur serve`
+//! listens on, unless its command line names others:
+//!
+//! ```toml
+//! [serve]
+//! listen = "0.0.0.0:7411"
+//! ```
+//!
+//! The name of a backend must be non-empty and contain no `/` or `\`. `command` is required;
+//! `default` may be left out when only one backend is configured. A file without a `backends` table
+//! runs the built-in backend, as no file does; an empty one makes the file invalid.
 //!
 //! Backends are resolved on top of a process environment, such as the login shell's, each
 //! one's command looked up on its `PATH` and its `env` winning over it.
@@ -138,7 +158,10 @@ mod snapshot;
 pub use bundle::{BundledAdapter, bundled_adapter};
 pub use config_file::{ConfigSetup, DiskConfigFile};
 pub(crate) use edit::apply_edit;
-pub use file::{BackendConfig, Config, ConfigError, listing, parse, update_check};
+pub use file::{
+    BackendConfig, Config, ConfigError, HostError, HostTable, ServeTable, hosts, listing, parse,
+    update_check,
+};
 pub use lookup::Lookup;
 pub(crate) use lookup::process_lookup;
 pub(crate) use resolve::command_found;

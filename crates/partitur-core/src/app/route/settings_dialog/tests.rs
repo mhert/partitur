@@ -43,6 +43,7 @@ fn entry(command: &str) -> BackendEntry {
 /// What a file with only the `claude` backend holds.
 fn values() -> ConfigValues {
     ConfigValues {
+        hosts: Vec::new(),
         worktree_path: None,
         link_opener: None,
         file_opener: None,
@@ -97,6 +98,7 @@ fn applied(values: &ConfigValues) -> AppliedConfig {
         .clone()
         .unwrap_or_else(|| backends[0].id.clone());
     AppliedConfig {
+        hosts: Vec::new(),
         global,
         backends,
         default,

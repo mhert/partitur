@@ -8,7 +8,7 @@ use crate::app::reviews::REVIEWS_OFF_NOTE;
 use crate::app::test_support::{backend_id, project_at, stored_session};
 use crate::archive::Archived;
 use crate::backend::SentAttachment;
-use crate::ids::{HostId, SessionId};
+use crate::ids::SessionId;
 use crate::instructions::{InstructionChain, InstructionFile, InstructionScope};
 use crate::orchestrator::{child_block, preamble};
 use crate::review::ReviewMode;
@@ -523,7 +523,7 @@ fn a_session_on_a_host_that_is_not_connected_takes_no_prompt_attached_or_not() {
         let refusal = prompt_refusal(
             &session(true),
             attached,
-            || Err(NotConnected(HostId::new("pc"))),
+            || Err(NotConnected(crate::testing::host("pc"))),
             |_| panic!("not asked"),
             || panic!("not asked"),
         );

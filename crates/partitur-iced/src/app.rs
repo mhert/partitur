@@ -1630,6 +1630,7 @@ mod tests {
         let mut app = app_with_config_port(&port);
         app.open_settings();
         let values = ConfigValues {
+            hosts: Vec::new(),
             worktree_path: Some("../{name}".into()),
             link_opener: None,
             file_opener: None,

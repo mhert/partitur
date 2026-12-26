@@ -20,7 +20,7 @@ use crate::clock::SystemClock;
 use anyhow::Context;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use partitur_config::{
-    Config, ConfigError, ConfigSetup, DiskConfigFile, global_settings, update_check,
+    Config, ConfigError, ConfigSetup, DiskConfigFile, global_settings, hosts, update_check,
 };
 use partitur_core::{
     App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HostEvent, HtmlOffer,
@@ -206,6 +206,7 @@ fn connect(to: HostAddress, machine: &MachinePorts, sinks: &Sinks) -> anyhow::Re
 pub(crate) fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
     let loaded = Config::load(path).and_then(|config| {
         let layer = global_settings(&config, path)?;
+        hosts(&config, path)?;
         Ok((config, layer))
     });
     match loaded {
@@ -297,6 +298,20 @@ mod tests {
         assert_eq!(layer, SettingsLayer::default());
         assert!(
             matches!(error, Some(ConfigError::Setting { key: "notify", .. })),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_config_with_an_invalid_host_starts_on_the_builtin_one() {
+        let (_folder, path) =
+            file("[hosts.pc]\naddress = \"http://pc\"\n[backends.work]\ncommand = \"/bin/sh\"\n");
+
+        let (config, _, error) = load_config(&path);
+
+        assert_eq!(config, Config::builtin());
+        assert!(
+            matches!(&error, Some(ConfigError::Host { host, .. }) if host.as_str() == "pc"),
             "{error:?}"
         );
     }

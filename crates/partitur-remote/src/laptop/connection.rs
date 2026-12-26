@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use futures::FutureExt as _;
 use partitur_core::{
-    FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, SessionId, ToolCall, ToolNotes,
-    Version,
+    FilesEvent, HostEvent, HostFacts, HostId, HtmlOffer, Machine, NetAddress, SessionId, ToolCall,
+    ToolNotes, Version,
 };
 use quinn::{Connection, ConnectionError, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
@@ -32,7 +32,7 @@ use super::ended::{Ended, lost};
 use super::session::{LaneReply, run_lane, write_frames};
 use super::state::{Ending, Taken};
 use super::{Order, SharedState, Sinks, locked};
-use crate::address::{Dialer, Failed, NetAddress};
+use crate::address::{Dialer, Failed};
 use crate::endpoint::CLOSING_LIMIT;
 use crate::frame::{FrameError, MAX_ANSWER_TO, MAX_FACTS, MAX_MESSAGE, encode, read};
 use crate::hello::greet;

@@ -70,7 +70,7 @@ pub use config_file::{ConfigCall, ScriptedConfigFile};
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
 pub use notifier::{NotifierCall, RecordingNotifier};
-pub use paths::{TestPath, at, at_host, on_disk};
+pub use paths::{TestPath, at, at_host, host, on_disk};
 pub use project_settings_file::{ProjectSettingsCall, ScriptedProjectSettingsFile};
 pub use search::MemorySearch;
 pub use updates::RecordingUpdates;

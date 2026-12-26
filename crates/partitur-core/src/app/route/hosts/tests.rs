@@ -22,8 +22,8 @@ use crate::backend::{
 };
 use crate::host::NotConnected;
 use crate::ids::{
-    BackendId, BackendInfo, BackendSessionId, ConfigValueId, HostId, PermissionId,
-    PermissionOptionId, ProjectId, RequestId, SessionId, ToolCallId,
+    BackendId, BackendInfo, BackendSessionId, ConfigValueId, PermissionId, PermissionOptionId,
+    ProjectId, RequestId, SessionId, ToolCallId,
 };
 use crate::machine_path::{Machine, MachinePath};
 use crate::project::Project;
@@ -695,7 +695,7 @@ fn a_load_that_a_lost_host_cut_off_is_done_again_once_it_is_back() {
             lose_pc(&mut fixture.app);
             fixture.app.apply_event(failure).unwrap();
         } else {
-            let refusal = BackendError::NotConnected(NotConnected(HostId::new("pc")));
+            let refusal = BackendError::NotConnected(NotConnected(crate::testing::host("pc")));
             fixture.backend.fail_next_call_with(refusal);
             fixture.app.apply_event(failure).unwrap();
             lose_pc(&mut fixture.app);
