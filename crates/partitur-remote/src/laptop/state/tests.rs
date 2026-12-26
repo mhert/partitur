@@ -13,6 +13,7 @@ use partitur_core::{
 };
 
 use super::*;
+use crate::test_support::{capture_the_log, logged};
 
 const LOST: &str = "the connection to pc was lost";
 
@@ -389,6 +390,23 @@ fn an_answer_is_expected_once_for_each_open_request() {
     assert_eq!(state.lose(LOST).len(), 2);
     assert!(!state.expects(&git));
     assert!(!state.expects(&files));
+}
+
+#[test]
+fn only_an_answer_nobody_waits_for_is_logged() {
+    capture_the_log();
+    let mut state = HostState::new(HostId::new("pc-with-one-answer-too-many"));
+    let git = AnswerTo::Git(GitRequestId(1));
+    let lines = || logged("pc-with-one-answer-too-many");
+
+    state.asked_git(GitRequestId(1), GitAsk::Run);
+    assert!(state.expects(&git));
+    assert_eq!(lines(), [""; 0]);
+
+    assert!(!state.expects(&git));
+    let lines = lines();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("an answer nobody waits for is not read"));
 }
 
 #[test]
