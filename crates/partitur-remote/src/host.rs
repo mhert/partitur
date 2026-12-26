@@ -8,9 +8,10 @@
 //! at once, whatever it is doing.
 //!
 //! A connection is arriving until its laptop is greeted, and one to pair over until it ends. Only a
-//! few may arrive at the same time, each has a limited time for it and may send little meanwhile,
-//! and none is begun before the sender has shown that its address is its own. So whoever is not
-//! paired can keep others from arriving for a moment, but costs those who are connected nothing.
+//! few may arrive at the same time, and fewer still [from one sender](arriving). Each has a limited
+//! time for it and may send little meanwhile, and none is begun before the sender has shown that its
+//! address is its own. So whoever is not paired costs those who are connected nothing, and needs
+//! several addresses to keep others from arriving.
 //!
 //! Each laptop that was greeted gets a set of
 //! adapters of its own, [`HostPorts`], so two laptops see nothing of each other. The control
@@ -27,6 +28,7 @@
 //! When the connection ends, for whatever reason, its tasks are ended first and then its
 //! adapters are dropped, which ends the agents. Nothing is kept for a laptop that comes back.
 
+mod arriving;
 mod ended;
 mod pairing;
 mod session;
@@ -50,7 +52,7 @@ use partitur_core::{
 };
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{self, JoinSet, spawn_blocking};
 use tokio::time::{Instant, timeout, timeout_at};
 
@@ -64,6 +66,7 @@ use crate::frame::{FrameError, MAX_ANSWER_TO, MAX_FACTS, MAX_MESSAGE, encode, re
 use crate::hello::greet;
 use crate::identity::{Certificate, Identity};
 use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
+use arriving::{Place, Places};
 use ended::Ended;
 pub use pairing::{PairingRecords, RecordsError};
 use session::HostedSession;
@@ -126,6 +129,8 @@ struct Limits {
     hello: Duration,
     /// How many laptops may be on their way to that at the same time.
     arriving: usize,
+    /// How many of them may come from one sender.
+    of_one_sender: usize,
     /// The most bytes an answer of git or of the files may have.
     answer: u32,
 }
@@ -135,6 +140,7 @@ impl Default for Limits {
         Self {
             hello: Duration::from_secs(10),
             arriving: 16,
+            of_one_sender: 4,
             answer: MAX_MESSAGE,
         }
     }
@@ -252,7 +258,7 @@ impl Drop for Server {
 /// every connection has ended and the laptops had [`CLOSING_LIMIT`] to hear of it.
 async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Receiver<()>) {
     let mut connections = JoinSet::new();
-    let places = Arc::new(Semaphore::new(host.limits.arriving));
+    let places = Places::new(host.limits.arriving, host.limits.of_one_sender);
     loop {
         tokio::select! {
             _ = &mut stopped => break,
@@ -273,14 +279,14 @@ async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Recei
 }
 
 /// `incoming` and the place among the arriving that it holds. `None` when it was sent back to show
-/// that its address is its own, or away because no place is free.
-fn admit(incoming: Incoming, places: &Arc<Semaphore>) -> Option<(Incoming, OwnedSemaphorePermit)> {
+/// that its address is its own, or away because no place is free for its sender.
+fn admit(incoming: Incoming, places: &Places) -> Option<(Incoming, Place)> {
     if !incoming.remote_address_validated() {
         // It can always be sent back then.
         let _ = incoming.retry();
         return None;
     }
-    let Ok(place) = Arc::clone(places).try_acquire_owned() else {
+    let Some(place) = places.take(incoming.remote_address().ip()) else {
         incoming.refuse();
         return None;
     };
@@ -289,7 +295,7 @@ fn admit(incoming: Incoming, places: &Arc<Semaphore>) -> Option<(Incoming, Owned
 
 /// Finishes the handshake of one laptop and serves it until its connection ends. It holds its
 /// `place` among the arriving until it has said hello, or to the end when it came to pair.
-async fn serve(incoming: Incoming, place: OwnedSemaphorePermit, host: Arc<Host>) {
+async fn serve(incoming: Incoming, place: Place, host: Arc<Host>) {
     let laptop = incoming.remote_address();
     let deadline = Instant::now() + host.limits.hello;
     let connected = timeout_at(deadline, incoming).await;
@@ -311,12 +317,7 @@ async fn serve(incoming: Incoming, place: OwnedSemaphorePermit, host: Arc<Host>)
 
 /// Serves the laptop at the other end of `connection`, if it is paired, until the connection ends.
 /// It has until `deadline` to say hello, and gives up its `place` then.
-async fn work(
-    connection: Connection,
-    place: OwnedSemaphorePermit,
-    deadline: Instant,
-    host: &Arc<Host>,
-) {
+async fn work(connection: Connection, place: Place, deadline: Instant, host: &Arc<Host>) {
     let laptop = peer_certificate(&connection);
     let Some(mut paired) = laptop.and_then(|laptop| Paired::known(&host.access, laptop)) else {
         // Before anything else is said, the version included.

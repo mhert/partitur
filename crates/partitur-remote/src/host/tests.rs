@@ -905,12 +905,13 @@ async fn a_silent_laptop_is_not_waited_for() {
 }
 
 #[test]
-fn a_hello_has_ten_seconds_an_answer_256_mib_and_16_may_arrive() {
+fn a_hello_has_ten_seconds_an_answer_256_mib_and_16_may_arrive_4_from_one_sender() {
     let limits = Limits::default();
 
     assert_eq!(limits.hello, Duration::from_secs(10));
     assert_eq!(limits.answer, 256 * 1024 * 1024);
     assert_eq!(limits.arriving, 16);
+    assert_eq!(limits.of_one_sender, 4);
 }
 
 #[tokio::test]
@@ -1307,7 +1308,7 @@ async fn a_laptop_unpaired_before_its_hello_learns_nothing() {
             Ok(ports().0)
         }),
     });
-    let place = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+    let place = Places::new(1, 1).take(host.remote_address().ip()).unwrap();
     let deadline = Instant::now() + Limits::default().hello;
     let mut work = pin!(work(host, place, deadline, &serving));
     // It knows the laptop and waits for the hello, which cannot have come.
@@ -1543,6 +1544,8 @@ async fn another_protocol_is_refused() {
 async fn strangers_do_not_fill_the_host() {
     let mut host = TestHost::with_limits(Limits {
         hello: Duration::from_secs(3600),
+        // All of them come from this computer.
+        of_one_sender: 16,
         ..Limits::default()
     });
     let (connected, _control, side) = host.greeted().await;
@@ -1570,6 +1573,28 @@ async fn strangers_do_not_fill_the_host() {
     silent[0].greet(VERSION).await.unwrap();
     silent.push(arrives(&host).await);
     silent[1].connection.close(0u8.into(), b"");
+    arrives(&host).await;
+}
+
+#[tokio::test]
+async fn one_sender_does_not_take_every_place() {
+    let host = TestHost::with_limits(Limits {
+        hello: Duration::from_secs(3600),
+        ..Limits::default()
+    });
+    let mut silent = Vec::new();
+    for _ in 0..4 {
+        silent.push(host.connect().await);
+    }
+
+    let refused = ended(TestLaptop::connect(host.server.address(), &host.keys).await).await;
+
+    assert!(
+        matches!(&refused, ConnectionError::ConnectionClosed(close)
+            if close.error_code == TransportErrorCode::CONNECTION_REFUSED),
+        "{refused:?}"
+    );
+    drop(silent.pop());
     arrives(&host).await;
 }
 
