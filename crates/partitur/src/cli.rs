@@ -529,6 +529,7 @@ mod tests {
         for (words, named) in [
             (&["--listen"][..], "--listen"),
             (&["127.0.0.1:0"], "127.0.0.1:0"),
+            (&["--address", "127.0.0.1:0"], "--address"),
             (&["--listen", "127.0.0.1:0", "--listen"], "--listen"),
         ] {
             let error = serve(words).unwrap_err().to_string();
