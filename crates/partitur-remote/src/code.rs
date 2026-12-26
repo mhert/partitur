@@ -142,12 +142,12 @@ pub(crate) struct Binding {
     pub(crate) host: Fingerprint,
 }
 
-/// Who made a proof.
+/// One of the two ends of a connection.
 #[derive(Clone, Copy)]
 pub(crate) enum Side {
-    /// The computer the code was typed on.
+    /// The computer with the window, on which the code was typed.
     Laptop,
-    /// The computer that showed the code.
+    /// The computer the agents run on, which showed the code.
     Host,
 }
 

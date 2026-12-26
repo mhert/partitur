@@ -1,7 +1,8 @@
 //! How a message goes over a stream: a `u32` big-endian length, then that many bytes of JSON.
 //!
 //! Both ends name the most bytes a message may have, [`MAX_HELLO`] while they greet each other,
-//! [`MAX_MESSAGE`] after that and [`MAX_PAIRING`] while they pair. A longer one is not encoded, and
+//! [`MAX_FACTS`] for what the host offers, [`MAX_ANSWER_TO`] for the request an answer is of,
+//! [`MAX_PAIRING`] while they pair and [`MAX_MESSAGE`] for all else. A longer one is not encoded, and
 //! its length alone is enough to refuse it. Reading takes memory only as the bytes of a message
 //! arrive.
 
@@ -17,6 +18,12 @@ pub(crate) const MAX_MESSAGE: u32 = 256 * 1024 * 1024;
 
 /// The most bytes of JSON a message may have during the hello.
 pub(crate) const MAX_HELLO: u32 = 64 * 1024;
+
+/// The most bytes of JSON of what a host offers.
+pub(crate) const MAX_FACTS: u32 = 1024 * 1024;
+
+/// The most bytes of JSON of the message that says which request an answer is of.
+pub(crate) const MAX_ANSWER_TO: u32 = 1024;
 
 /// The most bytes of JSON a message may have when two sides pair, which do not know each other yet.
 pub(crate) const MAX_PAIRING: u32 = 1024;
@@ -135,9 +142,11 @@ mod tests {
     }
 
     #[test]
-    fn a_message_has_at_most_256_mib_a_hello_64_kib_and_one_that_pairs_1_kib() {
+    fn each_kind_of_message_has_its_limit() {
         assert_eq!(MAX_MESSAGE, 268_435_456);
         assert_eq!(MAX_HELLO, 65_536);
+        assert_eq!(MAX_FACTS, 1_048_576);
+        assert_eq!(MAX_ANSWER_TO, 1024);
         assert_eq!(MAX_PAIRING, 1024);
     }
 

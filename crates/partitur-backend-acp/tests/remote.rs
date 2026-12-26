@@ -14,8 +14,8 @@ use futures::channel::mpsc::{TryRecvError, UnboundedReceiver, unbounded};
 use partitur_backend_acp::{AcpBackend, AcpConfig, AcpError, ThinkingDisplay};
 use partitur_core::testing::{MemoryFiles, MemoryGit, at_host};
 use partitur_core::{
-    AgentUpdate, Backend, BackendEvent, BackendId, HostEvent, HostFacts, HostId, HtmlOffer,
-    ModuleEvent, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId,
+    AgentUpdate, Backend, BackendEvent, BackendId, BackendInfo, HostEvent, HostFacts, HostId,
+    HtmlOffer, ModuleEvent, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId,
     SessionSetup, StopReason, SuperpowersV7Event, ToolContent, ToolNotes, ToolRole, ToolStatus,
 };
 use partitur_mcp::ToolServer;
@@ -79,7 +79,11 @@ fn ports(agent: AcpConfig) -> Result<HostPorts, AcpError> {
         facts: HostFacts {
             home: None,
             temp_dirs: Vec::new(),
-            backends: Vec::new(),
+            backends: vec![BackendInfo {
+                id: claude(),
+                name: "claude".into(),
+                command: "fake".into(),
+            }],
             default: claude(),
         },
         backend_events,

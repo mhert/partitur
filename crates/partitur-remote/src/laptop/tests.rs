@@ -16,9 +16,9 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::endpoint::{NOT_PAIRED, listening_with, server_endpoint, server_tls};
-use crate::frame::{MAX_HELLO, MAX_MESSAGE, encode};
+use crate::frame::{MAX_ANSWER_TO, MAX_HELLO, MAX_MESSAGE, encode};
 use crate::hello::greet;
-use crate::message::{Answer, CallId, Facts, Hello, Lane, SessionReport};
+use crate::message::{Answer, AnswerTo, CallId, Facts, Hello, Lane, SessionReport};
 use crate::test_support::{
     HangingLookUp, Held, Keys, Side, Stream, TestHost, Told, VERSION, accepted, claude, created,
     drained, facts, hosting, leading_to, next, pair, sinks, typed, until, within, without_its_key,
@@ -283,9 +283,18 @@ async fn opening(lane: &mut Stream) -> OpeningId {
 }
 
 async fn send_answer(connection: &Connection, answer: &Answer) {
+    send_answer_as(connection, &answer.to(), answer).await;
+}
+
+/// Sends `answer` as that to the request `to`.
+async fn send_answer_as(connection: &Connection, to: &AnswerTo, answer: &Answer) {
     let mut stream = connection.open_uni().await.unwrap();
-    let frame = encode(answer, MAX_MESSAGE).unwrap();
-    within(stream.write_all(&frame)).await.unwrap();
+    let to = encode(to, MAX_ANSWER_TO).unwrap();
+    let answer = encode(answer, MAX_MESSAGE).unwrap();
+    // At once, since the laptop may stop the stream after the first message.
+    within(stream.write_all(&[to, answer].concat()))
+        .await
+        .unwrap();
     stream.finish().unwrap();
 }
 
@@ -966,6 +975,97 @@ async fn a_host_that_names_another_session_changes_nothing() {
 }
 
 #[tokio::test]
+async fn an_answer_nobody_asked_for_is_not_read() {
+    let host = ScriptedHost::listen();
+    let (mut window, connection, _control) = host.connected(Setup::default()).await;
+    let commit = |request| {
+        Answer::Git(GitEvent::Answered {
+            request: GitRequestId(request),
+            answers: vec![Ok(GitAnswer::Commit("abc".into()))],
+        })
+    };
+    window.head(1).unwrap();
+    send_answer(&connection, &commit(1)).await;
+    let answered = next(&mut window.git).await;
+    assert_eq!(Answer::Git(answered), commit(1));
+    window.read(2);
+
+    for to in [
+        AnswerTo::Git(GitRequestId(9)),
+        AnswerTo::Files(FilesRequestId(9)),
+        // One that was answered already, and one that is of the files.
+        AnswerTo::Git(GitRequestId(1)),
+        AnswerTo::Git(GitRequestId(2)),
+    ] {
+        let mut stream = connection.open_uni().await.unwrap();
+        let frame = encode(&to, MAX_ANSWER_TO).unwrap();
+        within(stream.write_all(&frame)).await.unwrap();
+
+        let stopped = within(stream.stopped()).await.unwrap();
+        assert_eq!(stopped, Some(0u8.into()), "{to:?}");
+    }
+
+    window.head(3).unwrap();
+    send_answer(&connection, &commit(3)).await;
+    let answered = next(&mut window.git).await;
+    assert_eq!(Answer::Git(answered), commit(3));
+}
+
+/// Even of a request that is open only one answer is read, however the first one goes on.
+#[tokio::test]
+async fn a_second_answer_to_one_request_is_not_read() {
+    let host = ScriptedHost::listen();
+    let (window, connection, _control) = host.connected(Setup::default()).await;
+    window.head(1).unwrap();
+    let frame = encode(&AnswerTo::Git(GitRequestId(1)), MAX_ANSWER_TO).unwrap();
+
+    let mut streams = Vec::new();
+    for _ in 0..2 {
+        let mut stream = connection.open_uni().await.unwrap();
+        within(stream.write_all(&frame)).await.unwrap();
+        streams.push(stream);
+    }
+
+    // Whichever is read first is the answer.
+    let stopped = streams.iter().map(|stream| Box::pin(stream.stopped()));
+    let (stopped, _, others) = within(futures::future::select_all(stopped)).await;
+    assert_eq!(stopped.unwrap(), Some(0u8.into()));
+    assert_eq!(others.len(), 1);
+    let other = futures::future::join_all(others);
+    let other = tokio::time::timeout(Duration::from_millis(50), other).await;
+    assert!(other.is_err(), "both were stopped");
+}
+
+#[tokio::test]
+async fn facts_that_do_not_hold_end_the_connection() {
+    let without_its_default = HostFacts {
+        default: BackendId::try_from("codex").unwrap(),
+        ..facts()
+    };
+    let without_its_default = encode(&Facts(without_its_default), MAX_MESSAGE).unwrap();
+    for (frame, why) in [
+        (
+            without_its_default,
+            "the host offers no agent of the name of its default one",
+        ),
+        (
+            1_048_577_u32.to_be_bytes().to_vec(),
+            "a message of 1048577 bytes is over the limit of 1048576",
+        ),
+    ] {
+        let host = ScriptedHost::listen();
+        let mut window = host.connect(Setup::default());
+        let (connection, mut control) = host.accept().await;
+        greeted(&mut control).await;
+
+        within(control.send.write_all(&frame)).await.unwrap();
+
+        assert_eq!(window.lost().await, format!("cannot connect to pc: {why}"));
+        within(connection.closed()).await;
+    }
+}
+
+#[tokio::test]
 async fn an_answer_has_as_many_parts_as_its_request() {
     let host = ScriptedHost::listen();
     let (mut window, connection, _control) = host.connected(Setup::default()).await;
@@ -1572,6 +1672,7 @@ enum Fault {
     EndsALane,
     SendsAnUnknownReport,
     AnswersNothing,
+    AnswersAnotherRequest,
 }
 
 #[tokio::test]
@@ -1587,6 +1688,10 @@ async fn a_host_that_breaks_the_rules_is_lost() {
         (Fault::EndsALane, NO_MESSAGE),
         (Fault::SendsAnUnknownReport, UNREADABLE),
         (Fault::AnswersNothing, NO_MESSAGE),
+        (
+            Fault::AnswersAnotherRequest,
+            "the host sent another answer than it announced",
+        ),
     ] {
         let host = ScriptedHost::listen();
         let (mut window, connection, mut control) = host.connected(Setup::default()).await;
@@ -1603,6 +1708,16 @@ async fn a_host_that_breaks_the_rules_is_lost() {
             Fault::AnswersNothing => {
                 let mut stream = connection.open_uni().await.unwrap();
                 stream.finish().unwrap();
+            }
+            Fault::AnswersAnotherRequest => {
+                for request in [1, 2] {
+                    window.head(request).unwrap();
+                }
+                let answer = Answer::Git(GitEvent::Answered {
+                    request: GitRequestId(2),
+                    answers: vec![Ok(GitAnswer::Commit("abc".into()))],
+                });
+                send_answer_as(&connection, &AnswerTo::Git(GitRequestId(1)), &answer).await;
             }
         }
 

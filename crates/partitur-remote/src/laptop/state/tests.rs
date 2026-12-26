@@ -7,8 +7,9 @@
 
 use partitur_core::testing::at;
 use partitur_core::{
-    BackendId, BackendSessionId, Diff, PeerTool, PictureBytes, ProjectId, ProjectListing,
-    ProjectSettings, PromptContent, RepoInfo, SessionSetup, ToolRole,
+    BackendId, BackendSessionId, Diff, ModuleEvent, PeerTool, PictureBytes, ProjectId,
+    ProjectListing, ProjectSettings, PromptContent, Question, QuestionOption, RepoInfo,
+    SessionSetup, SuperpowersV7Event, ToolRole,
 };
 
 use super::*;
@@ -231,6 +232,40 @@ fn a_report_of_a_session_that_was_never_opened_is_dropped() {
     assert!(!state.is_live(&session));
 }
 
+/// Whatever else a tool does, the app does it, and is asked with a call.
+#[test]
+fn a_report_of_a_tool_that_needs_the_app_is_dropped() {
+    let session = SessionId::new();
+    let mut state = connected();
+    state.begin_live(&session, 1);
+    let reported = |tool| BackendEvent::ToolReported {
+        session: session.clone(),
+        tool,
+    };
+    let question = |labels: &[&str]| {
+        PartiturTool::AskUser(Question {
+            text: "Which one?".into(),
+            options: labels
+                .iter()
+                .map(|&label| QuestionOption {
+                    label: label.into(),
+                    description: None,
+                })
+                .collect(),
+        })
+    };
+
+    // The host refuses the second itself, so it does not report it either.
+    for dropped in [list_sessions(), question(&["only one"])] {
+        assert!(!state.passes(&session, reported(dropped)));
+    }
+
+    let event = ModuleEvent::from(SuperpowersV7Event::StartBrainstorming);
+    for told in [PartiturTool::Workflow(event), question(&["a", "b"])] {
+        assert!(state.passes(&session, reported(told)));
+    }
+}
+
 #[test]
 fn a_call_waits_for_one_answer() {
     let session = SessionId::new();
@@ -329,6 +364,31 @@ fn a_request_is_answered_once() {
     assert_eq!(state.answered(answer.clone()), Some(answer.clone()));
     assert_eq!(state.answered(answer), None);
     assert_eq!(state.lose(LOST), []);
+}
+
+#[test]
+fn an_answer_is_expected_once_for_each_open_request() {
+    let (git, files) = (
+        AnswerTo::Git(GitRequestId(1)),
+        AnswerTo::Files(FilesRequestId(1)),
+    );
+    let mut state = connected();
+    assert!(!state.expects(&git));
+
+    state.asked_git(GitRequestId(1), GitAsk::Run);
+    // The same number is no request of the files.
+    assert!(!state.expects(&files));
+    assert!(state.expects(&git));
+    assert!(!state.expects(&git));
+
+    state.asked_files(FilesRequestId(1), Vec::new());
+    assert!(state.expects(&files));
+    assert!(!state.expects(&files));
+
+    // One that is only announced is open all the same.
+    assert_eq!(state.lose(LOST).len(), 2);
+    assert!(!state.expects(&git));
+    assert!(!state.expects(&files));
 }
 
 #[test]

@@ -34,7 +34,7 @@ use super::state::{Ending, Taken};
 use super::{Order, SharedState, Sinks, locked};
 use crate::address::{Dialer, Failed, NetAddress};
 use crate::endpoint::CLOSING_LIMIT;
-use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
+use crate::frame::{FrameError, MAX_ANSWER_TO, MAX_FACTS, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
 use crate::message::{Answer, Facts, SessionCommand, SessionReport, ToHost};
 use crate::reason::reason;
@@ -155,7 +155,10 @@ impl Connector {
     ) -> Result<(SendStream, RecvStream, HostFacts), Ended> {
         let (mut to_host, mut from_host) = connection.open_bi().await?;
         greet(&mut to_host, &mut from_host, &self.version).await?;
-        let Facts(facts) = next(&mut from_host).await?;
+        let Facts(facts) = next_within(&mut from_host, MAX_FACTS).await?;
+        if !facts.backends.iter().any(|agent| agent.id == facts.default) {
+            return Err(Ended::NoDefaultAgent);
+        }
         Ok((to_host, from_host, facts))
     }
 
@@ -343,7 +346,8 @@ impl<'a> Link<'a> {
                     Ok(())
                 }
                 stream = self.connection.accept_uni() => stream.map_err(Ended::Gone).map(|from| {
-                    self.tasks.spawn(read_answer(from, self.pass_on.clone()));
+                    let state = Arc::clone(&self.connector.state);
+                    self.tasks.spawn(read_answer(from, state, self.pass_on.clone()));
                 }),
                 Some(done) = self.tasks.join_next() => {
                     done.unwrap_or_else(|error| Err(error.into()))
@@ -462,7 +466,12 @@ impl<'a> Link<'a> {
 
 /// The next message of `from`.
 pub(super) async fn next<T: DeserializeOwned>(from: &mut RecvStream) -> Result<T, Ended> {
-    read(from, MAX_MESSAGE).await?.ok_or(Ended::StreamFinished)
+    next_within(from, MAX_MESSAGE).await
+}
+
+/// The next message of `from`, which has at most `limit` bytes.
+async fn next_within<T: DeserializeOwned>(from: &mut RecvStream, limit: u32) -> Result<T, Ended> {
+    read(from, limit).await?.ok_or(Ended::StreamFinished)
 }
 
 pub(super) async fn write(to: &mut SendStream, frame: &[u8]) -> Result<(), Ended> {
@@ -477,13 +486,27 @@ pub(super) async fn pass_on(to: &mpsc::Sender<Received>, received: Received) {
 
 /// Waits for the end of the control stream. The host says nothing on it after its facts.
 async fn watch_control(mut from: RecvStream) -> Result<(), Ended> {
-    let Facts(_) = next(&mut from).await?;
+    let Facts(_) = next_within(&mut from, MAX_FACTS).await?;
     Err(Ended::FactsAgain)
 }
 
-/// Passes on the answer that comes alone on the stream `from`.
-async fn read_answer(mut from: RecvStream, to: mpsc::Sender<Received>) -> Result<(), Ended> {
-    let answer = next(&mut from).await?;
+/// Passes on the answer that the stream `from` brings. One that nothing in `state` waits for is
+/// not read, so that a host cannot fill the memory with what it was not asked.
+async fn read_answer(
+    mut from: RecvStream,
+    state: SharedState,
+    to: mpsc::Sender<Received>,
+) -> Result<(), Ended> {
+    let request = next_within(&mut from, MAX_ANSWER_TO).await?;
+    if !locked(&state).expects(&request) {
+        // Fails only when the stream is over already.
+        let _ = from.stop(0u8.into());
+        return Ok(());
+    }
+    let answer: Answer = next(&mut from).await?;
+    if answer.to() != request {
+        return Err(Ended::OtherAnswer);
+    }
     pass_on(&to, Received::Answer(answer)).await;
     Ok(())
 }

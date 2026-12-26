@@ -8,12 +8,14 @@ use std::cmp::Ordering;
 use partitur_core::{HostId, Version};
 use quinn::{ConnectionError, RecvStream, SendStream};
 use thiserror::Error;
+use tokio::time::timeout;
 
+use crate::endpoint::CLOSING_LIMIT;
 use crate::frame::{self, FrameError, MAX_HELLO, encode};
 use crate::message::Hello;
 
-/// The most characters of the host's version that the user is told. A version may have a
-/// pre-release and a build part of any length.
+/// The most characters of the other side's version that anybody is told. A version may have a
+/// pre-release and a build part of any length, and one that is none is any text.
 const MAX_VERSION: usize = 100;
 
 /// Why two sides did not greet each other.
@@ -27,7 +29,8 @@ pub(crate) enum HelloError {
         /// The version of the other side.
         theirs: Version,
     },
-    /// The other side's hello names no version.
+    /// The other side's hello names no version. Of what it names instead these are the first
+    /// [`MAX_VERSION`] characters.
     #[error("the other side runs a Partitur of the unreadable version {0:?}")]
     UnreadableVersion(String),
     /// A hello could not be sent or read.
@@ -44,9 +47,10 @@ pub(crate) enum HelloError {
 /// Tells the other side `version`, reads its version and compares the two. The streams stay
 /// open when the versions are equal, and carry what comes after the hello.
 ///
-/// When they are not, this returns only once the other side has this side's hello or is gone, so
-/// that a caller that then closes the connection does not keep the other side from naming both
-/// versions. It sets no time limit of its own.
+/// When the two sides do not greet each other, this returns only once the other side has this side's
+/// hello or is gone, so that a caller that then closes the connection does not keep the other side
+/// from naming both versions. It waits for that for [`CLOSING_LIMIT`] at most, and sets no other
+/// limit of its own.
 ///
 /// # Errors
 ///
@@ -66,23 +70,26 @@ pub(crate) async fn greet(
     send.write_all(&ours)
         .await
         .map_err(|error| stream_failed(FrameError::Io(error.into())))?;
-    let theirs = frame::read(recv, MAX_HELLO)
-        .await
-        .map_err(stream_failed)?
-        .ok_or(HelloError::Ended)?;
-    let compared = compare(version, theirs);
-    if compared.is_err() {
+    let greeted = heard(recv, version).await;
+    if greeted.is_err() {
         // Either fails only when the stream or the connection is gone, and then nothing is left
         // to wait for.
         let _ = send.finish();
-        let _ = send.stopped().await;
+        let _ = timeout(CLOSING_LIMIT, send.stopped()).await;
     }
-    compared
+    greeted
 }
 
-fn compare(ours: &Version, theirs: Hello) -> Result<(), HelloError> {
+/// Reads the other side's hello and compares its version with `ours`.
+async fn heard(recv: &mut RecvStream, ours: &Version) -> Result<(), HelloError> {
+    let theirs = frame::read(recv, MAX_HELLO).await.map_err(stream_failed)?;
+    compare(ours, &theirs.ok_or(HelloError::Ended)?)
+}
+
+fn compare(ours: &Version, theirs: &Hello) -> Result<(), HelloError> {
     let Ok(theirs) = Version::parse(&theirs.version) else {
-        return Err(HelloError::UnreadableVersion(theirs.version));
+        let shown = theirs.version.chars().take(MAX_VERSION).collect();
+        return Err(HelloError::UnreadableVersion(shown));
     };
     if *ours == theirs {
         Ok(())
@@ -125,8 +132,15 @@ pub(crate) fn versions_differ(host: &HostId, ours: &Version, theirs: &Version) -
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use tokio::sync::oneshot;
+    use tokio::time::Instant;
+
     use super::*;
-    use crate::test_support::{Pair, accepted, pair, within};
+    use crate::endpoint::{SERVER_NAME, server_endpoint};
+    use crate::test_support::{Keys, Pair, accepted, client_endpoint, hosting, pair, within};
 
     fn version(text: &str) -> Version {
         text.parse().unwrap()
@@ -170,6 +184,96 @@ mod tests {
         let (result, _streams) =
             within(async { tokio::join!(greet(&mut send, &mut recv, &ours), host) }).await;
         result.unwrap_err()
+    }
+
+    /// A host that sends what it was given for a hello and then stands still with all its thread
+    /// does, so it does not even say that anything of the laptop's arrived.
+    struct Unmoved {
+        address: SocketAddr,
+        keys: Keys,
+        /// Resolves when the laptop has what was sent.
+        still: oneshot::Receiver<()>,
+        /// Dropping it lets the thread end.
+        _go_on: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Unmoved {
+        async fn sending(hello: Vec<u8>) -> Self {
+            let (hosting, keys) = hosting();
+            let (listening, address) = oneshot::channel();
+            let (stands_still, still) = oneshot::channel();
+            let (go_on, gone) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    let host =
+                        server_endpoint(hosting.listen, &hosting.identity, hosting.access).unwrap();
+                    listening.send(host.local_addr().unwrap()).unwrap();
+                    let connection = host.accept().await.unwrap().await.unwrap();
+                    let (mut send, _recv) = connection.accept_bi().await.unwrap();
+                    send.write_all(&hello).await.unwrap();
+                    send.finish().unwrap();
+                    send.stopped().await.unwrap();
+                    stands_still.send(()).unwrap();
+                    // Blocks the thread, which is the point. It fails when the test is done.
+                    let _ = gone.recv();
+                });
+            });
+            Self {
+                address: within(address).await.unwrap(),
+                keys,
+                still,
+                _go_on: go_on,
+            }
+        }
+
+        /// What greeting it gives a laptop of version 0.9.0, and how long that took.
+        async fn greeted(self) -> (HelloError, Duration) {
+            let endpoint = client_endpoint(self.address, &self.keys.host, &self.keys.laptop);
+            let laptop = endpoint.connect(self.address, SERVER_NAME).unwrap();
+            let laptop = within(laptop).await.unwrap();
+            let (mut send, mut recv) = laptop.open_bi().await.unwrap();
+            // The host hears of the stream only with something on it.
+            send.write_all(&[0]).await.unwrap();
+            within(self.still).await.unwrap();
+
+            let begun = Instant::now();
+            let greeted = within(greet(&mut send, &mut recv, &version("0.9.0"))).await;
+            (greeted.unwrap_err(), begun.elapsed())
+        }
+    }
+
+    /// The other side reads why only from the hello of this one, so that one has to arrive before the
+    /// connection is closed, whatever was wrong. Only a side that is not there is not waited for.
+    #[tokio::test]
+    async fn a_side_that_failed_to_greet_waits_briefly() {
+        let hello = |version: &str| {
+            let version = version.into();
+            encode(&Hello { version }, MAX_HELLO).unwrap()
+        };
+        let unmoved = [
+            hello("0.10.0"),
+            hello("nightly"),
+            65_537_u32.to_be_bytes().to_vec(),
+            Vec::new(),
+        ]
+        .map(|hello| async { Unmoved::sending(hello).await.greeted().await });
+
+        let [newer, nightly, long, none] =
+            futures::future::join_all(unmoved).await.try_into().unwrap();
+
+        assert!(matches!(newer.0, HelloError::VersionsDiffer { .. }));
+        assert!(matches!(nightly.0, HelloError::UnreadableVersion(_)));
+        assert!(matches!(long.0, HelloError::Frame(_)));
+        assert!(matches!(none.0, HelloError::Ended));
+        for (error, waited) in [newer, nightly, long, none] {
+            assert!(waited >= Duration::from_secs(2), "{error:?}: {waited:?}");
+            // Far from the time after which the connection is lost, which would end the wait too.
+            assert!(waited < Duration::from_secs(8), "{error:?}: {waited:?}");
+        }
     }
 
     #[tokio::test]
@@ -258,6 +362,20 @@ mod tests {
 
         assert!(
             matches!(&error, HelloError::UnreadableVersion(text) if text == "nightly"),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_version_is_cut_to_100_characters() {
+        let hello = Hello {
+            version: "ä".repeat(30_000),
+        };
+
+        let error = greeted_with(&encode(&hello, MAX_HELLO).unwrap()).await;
+
+        assert!(
+            matches!(&error, HelloError::UnreadableVersion(text) if *text == "ä".repeat(100)),
             "{error:?}"
         );
     }

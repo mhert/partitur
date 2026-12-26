@@ -4,7 +4,9 @@
 //! Nothing here touches the connection. A host is trusted with the sessions it was asked to run
 //! and with nothing else, so all it sends goes through [`HostState::take_in`] or
 //! [`HostState::answered`]. An event or a call has to come on the stream of its own session and
-//! belong to that session's current opening, and an answer has to be of a request that is open.
+//! belong to that session's current opening, and an answer has to be of a request that is open, which
+//! [`HostState::expects`] says before it is read. A tool call is reported as done only when nothing
+//! but the call decides its answer: any other needs the app, which a host does not speak for.
 //! Everything else is dropped and logged, without its contents. A part of an answer that does not
 //! fit its query becomes an error.
 //!
@@ -24,7 +26,7 @@ use partitur_core::{
 
 use crate::answer::{files_failed, git_not_run, git_refused};
 use crate::message::{
-    Answer, CallId, OpeningId, SessionCommand, SessionReport, ToHost, session_of,
+    Answer, AnswerTo, CallId, OpeningId, SessionCommand, SessionReport, ToHost, session_of,
 };
 
 /// What the app is told in place of an answer that does not fit its question.
@@ -154,6 +156,29 @@ fn files_fitted(queries: &[FilesQuery], event: FilesEvent) -> FilesEvent {
     }
 }
 
+/// A request the host was sent.
+#[derive(Debug)]
+struct Sent<T> {
+    /// What it asks.
+    ask: T,
+    /// Whether the host has begun to send the answer.
+    answering: bool,
+}
+
+impl<T> Sent<T> {
+    fn new(ask: T) -> Self {
+        Self {
+            ask,
+            answering: false,
+        }
+    }
+
+    /// The host begins to send the answer. Returns whether it does so for the first time.
+    fn begin_answer(&mut self) -> bool {
+        !std::mem::replace(&mut self.answering, true)
+    }
+}
+
 /// What gets a picture that a host reads, or why there is none.
 pub(super) struct PictureReader(Box<dyn FnOnce(Result<PictureBytes, FilesError>) + Send>);
 
@@ -207,9 +232,9 @@ pub(super) struct HostState {
     /// The sessions that are open on the host or being opened there.
     sessions: HashMap<SessionId, Opening>,
     /// The open requests of git.
-    git: BTreeMap<GitRequestId, GitAsk>,
+    git: BTreeMap<GitRequestId, Sent<GitAsk>>,
     /// The open requests of the files, and what each asks.
-    files: BTreeMap<FilesRequestId, Vec<FilesQuery>>,
+    files: BTreeMap<FilesRequestId, Sent<Vec<FilesQuery>>>,
     /// Those of them that read a picture for somebody else than the app.
     pictures: BTreeMap<FilesRequestId, PictureReader>,
 }
@@ -311,7 +336,10 @@ impl HostState {
                             !opening.live && *request == opening.request
                         }
                         BackendEvent::SessionClosed { .. } => opening.live,
-                        BackendEvent::Update { .. } | BackendEvent::ToolReported { .. } => true,
+                        BackendEvent::Update { .. } => true,
+                        BackendEvent::ToolReported { tool, .. } => {
+                            matches!(tool.fixed_answer(), Some(Ok(_)))
+                        }
                     };
                 if !fits {
                     tracing::warn!(%host, session = %lane, "dropped an event nobody asked the host for");
@@ -349,12 +377,24 @@ impl HostState {
 
     /// The host is asked `ask` of git.
     pub(super) fn asked_git(&mut self, request: GitRequestId, ask: GitAsk) {
-        self.git.insert(request, ask);
+        self.git.insert(request, Sent::new(ask));
     }
 
     /// The host is asked `queries` of the files.
     pub(super) fn asked_files(&mut self, request: FilesRequestId, queries: Vec<FilesQuery>) {
-        self.files.insert(request, queries);
+        self.files.insert(request, Sent::new(queries));
+    }
+
+    /// Whether the answer `to` a request is to be read, which is so once for each open request.
+    pub(super) fn expects(&mut self, to: &AnswerTo) -> bool {
+        let expected = match to {
+            AnswerTo::Git(request) => self.git.get_mut(request).is_some_and(Sent::begin_answer),
+            AnswerTo::Files(request) => self.files.get_mut(request).is_some_and(Sent::begin_answer),
+        };
+        if !expected {
+            tracing::warn!(host = %self.host, "an answer nobody waits for is not read");
+        }
+        expected
     }
 
     /// The picture that `request` of the files reads is for `reader`.
@@ -376,13 +416,13 @@ impl HostState {
         let fitted = match answer {
             Answer::Git(event) => {
                 let request = event.request();
-                let ask = self.git.remove(&request);
-                ask.map(|ask| Answer::Git(ask.fitted(request, event)))
+                let sent = self.git.remove(&request);
+                sent.map(|sent| Answer::Git(sent.ask.fitted(request, event)))
             }
             Answer::Files(event) => {
                 let FilesEvent::Answered { request, .. } = &event;
-                let queries = self.files.remove(request);
-                queries.map(|queries| Answer::Files(files_fitted(&queries, event)))
+                let sent = self.files.remove(request);
+                sent.map(|sent| Answer::Files(files_fitted(&sent.ask, event)))
             }
         };
         if fitted.is_none() {
@@ -395,12 +435,12 @@ impl HostState {
     pub(super) fn unsent_request(&mut self, message: &ToHost, why: &str) -> Option<Ending> {
         match message {
             ToHost::GitQuery { request, .. } | ToHost::GitRun { request, .. } => {
-                let ask = self.git.remove(request)?;
+                let ask = self.git.remove(request)?.ask;
                 let error = GitError::Unavailable(why.to_owned());
                 Some(Ending::Git(ask.failed(*request, error)))
             }
             ToHost::Files { request, .. } => {
-                let queries = self.files.remove(request)?;
+                let queries = self.files.remove(request)?.ask;
                 let error = FilesError::Unavailable(why.to_owned());
                 Some(Ending::Files(files_failed(*request, queries.len(), &error)))
             }
@@ -465,13 +505,16 @@ impl HostState {
             })
         });
         let git = std::mem::take(&mut self.git);
-        let git = git.into_iter().map(|(request, ask)| {
-            Ending::Git(ask.failed(request, GitError::Unavailable(reason.to_owned())))
+        let git = git.into_iter().map(|(request, sent)| {
+            Ending::Git(
+                sent.ask
+                    .failed(request, GitError::Unavailable(reason.to_owned())),
+            )
         });
         let files = std::mem::take(&mut self.files);
-        let files = files.into_iter().map(|(request, queries)| {
+        let files = files.into_iter().map(|(request, sent)| {
             let error = FilesError::Unavailable(reason.to_owned());
-            Ending::Files(files_failed(request, queries.len(), &error))
+            Ending::Files(files_failed(request, sent.ask.len(), &error))
         });
         sessions.chain(git).chain(files).collect()
     }

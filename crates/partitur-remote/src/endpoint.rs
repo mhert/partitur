@@ -14,7 +14,9 @@
 //! tickets and keeps no session, whatever a laptop would like, and the laptop does not ask.
 //!
 //! The handshake also says what a connection is for, its [`Protocol`]. A host takes little of a
-//! connection before it knows who is there: [`ARRIVAL_WINDOW`] bytes that nobody has read.
+//! connection before it knows who is there: [`ARRIVAL_WINDOW`] bytes that nobody has read. After
+//! that, and on the laptop always, it is [`CONNECTION_WINDOW`]. Only a laptop opens two-way streams
+//! and only a host one-way ones; neither can open one of the other kind.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -36,6 +38,7 @@ use rustls::{OtherError, SupportedProtocolVersion};
 use thiserror::Error;
 
 use crate::access::Access;
+use crate::code::Side;
 use crate::identity::{Certificate, CertificateError, Identity};
 use crate::verify::{KnownLaptops, OnlyHost};
 
@@ -103,16 +106,17 @@ const IDLE_LIMIT: VarInt = VarInt::from_u32(45_000);
 /// that pairs this never changes.
 const ARRIVAL_WINDOW: VarInt = VarInt::from_u32(64 * 1024);
 
-/// How many bytes a laptop may send that the host has not read yet, from its hello on.
+/// How many bytes a side may send that the other has not read yet. For a laptop that is from its
+/// hello on.
 pub(crate) const CONNECTION_WINDOW: VarInt = VarInt::from_u32(32 * 1024 * 1024);
 
 /// How long an end that stops waits for the other to hear that their connection is closed.
 pub(crate) const CLOSING_LIMIT: Duration = Duration::from_secs(2);
 
-/// The most two-way streams the other end may have open, one of which each session takes.
+/// The most two-way streams a laptop may have open, one of which each session takes.
 const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
 
-/// The most one-way streams the other end may have open, one of which each answer takes.
+/// The most one-way streams a host may have open, one of which each answer takes.
 const MAX_ONE_WAY_STREAMS: VarInt = VarInt::from_u32(1024);
 
 /// Why a host's side does not start.
@@ -197,9 +201,7 @@ pub(crate) fn listening_with(
 ) -> Result<Endpoint, ServeError> {
     let crypto = QuicServerConfig::try_from(tls).map_err(no_initial_suite)?;
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    let mut transport = transport();
-    transport.receive_window(ARRIVAL_WINDOW);
-    config.transport_config(Arc::new(transport));
+    config.transport_config(Arc::new(transport(Side::Host)));
     Endpoint::server(config, listen).map_err(|error| ServeError::Listen {
         address: listen,
         error,
@@ -242,7 +244,7 @@ pub(crate) fn laptop_config(
 ) -> Result<quinn::ClientConfig, CertificateError> {
     let crypto = QuicClientConfig::try_from(tls).map_err(no_initial_suite)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-    config.transport_config(Arc::new(transport()));
+    config.transport_config(Arc::new(transport(Side::Laptop)));
     Ok(config)
 }
 
@@ -287,14 +289,21 @@ fn no_initial_suite(error: NoInitialCipherSuite) -> CertificateError {
     CertificateError::Unusable(OtherError(Arc::new(error)).into())
 }
 
-/// What both ends set for a connection.
-fn transport() -> TransportConfig {
+/// What `side` sets for a connection. The streams and the window are what it lets the other side
+/// have.
+fn transport(side: Side) -> TransportConfig {
+    let none = VarInt::from_u32(0);
+    let (two_way, one_way, window) = match side {
+        Side::Laptop => (none, MAX_ONE_WAY_STREAMS, CONNECTION_WINDOW),
+        Side::Host => (MAX_STREAMS, none, ARRIVAL_WINDOW),
+    };
     let mut transport = TransportConfig::default();
     transport
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_idle_timeout(Some(IdleTimeout::from(IDLE_LIMIT)))
-        .max_concurrent_bidi_streams(MAX_STREAMS)
-        .max_concurrent_uni_streams(MAX_ONE_WAY_STREAMS);
+        .max_concurrent_bidi_streams(two_way)
+        .max_concurrent_uni_streams(one_way)
+        .receive_window(window);
     transport
 }
 
@@ -304,12 +313,14 @@ mod tests {
 
     use std::net::UdpSocket;
     use std::pin::pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Waker};
 
     use rustls::{NamedGroup, RootCertStore};
+    use tokio::task::JoinSet;
 
     use super::*;
-    use crate::test_support::{attempt, client_endpoint, hosting, pair, within};
+    use crate::test_support::{Pair, attempt, client_endpoint, hosting, pair, until, within};
 
     /// Either is enough to keep a laptop from resuming, so no connection shows that one is missing.
     #[test]
@@ -449,35 +460,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_side_may_open_4096_streams_and_1024_one_way() {
-        let pair = pair().await;
+    async fn a_host_opens_no_two_way_stream() {
+        let Pair { host, laptop, .. } = pair().await;
 
-        for side in [&pair.host, &pair.laptop] {
-            let mut open = Vec::new();
-            for _ in 0..4096 {
-                open.push(within(side.open_bi()).await.unwrap());
-            }
-            assert!(!opens_bi(side));
+        assert!(!opens_bi(&host));
 
-            let mut one_way = Vec::new();
-            for _ in 0..1024 {
-                one_way.push(within(side.open_uni()).await.unwrap());
-            }
-            assert!(!opens_uni(side));
+        let mut open = Vec::new();
+        for _ in 0..4096 {
+            open.push(within(laptop.open_bi()).await.unwrap());
         }
+        assert!(!opens_bi(&laptop));
+    }
+
+    #[tokio::test]
+    async fn a_laptop_opens_no_one_way_stream() {
+        let Pair { host, laptop, .. } = pair().await;
+
+        assert!(!opens_uni(&laptop));
+
+        let mut open = Vec::new();
+        for _ in 0..1024 {
+            open.push(within(host.open_uni()).await.unwrap());
+        }
+        assert!(!opens_uni(&host));
+    }
+
+    #[tokio::test]
+    async fn unread_data_is_bounded() {
+        const LIMIT: usize = 32 * 1024 * 1024;
+        let Pair { host, laptop, .. } = pair().await;
+        let written = Arc::new(AtomicUsize::new(0));
+        let mut writers = JoinSet::new();
+        for _ in 0..1024 {
+            let mut stream = host.open_uni().await.unwrap();
+            let written = Arc::clone(&written);
+            writers.spawn(async move {
+                let bytes = vec![0; 64 * 1024];
+                while let Ok(count) = stream.write(&bytes).await {
+                    written.fetch_add(count, Ordering::Relaxed);
+                }
+            });
+        }
+
+        until(|| written.load(Ordering::Relaxed) >= LIMIT).await;
+        // Time for more to be written, if there was a way.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert_eq!(written.load(Ordering::Relaxed), LIMIT);
+        assert!(laptop.close_reason().is_none());
     }
 
     #[test]
     fn a_quiet_connection_is_kept_alive_and_a_dead_one_given_up() {
-        let settings = format!("{:?}", transport());
+        for side in [Side::Laptop, Side::Host] {
+            let settings = format!("{:?}", transport(side));
 
-        assert!(
-            settings.contains("keep_alive_interval: Some(15s)"),
-            "{settings}"
-        );
-        assert!(
-            settings.contains("max_idle_timeout: Some(45000)"),
-            "{settings}"
-        );
+            for setting in [
+                "keep_alive_interval: Some(15s)",
+                "max_idle_timeout: Some(45000)",
+            ] {
+                assert!(settings.contains(setting), "{settings}");
+            }
+        }
     }
 }

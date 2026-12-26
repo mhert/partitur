@@ -44,6 +44,12 @@ pub(super) enum Ended {
     /// The host sent its facts again.
     #[error("the host told what it offers twice")]
     FactsAgain,
+    /// The host's default agent is none of its agents.
+    #[error("the host offers no agent of the name of its default one")]
+    NoDefaultAgent,
+    /// The host announced the answer to one request and sent that to another.
+    #[error("the host sent another answer than it announced")]
+    OtherAnswer,
     /// A task of the connection panicked.
     #[error("the work for the connection failed")]
     Panicked(#[from] JoinError),

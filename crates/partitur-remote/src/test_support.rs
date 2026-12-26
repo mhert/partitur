@@ -40,12 +40,12 @@ use crate::code::PairingCode;
 use crate::endpoint::{
     SERVER_NAME, client_tls, laptop_config, laptop_endpoint, provider, server_endpoint, shown,
 };
-use crate::frame::{MAX_MESSAGE, encode, read};
+use crate::frame::{MAX_ANSWER_TO, MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
 use crate::host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 use crate::identity::{Certificate, Identity};
 use crate::laptop::{HostAddress, Sinks};
-use crate::message::{Answer, Lane};
+use crate::message::{Answer, AnswerTo, Lane};
 
 /// The version both sides run.
 pub(crate) const VERSION: &str = "0.9.0";
@@ -472,8 +472,10 @@ impl TestLaptop {
     /// The next answer to a request of git or of the files.
     pub(crate) async fn answer(&self) -> Answer {
         let mut stream = within(self.connection.accept_uni()).await.unwrap();
-        let answer = within(read(&mut stream, MAX_MESSAGE)).await.unwrap();
-        // It is alone on its stream.
+        let to: Option<AnswerTo> = within(read(&mut stream, MAX_ANSWER_TO)).await.unwrap();
+        let answer: Option<Answer> = within(read(&mut stream, MAX_MESSAGE)).await.unwrap();
+        assert_eq!(answer.as_ref().map(Answer::to), to);
+        // Nothing else is on its stream.
         let end: Option<Answer> = within(read(&mut stream, MAX_MESSAGE)).await.unwrap();
         assert_eq!(end, None);
         answer.unwrap()

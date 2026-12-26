@@ -60,7 +60,7 @@ use crate::endpoint::{
     CLOSING_LIMIT, CONNECTION_WINDOW, NOT_PAIRED, Protocol, ServeError, peer_certificate,
     server_endpoint,
 };
-use crate::frame::{FrameError, MAX_MESSAGE, encode, read};
+use crate::frame::{FrameError, MAX_ANSWER_TO, MAX_FACTS, MAX_MESSAGE, encode, read};
 use crate::hello::greet;
 use crate::identity::{Certificate, Identity};
 use crate::message::{Answer, Facts, Lane, SessionCommand, SessionReport, ToHost, session_of};
@@ -490,7 +490,7 @@ impl Served {
     async fn talk(&mut self, control: BothWays) -> Result<Infallible, Ended> {
         // The sending half stays open to the end: that it ends would tell the laptop so.
         let (mut to_laptop, from_laptop) = control;
-        let facts = encode(&Facts(self.ports.facts.clone()), MAX_MESSAGE)?;
+        let facts = encode(&Facts(self.ports.facts.clone()), MAX_FACTS)?;
         write(&mut to_laptop, &facts).await?;
         self.tasks
             .spawn(read_control(from_laptop, self.pass_on.clone()));
@@ -671,11 +671,12 @@ async fn write_reports(
     Ok(())
 }
 
-/// Sends `answer` alone on a new stream, which ends with it.
+/// Sends `answer` on a new stream, which ends with it, after the request it is of.
 async fn send_answer(connection: Connection, answer: Answer, limit: u32) -> Result<(), Ended> {
+    let to = encode(&answer.to(), MAX_ANSWER_TO)?;
     let frame = answer::framed(&answer, limit)?;
     let mut stream = connection.open_uni().await.map_err(Ended::Gone)?;
     // A laptop that stops the stream does not want the answer any more.
-    let _ = stream.write_all(&frame).await;
+    let _ = stream.write_all(&[to, frame].concat()).await;
     Ok(())
 }

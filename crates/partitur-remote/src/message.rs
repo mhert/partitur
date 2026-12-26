@@ -3,8 +3,9 @@
 //! Both first send [`Hello`] on the control stream, which every version can read. The host then
 //! sends its [`Facts`], and the laptop sends [`ToHost`] messages on that stream. Each session has
 //! a stream of its own, which starts with its [`Lane`] and carries [`SessionCommand`]s one way
-//! and [`SessionReport`]s the other. The [`Answer`] to a request of git or of the files comes
-//! alone on a stream of its own.
+//! and [`SessionReport`]s the other. The [`Answer`] to a request of git or of the files comes on a
+//! stream of its own, after an [`AnswerTo`] that says which request it is of. The laptop reads no
+//! further when it did not make that request.
 //!
 //! Two sides that pair, on a connection of its own, send each other [`PairingToHost`] and
 //! [`PairingToLaptop`] and nothing else. They may run different versions, so what these look like
@@ -165,6 +166,15 @@ pub(crate) enum SessionReport {
     },
 }
 
+/// The request that an answer is of, which goes ahead of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum AnswerTo {
+    /// A request of git.
+    Git(GitRequestId),
+    /// A request of the files.
+    Files(FilesRequestId),
+}
+
 /// The outcome of one request of git or of the files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Answer {
@@ -172,6 +182,16 @@ pub(crate) enum Answer {
     Git(GitEvent),
     /// The files' event.
     Files(FilesEvent),
+}
+
+impl Answer {
+    /// The request this is the answer to.
+    pub(crate) fn to(&self) -> AnswerTo {
+        match self {
+            Self::Git(event) => AnswerTo::Git(event.request()),
+            Self::Files(FilesEvent::Answered { request, .. }) => AnswerTo::Files(*request),
+        }
+    }
 }
 
 /// What a laptop sends to pair, in this order.
@@ -381,6 +401,7 @@ mod tests {
             assert_survives(report).await;
         }
         for answer in every_answer() {
+            assert_survives(answer.to()).await;
             assert_survives(answer).await;
         }
     }

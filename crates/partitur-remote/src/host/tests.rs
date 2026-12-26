@@ -23,8 +23,9 @@ use thiserror::Error;
 
 use super::*;
 use crate::endpoint::{SERVER_NAME, client_tls, listening_with, provider, server_tls, shown};
+use crate::frame::MAX_HELLO;
 use crate::hello::HelloError;
-use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
+use crate::message::{AnswerTo, CallId, Hello, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{
     Keys, MemoryRecords, Pair, Side, Stream, TestLaptop, accepted, capture_the_log,
     client_endpoint, connecting_with, dropping, facts, hosting, laptop_with, logged, offer_a_code,
@@ -212,7 +213,7 @@ async fn a_session_runs_over_its_lane() {
 async fn a_closed_sessions_last_reports_come_before_its_next_opening() {
     for again in [new(2), load(2)] {
         let Pair { host, laptop, .. } = pair().await;
-        let (reports, _commands) = host.open_bi().await.unwrap();
+        let reports = host.open_uni().await.unwrap();
         let (ports, side) = ports();
         let mut served = Served::new(host, ports, MAX_MESSAGE);
         let session = SessionId::new();
@@ -238,7 +239,7 @@ async fn a_closed_sessions_last_reports_come_before_its_next_opening() {
         served.take(command(again)).unwrap();
         served.report(text(&session, "hello again"));
 
-        let (_send, mut recv) = accepted(&laptop).await;
+        let mut recv = within(laptop.accept_uni()).await.unwrap();
         for report in [
             SessionReport::Opening(OpeningId(1)),
             SessionReport::Event(text(&session, "last words")),
@@ -497,7 +498,10 @@ async fn a_permission_passes_a_large_diff() {
     while let Some(size) = within(unread.read(&mut chunk)).await.unwrap() {
         frame.extend_from_slice(&chunk[..size]);
     }
-    let answer: Option<Answer> = read(&mut frame.as_slice(), MAX_MESSAGE).await.unwrap();
+    let mut frame = frame.as_slice();
+    let to: Option<AnswerTo> = read(&mut frame, MAX_ANSWER_TO).await.unwrap();
+    assert_eq!(to, Some(AnswerTo::Git(GitRequestId(1))));
+    let answer: Option<Answer> = read(&mut frame, MAX_MESSAGE).await.unwrap();
     assert!(answer == Some(Answer::Git(diff)), "the diff changed");
 }
 
@@ -643,11 +647,11 @@ async fn reports_are_written_in_order_until_there_are_no_more() {
         reports.send(report).unwrap();
     }
     drop(reports);
-    let (send, _recv) = host.open_bi().await.unwrap();
+    let send = host.open_uni().await.unwrap();
 
     within(write_reports(send, to_write)).await.unwrap();
 
-    let (_send, mut recv) = accepted(&laptop).await;
+    let mut recv = within(laptop.accept_uni()).await.unwrap();
     for opening in 1..=3 {
         assert_eq!(
             within(next::<SessionReport>(&mut recv)).await.unwrap(),
@@ -775,6 +779,26 @@ async fn a_lane_the_laptop_stops_reading_ends_the_connection() {
 
     assert!(!laptop.closed().await.is_empty());
     side.assert_dropped().await;
+}
+
+/// The laptop would not read them.
+#[tokio::test]
+async fn facts_over_1_mib_are_not_sent() {
+    let make = || {
+        let (mut ports, _side) = ports();
+        ports.facts.home = Some(at("x".repeat(1024 * 1024)));
+        Ok::<_, NoAgents>(ports)
+    };
+    let (server, keys) = serving(make, Limits::default());
+
+    let laptop = connect(&server, &keys).await;
+    let _control = laptop.greet(VERSION).await.unwrap();
+
+    let reason = laptop.closed().await;
+    assert!(
+        reason.ends_with("bytes is over the limit of 1048576"),
+        "{reason}"
+    );
 }
 
 /// An answer the laptop does not want is only that answer's end.
@@ -1061,11 +1085,11 @@ async fn a_server_that_is_dropped_does_not_wait_for_a_hello() {
     });
     let laptop = host.connect().await;
     // The laptop's handshake is done before the host's, and a host that closes in between may not
-    // say why. It takes in a byte only once its own is done.
-    let mut heard = laptop.connection.open_uni().await.unwrap();
-    within(heard.write_all(b" ")).await.unwrap();
-    heard.finish().unwrap();
-    assert_eq!(within(heard.stopped()).await.unwrap(), None);
+    // say why. It says hello only once its own is done, and waits for the rest of the laptop's then.
+    let (mut send, mut recv) = laptop.connection.open_bi().await.unwrap();
+    within(send.write_all(&[0])).await.unwrap();
+    let hello: Option<Hello> = within(read(&mut recv, MAX_HELLO)).await.unwrap();
+    assert!(hello.is_some());
 
     within(dropping(host.server)).await.unwrap();
 
