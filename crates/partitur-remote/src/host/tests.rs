@@ -1288,7 +1288,7 @@ async fn a_laptop_unpaired_before_it_is_served_learns_nothing() {
 async fn a_removal_goes_before_all_else() {
     let Pair { host, laptop, keys } = pair().await;
     let (mut send, mut recv) = laptop.open_bi().await.unwrap();
-    send.write_all(&[0]).await.unwrap();
+    within(send.write_all(&[0])).await.unwrap();
     let control = accepted(&host).await;
     let mut paired = Paired::known(&keys.access, keys.laptop.certificate().clone()).unwrap();
     let (ports, _side) = ports();

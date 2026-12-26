@@ -109,3 +109,28 @@ fn not_paired(host: &HostId) -> String {
 pub(super) fn lost(host: &HostId) -> String {
     format!("the connection to {host} was lost")
 }
+
+#[cfg(test)]
+mod tests {
+    use quinn::ConnectionClose;
+
+    use super::*;
+
+    /// The host may end the handshake for another reason than the certificate of this computer.
+    #[test]
+    fn only_a_refused_certificate_is_not_paired() {
+        let closed = |alert| {
+            let error = ConnectionError::ConnectionClosed(ConnectionClose {
+                error_code: TransportErrorCode::crypto(alert),
+                frame_type: None,
+                reason: Vec::new().into(),
+            });
+            Ended::gone(error, ([127, 0, 0, 1], 7411).into())
+        };
+
+        let refused = closed(ACCESS_DENIED);
+        assert!(matches!(refused, Ended::NotPaired), "{refused:?}");
+        let other = closed(ACCESS_DENIED + 1);
+        assert!(matches!(other, Ended::Gone(_)), "{other:?}");
+    }
+}

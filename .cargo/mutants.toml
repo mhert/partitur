@@ -63,6 +63,8 @@ exclude_globs = [
 # - `drive_path` (any mutant) in partitur-core's `link_target.rs`: compiled only on Windows,
 #   where a `file:///C:/…` URL names a drive; the Linux run cannot build it, so its mutants
 #   would survive. Proven by file_uri_path_drops_the_slash_before_a_drive on the Windows lane.
+# - `KnownLaptops::root_hint_subjects -> Vec::leak(Vec::new())`: equivalent. It returns the empty
+#   slice already.
 exclude_re = [
   'agent\.rs:.*replace AgentProfile::process_env -> Vec<\(String, String\)> with vec!\[\]$',
   'fake-google\.rs:.*replace gemini_auth_methods -> Vec<AuthMethod> with vec!\[\]$',
@@ -92,4 +94,5 @@ exclude_re = [
   'notify/src/macos\.rs:.*replace send -> ',
   'route/tools\.rs:.*replace <impl ToolReply for AlreadyAnswered>::send with \(\)',
   'core/src/link_target\.rs:.*(replace drive_path -> |in drive_path$)',
+  'remote/src/verify\.rs:.*replace <impl ClientCertVerifier for KnownLaptops>::root_hint_subjects -> .* with Vec::leak\(Vec::new\(\)\)$',
 ]
