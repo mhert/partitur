@@ -1,7 +1,7 @@
 //! The pages of the settings dialog and the sidebar that picks them.
 //!
 //! The sidebar scrolls, found by `settings-sidebar`. It lists the heading `Application` with
-//! its three sections, then one group per open project, in the tree's order: a heading with
+//! its four sections, then one group per open project, in the tree's order: a heading with
 //! the project's name, `Project` (found by `settings-page-<project>`) and one entry per
 //! repository by name (found by `settings-page-<project>-<repository>`). Every heading and
 //! every entry has a fixed height, so the offset of an entry is known without a layout, and
@@ -280,7 +280,7 @@ mod tests {
         let first = group("first", &["api", "web"]);
         let second = group("second", &["app"]);
         let groups = [first.clone(), second.clone()];
-        let application = 24.0 + 3.0 * 28.0;
+        let application = 24.0 + 4.0 * 28.0;
         let cases = [
             (Page::App(Section::Notifications), 0.0),
             (Page::Project(first.project.clone()), application),

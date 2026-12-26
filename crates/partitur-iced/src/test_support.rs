@@ -3,7 +3,7 @@
 //! for the user), a plain running session, a count of the texts on screen, and the answers
 //! of an in-memory git, the backend's events and the sessions' tool calls fed through the
 //! application, the outcome of reading a session's document, an orchestrator with many
-//! children, and a restart on the same store.
+//! children, the settings dialog on its Hosts page, and a restart on the same store.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,20 +19,24 @@ use iced::Task;
 use iced_test::Simulator;
 use iced_test::selector::Candidate;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingHostLinks,
-    RecordingReply, at, at_host, connect_host, single_claude,
+    Call, ConfigCall, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend,
+    RecordingHostLinks, RecordingReply, ScriptedConfigFile, at, at_host, connect_host, host,
+    single_claude,
 };
 use partitur_core::{
-    AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BackendSessionId,
-    BranchChoice, ChildChoice, GlobalSettings, HostConfig, HostFacts, Machine, MachinePath,
-    ModuleEvent, PartiturTool, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope,
-    SessionId, StopReason, SuperpowersV7Event, ToolCall, TranscriptRecord,
+    AgentUpdate, App, AppliedConfig, Approval, BackendEvent, BackendId, BackendInfo,
+    BackendSessionId, BranchChoice, ChildChoice, ConfigEdit, ConfigEvent, ConfigProblem,
+    ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, GlobalSettings, HostConfig,
+    HostEntry, HostFacts, HostId, Machine, MachinePath, ModuleEvent, PartiturTool, ProblemAt,
+    ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason,
+    SuperpowersV7Event, ToolCall, TranscriptRecord, WriteRefusal,
 };
 use partitur_widget_host::WidgetHostEvent;
 use partitur_widget_host::testing::RecordingWidgetHost;
 use tempfile::TempDir;
 
 use crate::app::{Message, State, boot, update};
+use crate::settings_sheet::{Page, Section, SettingsMessage};
 use crate::spec_view::state::{self as flow, FlowMessage, ReadFailure};
 
 /// A fresh temporary folder under the canonical temp path: the app stores canonical project
@@ -745,6 +749,147 @@ fn plain_of(
         host,
         files,
         _dir: dir,
+    }
+}
+
+/// The settings dialog on its Hosts page, over a config port and a port of the hosts that record
+/// their calls, and over the file the config port would keep.
+pub(crate) struct HostSettings {
+    pub(crate) plain: Plain,
+    pub(crate) links: RecordingHostLinks,
+    port: ScriptedConfigFile,
+    hosts: Vec<(HostId, HostEntry)>,
+    fingerprint: u64,
+}
+
+/// The Hosts page over `plain`, of a file that names `hosts`, each with its address.
+pub(crate) fn host_settings(plain: Plain, hosts: &[(&str, &str)]) -> HostSettings {
+    let entry = |(name, address): &(&str, &str)| {
+        let file_opener = None;
+        let address = (*address).to_owned();
+        let entry = HostEntry {
+            address,
+            file_opener,
+        };
+        (host(name), entry)
+    };
+    let mut page = HostSettings {
+        plain,
+        links: RecordingHostLinks::new(),
+        port: ScriptedConfigFile::new(),
+        hosts: hosts.iter().map(entry).collect(),
+        fingerprint: 1,
+    };
+    let known = page.snapshot().applied.unwrap().hosts;
+    let app = &mut page.plain.state.app;
+    app.set_config_file(Box::new(page.port.clone()));
+    app.set_hosts(Box::new(page.links.clone()), known);
+    page.send(SettingsMessage::Open);
+    page.send(SettingsMessage::Page(Page::App(Section::Hosts)));
+    let snapshot = page.snapshot();
+    page.answer_read(snapshot);
+    page
+}
+
+impl HostSettings {
+    fn send(&mut self, message: SettingsMessage) {
+        let _task = update(&mut self.plain.state, Message::Settings(message));
+    }
+
+    fn answer(&mut self, event: ConfigEvent) {
+        let _task = update(&mut self.plain.state, Message::Config(Box::new(event)));
+    }
+
+    /// The file as the config port would read it.
+    fn snapshot(&self) -> ConfigSnapshot {
+        let (backends, default) = single_claude();
+        let hosts = self.hosts.iter().map(|(host, entry)| HostConfig {
+            host: host.clone(),
+            address: entry.address.parse().unwrap(),
+            file_opener: None,
+        });
+        ConfigSnapshot {
+            path: "/home/me/.config/partitur/config.toml".into(),
+            fingerprint: Fingerprint(self.fingerprint),
+            applied: Ok(AppliedConfig {
+                global: partitur_core::SettingsLayer::default(),
+                backends,
+                default,
+                update_check: true,
+                hosts: hosts.collect(),
+            }),
+            values: ConfigValues {
+                worktree_path: None,
+                link_opener: None,
+                file_opener: None,
+                command_check_model: None,
+                notify: None,
+                update_check: true,
+                default: None,
+                backends: Vec::new(),
+                unresolved: std::collections::BTreeSet::new(),
+                hosts: self.hosts.clone(),
+            },
+        }
+    }
+
+    /// Answers the read that was asked last with `snapshot`.
+    fn answer_read(&mut self, snapshot: ConfigSnapshot) {
+        let Some(ConfigCall::Read(request)) = self.port.calls().pop() else {
+            panic!("no read: {:?}", self.port.calls());
+        };
+        let outcome = Ok(snapshot);
+        self.answer(ConfigEvent::Read { request, outcome });
+    }
+
+    /// Reads the file again, which does not apply for a problem at `at`.
+    pub(crate) fn read_broken(&mut self, at: ProblemAt) {
+        self.send(SettingsMessage::Reload);
+        let message = "it is broken".into();
+        let mut snapshot = self.snapshot();
+        snapshot.applied = Err(ConfigProblem { at, message });
+        self.answer_read(snapshot);
+    }
+
+    /// The edits that were sent.
+    pub(crate) fn writes(&self) -> Vec<ConfigEdit> {
+        let calls = self.port.calls().into_iter();
+        let edit = |call| match call {
+            ConfigCall::Write(_, edit, _) => Some(edit),
+            _ => None,
+        };
+        calls.filter_map(edit).collect()
+    }
+
+    /// The write that was sent last.
+    fn last_write(&self) -> (ConfigRequestId, ConfigEdit) {
+        let Some(ConfigCall::Write(request, edit, _)) = self.port.calls().pop() else {
+            panic!("no write: {:?}", self.port.calls());
+        };
+        (request, edit)
+    }
+
+    /// Carries out the write that was sent last.
+    pub(crate) fn answer_write(&mut self) {
+        let (request, edit) = self.last_write();
+        match edit {
+            ConfigEdit::PutHost { id, entry } => {
+                self.hosts.retain(|(name, _)| *name != id);
+                self.hosts.push((id, entry));
+            }
+            ConfigEdit::RemoveHost(id) => self.hosts.retain(|(name, _)| *name != id),
+            other => panic!("not of a host: {other:?}"),
+        }
+        self.fingerprint += 1;
+        let snapshot = self.snapshot();
+        self.answer(ConfigEvent::Written { request, snapshot });
+    }
+
+    /// Refuses the write that was sent last because of `reason`.
+    pub(crate) fn refuse_write(&mut self, reason: &str) {
+        let (request, _) = self.last_write();
+        let reason = WriteRefusal::Io(reason.into());
+        self.answer(ConfigEvent::Refused { request, reason });
     }
 }
 

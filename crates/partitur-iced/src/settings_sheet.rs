@@ -5,7 +5,7 @@
 //!
 //! The title row names the dialog and the file the shown page edits, in the mono font, with a
 //! ✕ that closes it. Below it a sidebar lists the pages, see [`pages`]: the Application group
-//! with General, Backends and Notifications, then a group per open project with its Project
+//! with General, Backends, Hosts and Notifications, then a group per open project with its Project
 //! page and one page per repository. The selected page shows to its right; a page whose
 //! controls hold an invalid draft, or that its file's problem lies in, carries a red dot. A
 //! page of a project that closed shows General instead. The footer says that changes apply
@@ -23,6 +23,9 @@
 //! Backends lists the backends of the file as rows, see [`backends`]; its text parts debounce
 //! like the text fields of General and commit the whole backend.
 //!
+//! Hosts lists the other computers whose agents, git and files are used from here, see [`hosts`],
+//! and pairs with a new one.
+//!
 //! Notifications lists the events as a grid of checkboxes for sessions and for their children,
 //! see [`notifications`]; a click writes the list at once.
 //!
@@ -30,9 +33,12 @@
 //! `settings.toml` with the text fields of General, which debounce the same way, and the
 //! events it notifies; their banners speak of that file and reload it.
 //!
-//! Escape, the ✕ and a click on the backdrop close the dialog and drop its drafts; the core
-//! owns everything else (see [`partitur_core::App::open_settings`]).
+//! Tab and Shift+Tab go through the text fields of the page. Escape, the ✕ and a click on the
+//! backdrop close the dialog and drop its drafts; the core owns everything else (see
+//! [`partitur_core::App::open_settings`]).
 
+use iced::advanced::widget::operate;
+use iced::advanced::widget::operation::{self, Operation, focusable};
 use iced::widget::Widget as _;
 use std::collections::HashMap;
 use std::path::Path;
@@ -46,7 +52,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Element, Length, Task, Theme};
 use partitur_core::{
-    App, BackendId, EditTarget, NotifyEvent, ProblemAt, ProjectId, ProjectPage, Scope,
+    App, BackendId, EditTarget, HostId, NotifyEvent, ProblemAt, ProjectId, ProjectPage, Scope,
     SettingField, SettingsDialog,
 };
 
@@ -59,6 +65,7 @@ use crate::theme::Tokens;
 use crate::{home_path, style, theme};
 
 mod backends;
+mod hosts;
 mod notifications;
 mod pages;
 mod project;
@@ -66,6 +73,7 @@ mod rules;
 
 pub use backends::BackendMessage;
 use backends::{RowKey, resolve};
+pub use hosts::{HostKey, HostMessage};
 pub use pages::Page;
 use pages::{shown_page, sidebar, sidebar_offset};
 pub use project::ProjectMessage;
@@ -100,19 +108,27 @@ pub enum Section {
     General,
     /// The backends sessions can start with.
     Backends,
+    /// The other computers whose agents, git and files are used from here.
+    Hosts,
     /// The events that raise a desktop notice.
     Notifications,
 }
 
 impl Section {
     /// The sections in the order the sidebar lists them.
-    const ALL: [Self; 3] = [Self::General, Self::Backends, Self::Notifications];
+    const ALL: [Self; 4] = [
+        Self::General,
+        Self::Backends,
+        Self::Hosts,
+        Self::Notifications,
+    ];
 
     /// The name the sidebar shows.
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Backends => "Backends",
+            Self::Hosts => "Hosts",
             Self::Notifications => "Notifications",
         }
     }
@@ -143,6 +159,8 @@ pub enum SettingsMessage {
     Reload,
     /// The user did something in the Backends section.
     Backend(BackendMessage),
+    /// The user did something in the Hosts section.
+    Host(HostMessage),
     /// The user did something on a project or repository page.
     Project(ProjectMessage),
 }
@@ -160,6 +178,10 @@ pub(crate) struct SettingsUi {
     pub generation: u64,
     /// The backend whose removal waits for the user's confirmation, because projects name it.
     pub confirming: Option<BackendId>,
+    /// The host whose row is unfolded, if any.
+    pub host: Option<HostId>,
+    /// The host whose removal waits for the user's confirmation.
+    pub removing: Option<HostId>,
     /// The text field or backend row edited last, which is committed at once when another
     /// one is edited.
     editing: Option<Editing>,
@@ -175,6 +197,8 @@ enum Editing {
     Field(SettingField),
     /// The backend row this key finds.
     Backend(RowKey),
+    /// This host row.
+    Host(HostKey),
     /// A text field of a project's section, or one of its repositories'.
     ProjectField(ProjectId, Scope, SettingField),
 }
@@ -183,7 +207,7 @@ enum Editing {
 /// stores the draft and schedules its commit after [`COMMIT_AFTER`].
 pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Message> {
     match message {
-        SettingsMessage::Open => open(state, Page::default()),
+        SettingsMessage::Open => return open_at(state, Section::default()),
         SettingsMessage::OpenProject(project) => {
             let page = Page::Project(project);
             let y = sidebar_offset(&state.app.settings_groups(), &page);
@@ -201,6 +225,7 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
         SettingsMessage::Page(page) => {
             settle(state);
             state.settings_ui.confirming = None;
+            state.settings_ui.removing = None;
             state.settings_ui.page = page;
         }
         SettingsMessage::Edit(field, value) => {
@@ -227,8 +252,15 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
             state.app.reload_settings();
         }
         SettingsMessage::Backend(message) => return backends::update(state, message),
+        SettingsMessage::Host(message) => return hosts::update(state, message),
         SettingsMessage::Project(message) => return project::update(state, message),
     }
+    Task::none()
+}
+
+/// Opens the dialog on the Application section `section`.
+pub(crate) fn open_at(state: &mut State, section: Section) -> Task<Message> {
+    open(state, Page::App(section));
     Task::none()
 }
 
@@ -261,6 +293,7 @@ fn commit_pending(app: &mut App, editing: Editing) {
         Editing::ProjectField(project, scope, field) => {
             app.commit_project_setting(&project, &scope, field);
         }
+        Editing::Host(key) => hosts::commit(app, &key),
         Editing::Backend(key) => {
             if let Some(index) = app.settings().and_then(|dialog| resolve(dialog, &key)) {
                 app.commit_backend(index);
@@ -273,7 +306,8 @@ fn commit_pending(app: &mut App, editing: Editing) {
 fn same_target(app: &App, a: &Editing, b: &Editing) -> bool {
     match (a, b) {
         (Editing::Field(a), Editing::Field(b)) => a == b,
-        (Editing::ProjectField(..), Editing::ProjectField(..)) => a == b,
+        (Editing::ProjectField(..), Editing::ProjectField(..))
+        | (Editing::Host(_), Editing::Host(_)) => a == b,
         (Editing::Backend(a), Editing::Backend(b)) => {
             let row = |key| app.settings().and_then(|dialog| resolve(dialog, key));
             row(a).is_some() && row(a) == row(b)
@@ -326,14 +360,25 @@ fn commit_later(commit: SettingsMessage) -> Task<Message> {
     })
 }
 
-/// What the bare `key` does while the dialog is open: Escape closes it, every other key does
-/// nothing, since the window under the dialog takes no keys.
+/// Hands the focus to the next text field of the dialog, or to the one before for `back`, and to no
+/// field of the window under it.
+fn step_field<T: Send + 'static>(back: bool) -> Box<dyn Operation<T>> {
+    let card = Id::new(CARD_ID);
+    if back {
+        Box::new(operation::scope(card, focusable::focus_previous()))
+    } else {
+        Box::new(operation::scope(card, focusable::focus_next()))
+    }
+}
+
+/// What the bare `key` does while the dialog is open: Escape closes it and Tab goes through its
+/// text fields. Every other key does nothing, since the window under the dialog takes no keys.
 pub(crate) fn press(state: &mut State, key: BareKey) -> Task<Message> {
     match key {
         BareKey::Escape => update(state, SettingsMessage::Close),
-        BareKey::Tab
-        | BareKey::BackTab
-        | BareKey::ArrowDown
+        BareKey::Tab => operate(step_field(false)),
+        BareKey::BackTab => operate(step_field(true)),
+        BareKey::ArrowDown
         | BareKey::ArrowUp
         | BareKey::Enter
         | BareKey::N
@@ -384,7 +429,6 @@ fn section_flagged(dialog: &SettingsDialog, section: Section) -> bool {
                     problem,
                     Some(
                         ProblemAt::File
-                            | ProblemAt::Hosts
                             | ProblemAt::Setting(
                                 "worktree_path"
                                     | "link_opener"
@@ -402,6 +446,7 @@ fn section_flagged(dialog: &SettingsDialog, section: Section) -> bool {
                     .iter()
                     .any(|row| row.error.is_some())
         }
+        Section::Hosts => problem == Some(ProblemAt::Hosts) || hosts::failing(dialog),
         Section::Notifications => problem == Some(ProblemAt::Setting("notify")),
     }
 }
@@ -456,6 +501,7 @@ pub(crate) fn view<'a>(
     let shown: Element<'a, Message> = match &shown_at {
         Page::App(Section::General) => general(dialog, ui, tokens),
         Page::App(Section::Backends) => backends::view(dialog, app, ui, tokens),
+        Page::App(Section::Hosts) => hosts::view(dialog, app, ui),
         Page::App(Section::Notifications) => notifications::view(dialog),
         Page::Project(project) => {
             project::view(app, dialog, project.clone(), Scope::Project, ui, tokens)
@@ -892,6 +938,47 @@ mod tests {
         pub(super) fn flags(&self, section: Section) -> bool {
             flagged(&self.plain.state.app, &Page::App(section))
         }
+    }
+
+    /// Goes to the next text field of the dialog in `ui`, or to the one before for `back`, as Tab
+    /// and Shift+Tab do.
+    pub(super) fn step(ui: &mut iced_test::Simulator<'_, Message>, back: bool) {
+        let mut operation = step_field::<()>(back);
+        loop {
+            ui.operate(operation.as_mut());
+            match operation.finish() {
+                operation::Outcome::Chain(next) => operation = next,
+                _ => break,
+            }
+        }
+    }
+
+    #[test]
+    fn tab_goes_through_the_fields_of_the_page() {
+        let mut open = opened();
+        for key in [BareKey::Tab, BareKey::BackTab] {
+            let task = app_update(&mut open.plain.state, Message::Key(key));
+            assert_eq!(task.units(), 1, "{key:?}");
+        }
+
+        let mut ui = simulator(app_view(&open.plain.state));
+        step(&mut ui, false);
+        let _ = ui.typewrite("a");
+        step(&mut ui, false);
+        let _ = ui.typewrite("b");
+        step(&mut ui, true);
+        let _ = ui.typewrite("c");
+
+        let edit =
+            |field, value: &str| Message::Settings(SettingsMessage::Edit(field, value.to_owned()));
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [
+                edit(worktree(), "a"),
+                edit(SettingField::LinkOpener, "b"),
+                edit(worktree(), "ac"),
+            ]
+        );
     }
 
     fn worktree() -> SettingField {

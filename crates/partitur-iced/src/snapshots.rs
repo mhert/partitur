@@ -1,13 +1,12 @@
 //! Renders the tabs (the Session tab also for a session that follows a workflow, the Spec
 //! tab of such a session waiting at its plan's gate, the Session tab of an orchestrator in
 //! the middle of a BMAD run and of its build child at its plan's gate, and the Session tab for an
-//! orchestrator before and after its split is decided, with the split's branch settings open and while its approval waits for git,
-//! and of a session that asks a question after one it asked was answered, then once it is
-//! cancelled too, and of a session whose tool calls show a widget painted, loading and
-//! unavailable),
-//! the card of an orchestrator's proposed settings for its child (undecided, with its row open
-//! and approved),
-//! the viewer over a session whose agent drew an SVG,
+//! orchestrator before and after its split is decided, with the split's branch settings open and
+//! while its approval waits for git, and of a session that asks a question after one it asked was
+//! answered, then once it is cancelled too, and of a session whose tool calls show a widget
+//! painted, loading and unavailable), the card of an orchestrator's proposed settings for its child
+//! (undecided, with its row open and approved), the settings' page of the hosts (with a row
+//! unfolded, and with the form of a new host), the viewer over a session whose agent drew an SVG,
 //! the rows of a drawing, a page and a picture an agent showed, in the conversation and in an
 //! orchestrator's timeline,
 //! the search panel (while it searches and with its answer), the delete sheet of an
@@ -44,17 +43,18 @@ use iced::Size;
 use iced::theme::Mode;
 use iced_test::Simulator;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, repo_info, single_claude,
+    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, connect_host, host, repo_info,
+    single_claude,
 };
 use partitur_core::{
     App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, ChildChoice,
     CommitInfo, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId, Created, Diff,
-    DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, HitRank, Hunk, LineKind,
-    MatchTier, ModuleEvent, OrchestratorTool, PartiturTool, PermissionId, PermissionKind,
-    PermissionOption, PermissionOptionId, PlannedTask, ProjectId, ProposalId, ProposedChild,
-    Question, QuestionOption, RepositoryId, ReviewScope, Scope, SearchEvent, SearchHit,
-    SentAttachment, SessionId, StopReason, Store, SuperpowersV7Event, ToolCallId, ToolKind,
-    ToolStatus, TranscriptRecord, Widget, WidgetSlot,
+    DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, HitRank, HostEvent,
+    HostFacts, HostPart, Hunk, LineKind, MatchTier, ModuleEvent, OrchestratorTool, PartiturTool,
+    PermissionId, PermissionKind, PermissionOption, PermissionOptionId, PlannedTask, ProjectId,
+    ProposalId, ProposedChild, Question, QuestionOption, RepositoryId, ReviewScope, Scope,
+    SearchEvent, SearchHit, SentAttachment, SessionId, StopReason, Store, SuperpowersV7Event,
+    ToolCallId, ToolKind, ToolStatus, TranscriptRecord, TypedCode, Widget, WidgetSlot,
 };
 use partitur_widget_host::testing::{RecordingWidgetHost, WidgetCall};
 use partitur_widget_host::{LatestFrame, ViewId, WidgetHostEvent};
@@ -67,9 +67,10 @@ use crate::new_session_sheet::NewSessionMessage;
 use crate::projects_view::ProjectsMessage;
 use crate::review_view::ReviewMessage;
 use crate::session_view::{ProposalMessage, SessionMessage, SettingsMessage};
+use crate::settings_sheet::{HostKey, HostMessage};
 use crate::test_support::{
     HEAD, Orchestrated, START, attach, deliver, deliver_tool, deliver_widget, feed, first_output,
-    read_message, reviewed, settle_files, settle_git, settle_ports,
+    host_settings, plain, read_message, reviewed, settle_files, settle_git, settle_ports,
 };
 use crate::{settings, theme};
 
@@ -1809,6 +1810,49 @@ fn split_screens(state: &mut State, git: &MemoryGit, files: &MemoryFiles) {
     assert_eq!(state.error, None);
 }
 
+/// Renders the settings' page of the hosts: one that is connected and one that is not, whose row is
+/// unfolded (`settings-hosts`), and the form of a new host (`settings-hosts-adding`).
+fn host_screens() {
+    let send = |state: &mut State, message: HostMessage| {
+        let message = crate::settings_sheet::SettingsMessage::Host(message);
+        let _task = update(state, Message::Settings(message));
+    };
+    let hosts = [("pc", "pc.lan"), ("server", "10.0.0.7:7411")];
+    let (pc, server) = (host("pc"), host("server"));
+    let mut page = host_settings(plain(), &hosts);
+    let app = &mut page.plain.state.app;
+    let facts = HostFacts {
+        config_error: None,
+        home: None,
+        temp_dirs: Vec::new(),
+        backends: app.backends().to_vec(),
+        default: app.default_backend().clone(),
+    };
+    connect_host(app, &page.links, &pc, facts);
+    app.connect_host(&server);
+    let lost = HostEvent::Lost {
+        link: page.links.link(&server).unwrap(),
+        host: server.clone(),
+        reason:
+            "server does not answer at 10.0.0.7:7411; check that \"partitur serve\" runs there \
+                 and that UDP port 7411 is reachable"
+                .into(),
+    };
+    app.apply_host_event(lost);
+    send(&mut page.plain.state, HostMessage::Expand(Some(server)));
+    render(&mut page.plain.state, "settings-hosts");
+
+    let state = &mut page.plain.state;
+    send(state, HostMessage::Expand(None));
+    send(state, HostMessage::Add);
+    for (part, value) in [(HostPart::Name, "attic"), (HostPart::Address, "attic.lan")] {
+        send(state, HostMessage::Edit(HostKey::New, part, value.into()));
+    }
+    let code = TypedCode::new("7KQ2-MX4D");
+    send(state, HostMessage::Code(HostKey::New, code));
+    render(state, "settings-hosts-adding");
+}
+
 /// Renders the card of an orchestrator's proposed settings for its child in `api`, which is in
 /// its turn: the agent of the child lists its models, and the orchestrator suggests another
 /// backend and reviews at the end (`settings-proposed`), with the row open (`settings-row`);
@@ -2352,6 +2396,7 @@ fn every_screen() {
     sibling_screens(&mut sibling, &sibling_git, &sibling_files, &id);
 
     settings_screens();
+    host_screens();
 
     let mut review = review_open();
     render(&mut review.state, "review-open");
