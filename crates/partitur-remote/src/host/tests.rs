@@ -1,7 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use std::pin::pin;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Waker};
 use std::time::SystemTime;
 
 use partitur_core::testing::{Call, GitOp, at};
@@ -1022,7 +1024,7 @@ async fn no_task_outlives_its_connection() {
     assert!(replies.iter().all(|reply| reply.strong_count() == 0));
     // The ports outlast every task that could still use them.
     assert!(side.dropped.try_recv().is_err());
-    within(served.drop_ports()).await;
+    within(drop_ports(served.ports)).await;
     side.assert_dropped().await;
 }
 
@@ -1261,32 +1263,111 @@ async fn an_unpaired_laptop_is_cut_off_and_stays_out() {
 }
 
 fn is_not_paired(closed: &ConnectionError) -> bool {
-    matches!(closed, ConnectionError::ApplicationClosed(close) if close.error_code == NOT_PAIRED)
+    reason_of_not_paired(closed).is_some()
 }
 
-/// A laptop that is removed while it is greeted, or while its ports are made, is told nothing.
+/// Why the host closed the connection, when that is because the laptop is not paired.
+fn reason_of_not_paired(closed: &ConnectionError) -> Option<&str> {
+    match closed {
+        ConnectionError::ApplicationClosed(close) if close.error_code == NOT_PAIRED => {
+            std::str::from_utf8(&close.reason).ok()
+        }
+        _ => None,
+    }
+}
+
+const REMOVED: &str = "the laptop is not paired any more";
+
 #[tokio::test]
-async fn a_laptop_unpaired_before_it_is_served_learns_nothing() {
+async fn a_laptop_unpaired_before_its_hello_learns_nothing() {
+    let Pair { host, laptop, keys } = pair().await;
+    let laptop = TestLaptop { connection: laptop };
+    let (told, mut made) = tokio::sync::mpsc::unbounded_channel();
+    let serving = Arc::new(Host {
+        version: VERSION.parse().unwrap(),
+        access: keys.access.clone(),
+        limits: Limits::default(),
+        ports: Box::new(move || {
+            told.send(()).unwrap();
+            Ok(ports().0)
+        }),
+    });
+    let place = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+    let deadline = Instant::now() + Limits::default().hello;
+    let mut work = pin!(work(host, place, deadline, &serving));
+    // It knows the laptop and waits for the hello, which cannot have come.
+    let mut once = Context::from_waker(Waker::noop());
+    assert!(work.as_mut().poll(&mut once).is_pending());
+
+    keys.unpair();
+    let hello = async {
+        // It may be cut off before it has said anything.
+        let _ = laptop.greet(VERSION).await;
+        laptop.connection.closed().await
+    };
+    let ((), closed) = within(async { tokio::join!(work, hello) }).await;
+
+    assert_eq!(reason_of_not_paired(&closed), Some(REMOVED), "{closed:?}");
+    assert_eq!(laptop.connection.stats().frame_rx.stream, 0);
+    assert!(made.try_recv().is_err());
+}
+
+/// Making the ports has no limit, so the connection does not wait for it. The server does.
+#[tokio::test]
+async fn a_laptop_unpaired_while_its_ports_are_made_is_cut_off_at_once() {
+    let (told, mut sides) = tokio::sync::mpsc::unbounded_channel();
+    let (go_on, gone) = std::sync::mpsc::channel::<()>();
+    let gone = Mutex::new(gone);
+    let make = move || {
+        let (ports, side) = ports();
+        told.send(side).unwrap();
+        gone.lock().unwrap().recv().unwrap();
+        Ok::<_, NoAgents>(ports)
+    };
+    let (server, keys) = serving(make, Limits::default());
+    // Dropped before the server, which waits for the ports.
+    let finish = go_on;
+    let laptop = connect(&server, &keys).await;
+    let mut control = laptop.greet(VERSION).await.unwrap();
+    let mut side = within(sides.recv()).await.unwrap();
+
+    keys.unpair();
+
+    let closed = within(laptop.connection.closed()).await;
+    assert_eq!(reason_of_not_paired(&closed), Some(REMOVED), "{closed:?}");
+    let facts = within(read::<Facts>(&mut control.recv, MAX_MESSAGE)).await;
+    assert!(facts.is_err(), "{facts:?}");
+    assert!(side.dropped.try_recv().is_err());
+    let dropped = dropping(server);
+    finish.send(()).unwrap();
+    within(dropped).await.unwrap();
+    // On another thread than the connections', and before the server was gone.
+    let thread = side.dropped.try_recv().unwrap();
+    assert_ne!(thread.as_deref(), Some(THREAD_NAME));
+}
+
+#[tokio::test]
+async fn a_laptop_unpaired_while_its_ports_are_made_is_not_told_why_they_fail() {
     let (asked, mut making) = tokio::sync::mpsc::unbounded_channel();
     let (go_on, gone) = std::sync::mpsc::channel::<()>();
     let gone = Mutex::new(gone);
     let make = move || {
         asked.send(()).unwrap();
         gone.lock().unwrap().recv().unwrap();
-        Ok::<_, NoAgents>(ports().0)
+        Err::<HostPorts, _>(NoAgents(std::io::Error::other("no such program")))
     };
     let (server, keys) = serving(make, Limits::default());
+    // Dropped before the server, which waits for the ports.
+    let finish = go_on;
     let laptop = connect(&server, &keys).await;
-    let mut control = laptop.greet(VERSION).await.unwrap();
+    let _control = laptop.greet(VERSION).await.unwrap();
     within(making.recv()).await.unwrap();
 
     keys.unpair();
-    go_on.send(()).unwrap();
+    finish.send(()).unwrap();
 
-    let facts = within(read::<Facts>(&mut control.recv, MAX_MESSAGE)).await;
-    assert!(facts.is_err(), "{facts:?}");
     let closed = within(laptop.connection.closed()).await;
-    assert!(is_not_paired(&closed), "{closed:?}");
+    assert_eq!(reason_of_not_paired(&closed), Some(REMOVED), "{closed:?}");
 }
 
 /// Not even what could be said at once is said then.

@@ -49,7 +49,7 @@ use partitur_core::{
 use quinn::{Connection, Endpoint, Incoming, RecvStream, SendStream};
 use serde::de::DeserializeOwned;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
-use tokio::task::{JoinSet, spawn_blocking};
+use tokio::task::{self, JoinSet, spawn_blocking};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::access::Access;
@@ -310,14 +310,29 @@ async fn work(
         // Before anything else is said, the version included.
         return connection.close(NOT_PAIRED, b"");
     };
-    let control = match timeout_at(deadline, hello(&connection, &host.version)).await {
-        Ok(Ok(control)) => control,
-        Ok(Err(ended)) => return close(&connection, &ended),
-        Err(_) => return close(&connection, &Ended::Silent),
+    let greeted = async {
+        let hello = timeout_at(deadline, hello(&connection, &host.version));
+        hello.await.unwrap_or(Err(Ended::Silent))
+    };
+    let control = match paired.while_paired(greeted).await {
+        Ok(control) => control,
+        Err(ended) => return close(&connection, &ended),
     };
     connection.set_receive_window(CONNECTION_WINDOW);
     drop(place);
-    let ports = match make_ports(host).await {
+    let mut making = make_ports(host);
+    let made = match paired.while_paired(async { Ok((&mut making).await) }).await {
+        Ok(made) => made,
+        Err(ended) => {
+            // The laptop is told first, since making the ports has no limit.
+            close(&connection, &ended);
+            if let Ok(Ok(ports)) = making.await {
+                drop_ports(ports).await;
+            }
+            return;
+        }
+    };
+    let ports = match made.map_err(Ended::from).flatten() {
         Ok(ports) => ports,
         Err(ended) => return close(&connection, &ended),
     };
@@ -327,7 +342,7 @@ async fn work(
     // The laptop is told first, since ending the agents may take a while.
     close(&served.connection, &ended);
     served.stop().await;
-    served.drop_ports().await;
+    drop_ports(served.ports).await;
 }
 
 /// A connected laptop that is paired, for as long as it is.
@@ -361,6 +376,19 @@ impl Paired {
         // It fails only without `access`, which would let nobody in either.
         let _ = self.changes.wait_for(|()| !access.knows(laptop)).await;
     }
+
+    /// What `work` gives, or [`Ended::NotPaired`] as soon as the laptop is not paired any more.
+    /// `work` is dropped then, or not even begun when the laptop was removed before.
+    async fn while_paired<T>(
+        &mut self,
+        work: impl Future<Output = Result<T, Ended>>,
+    ) -> Result<T, Ended> {
+        tokio::select! {
+            biased;
+            () = self.removed() => Err(Ended::NotPaired),
+            done = work => done,
+        }
+    }
 }
 
 /// The two halves of a stream that carries messages both ways.
@@ -373,10 +401,17 @@ async fn hello(connection: &Connection, version: &Version) -> Result<BothWays, E
     Ok((send, recv))
 }
 
-/// Makes the adapters that serve one connection.
-async fn make_ports(host: &Arc<Host>) -> Result<HostPorts, Ended> {
+/// Makes the adapters that serve one connection, off the thread of the connections.
+fn make_ports(host: &Arc<Host>) -> task::JoinHandle<Result<HostPorts, Ended>> {
     let host = Arc::clone(host);
-    spawn_blocking(move || (host.ports)()).await?
+    spawn_blocking(move || (host.ports)())
+}
+
+/// Drops the adapters of one connection, off the thread of the connections, since that waits for the
+/// agents to end. The tasks that use them have to be ended before.
+async fn drop_ports(ports: HostPorts) {
+    // An adapter that panics while it is dropped is gone all the same.
+    let _ = spawn_blocking(move || drop(ports)).await;
 }
 
 /// Closes the connection, unless it is gone already, and logs why it ended.
@@ -436,13 +471,7 @@ impl Served {
     /// Serves the laptop until the connection ends or the laptop is not `paired` any more, and says
     /// which.
     async fn run(&mut self, control: BothWays, paired: &mut Paired) -> Result<Infallible, Ended> {
-        tokio::select! {
-            // Nothing more is done for a laptop once it is removed, also when it was removed
-            // before this began.
-            biased;
-            () = paired.removed() => Err(Ended::NotPaired),
-            ended = self.talk(control) => ended,
-        }
+        paired.while_paired(self.talk(control)).await
     }
 
     /// Serves the laptop until the connection ends, and says why it did.
@@ -570,14 +599,6 @@ impl Served {
     async fn stop(&mut self) {
         self.tasks.shutdown().await;
         self.sessions.clear();
-    }
-
-    /// Drops the adapters, off the thread of the connections, since that waits for the agents to
-    /// end. The tasks have to be ended before.
-    async fn drop_ports(self) {
-        let ports = self.ports;
-        // An adapter that panics while it is dropped is gone all the same.
-        let _ = spawn_blocking(move || drop(ports)).await;
     }
 }
 
