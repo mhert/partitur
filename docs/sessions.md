@@ -864,8 +864,9 @@ tab says `loading…` while git reads, and shows the error with `retry` when it 
 review open a bar at the foot holds `Approve`, `Request changes` and what approving sends;
 without one the tab shows the latest review read-only.
 
-The data folder's format is 4 because of the review records and the settings proposals of
-`configure_children`; Partitur v0.7.0 and earlier refuse data written by this version (see
+The data folder's format is 6 because of the sessions on an existing branch or worktree, the
+review records, the settings proposals of `configure_children`, the images an agent showed and
+the host a project is on; Partitur v0.5.0 to v0.9.0 refuse data written by this version (see
 [Configuration](configuration.md)).
 
 ## Branches and worktrees an agent makes
