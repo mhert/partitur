@@ -212,6 +212,7 @@ mod tests {
             assert_eq!(laptop_name(bytes).to_string(), "Partitur");
         }
         let dir = tempfile::tempdir().unwrap();
-        assert!(!known(&dir).laptop().to_string().is_empty());
+        let own = laptop_name(gethostname::gethostname());
+        assert_eq!(known(&dir).laptop(), own);
     }
 }
