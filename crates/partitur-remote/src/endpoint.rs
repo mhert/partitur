@@ -314,7 +314,9 @@ fn transport(side: Side) -> TransportConfig {
         .max_idle_timeout(Some(IdleTimeout::from(IDLE_LIMIT)))
         .max_concurrent_bidi_streams(two_way)
         .max_concurrent_uni_streams(one_way)
-        .receive_window(window);
+        .receive_window(window)
+        // Nothing here is sent as a datagram, so none is kept.
+        .datagram_receive_buffer_size(None);
     transport
 }
 
