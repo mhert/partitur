@@ -6,6 +6,9 @@
 //! [`HostEvent::Lost`] of that connection nothing is known of it any more, and what needs one of
 //! its backends is refused as [`NotConnected`].
 //!
+//! [`HostState`] is what the app makes of it for the user, and [`HostView`] the host with its
+//! state.
+//!
 //! The facts travel as plain text: a host writes its paths without saying which machine they are
 //! on, and whoever reads them puts them on that host with [`HostFacts::placed_on`].
 
@@ -102,6 +105,33 @@ pub enum HostEvent {
         /// Why.
         reason: String,
     },
+}
+
+/// The state of the connection to a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostState {
+    /// There is none.
+    NotConnected {
+        /// Why, when one was lost or could not be made. `None` when none was asked for yet.
+        reason: Option<String>,
+    },
+    /// It is being made.
+    Connecting,
+    /// It is there.
+    Connected {
+        /// Why the configuration of the host cannot be used, if it cannot. Its built-in agent runs
+        /// then.
+        config_error: Option<String>,
+    },
+}
+
+/// A host as the user sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostView {
+    /// The host.
+    pub host: HostId,
+    /// The state of the connection to it.
+    pub state: HostState,
 }
 
 /// The host is not connected, so nothing can be asked of it.

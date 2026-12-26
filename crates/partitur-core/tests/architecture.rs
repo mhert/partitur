@@ -33,6 +33,8 @@ const FORBIDDEN: &[&str] = &[
     "NoProjectSettingsFile",
     "NoUpdates",
     "NoNotifier",
+    "HostLinks",
+    "NoHostLinks",
     "ToolNotes",
     "files_owner",
     "git_owner",

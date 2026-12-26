@@ -25,6 +25,9 @@
 //! [`ScriptedProjectSettingsFile`] does the same for the
 //! [`ProjectSettingsFile`](crate::ProjectSettingsFile) port.
 //!
+//! [`RecordingHostLinks`] does the same for the [`HostLinks`](crate::HostLinks) port, and
+//! [`connect_host`] lets a host connect.
+//!
 //! [`MemorySearch`] records each query it is asked and answers none.
 //!
 //! [`at`] and [`at_host`] name a path on this computer and on another machine.
@@ -58,6 +61,7 @@ use crate::tool_call::{ToolAnswer, ToolReply, ToolRole};
 mod attachments;
 mod config_file;
 mod files;
+mod host_links;
 mod notifier;
 mod paths;
 mod project_settings_file;
@@ -69,6 +73,7 @@ pub use config_file::{ConfigCall, ScriptedConfigFile};
 #[cfg(test)]
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
+pub use host_links::{HostCall, RecordingHostLinks, connect_host};
 pub use notifier::{NotifierCall, RecordingNotifier};
 pub use paths::{TestPath, at, at_host, host, on_disk};
 pub use project_settings_file::{ProjectSettingsCall, ScriptedProjectSettingsFile};

@@ -10,9 +10,9 @@ use tempfile::TempDir;
 
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
-    fixture_on, from_card, lose_pc, model, on_pc, project_dir, prompts, proposal_settings,
-    proposed, remote_app, remote_app_with, remote_project, repository, saved, select, send,
-    store_with, stored_session, two_children, waiting_on_the_card,
+    fixture_on, from_card, lose_pc, model, on_pc, pc_config, project_dir, prompts,
+    proposal_settings, proposed, remote_app, remote_app_with, remote_project, repository, saved,
+    select, send, store_with, stored_session, two_children, waiting_on_the_card,
 };
 use crate::app::tests::load_request;
 use crate::app::{AppError, Approval, ChildChoice};
@@ -20,10 +20,15 @@ use crate::backend::{
     AgentUpdate, BackendError, BackendEvent, PermissionKind, PermissionOption, SessionFailure,
     StopReason, ToolKind, ToolStatus,
 };
-use crate::host::NotConnected;
+use crate::config_file::{
+    AppliedConfig, ConfigEvent, ConfigSnapshot, ConfigValues, Fingerprint, HostConfig,
+};
+use crate::files::FilesQuery;
+use crate::host::{HostEvent, HostFacts, HostState, HostView, NotConnected};
+use crate::host_links::HostTarget;
 use crate::ids::{
-    BackendId, BackendInfo, BackendSessionId, ConfigValueId, PermissionId, PermissionOptionId,
-    ProjectId, RequestId, SessionId, ToolCallId,
+    BackendId, BackendInfo, BackendSessionId, ConfigValueId, HostLinkId, PermissionId,
+    PermissionOptionId, ProjectId, RequestId, SessionId, ToolCallId,
 };
 use crate::machine_path::{Machine, MachinePath};
 use crate::project::Project;
@@ -33,7 +38,10 @@ use crate::session::{
 };
 use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
 use crate::store::Store as _;
-use crate::testing::{Call, at, at_host, single_claude};
+use crate::testing::{
+    Call, ConfigCall, GitCall, HostCall, RecordingHostLinks, ScriptedConfigFile, at, at_host,
+    connect_host, host, single_claude,
+};
 use crate::tool_notes::ToolNotes;
 
 /// The machine `pc`.
@@ -762,4 +770,251 @@ fn a_load_that_a_connected_host_refuses_falls_back_to_a_new_session() {
         .unwrap();
     answer_files(&mut fixture);
     assert_eq!(prompts(&fixture.backend, &session.id).len(), 1);
+}
+
+/// An app with `project` in its store and the port it is given with `hosts`.
+fn app_with_hosts(project: &Project, hosts: Vec<HostConfig>) -> (Fixture, RecordingHostLinks) {
+    let (backends, default) = single_claude();
+    let mut fixture = fixture_on(store_with(project, &[]), backends, default);
+    let links = RecordingHostLinks::new();
+    fixture.app.set_hosts(Box::new(links.clone()), hosts);
+    (fixture, links)
+}
+
+/// The call that connects `to` under the number `link`.
+fn connects(link: u64, to: &HostConfig) -> HostCall {
+    HostCall::Connect(
+        HostLinkId(link),
+        HostTarget {
+            host: to.host.clone(),
+            address: to.address.clone(),
+        },
+    )
+}
+
+/// What a host offers whose one backend is `remote`.
+fn offers_remote() -> HostFacts {
+    HostFacts {
+        home: None,
+        temp_dirs: Vec::new(),
+        backends: vec![BackendInfo {
+            id: backend_id("remote"),
+            name: "remote".into(),
+            command: "pc-remote".into(),
+        }],
+        default: backend_id("remote"),
+        config_error: None,
+    }
+}
+
+/// The host `pc` in `state`.
+fn pc_in(state: HostState) -> HostView {
+    HostView {
+        host: host("pc"),
+        state,
+    }
+}
+
+fn not_connected(reason: Option<&str>) -> HostState {
+    HostState::NotConnected {
+        reason: reason.map(Into::into),
+    }
+}
+
+const CONNECTED: HostState = HostState::Connected { config_error: None };
+
+#[test]
+fn an_open_project_connects_its_host_at_the_start() {
+    let project = remote_project();
+
+    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
+
+    assert_eq!(links.calls(), [connects(1, &pc_config())]);
+    let connecting = pc_in(HostState::Connecting);
+    assert_eq!(fixture.app.hosts(), std::slice::from_ref(&connecting));
+    assert_eq!(fixture.app.host_of(&project.id), Some(connecting.clone()));
+    assert_eq!(fixture.app.tree().projects[0].host, Some(connecting));
+    assert!(fixture.app.backends_of(&project.id).is_empty());
+
+    connect_host(&mut fixture.app, &links, &host("pc"), offers_remote());
+
+    // It was asked for already.
+    assert_eq!(links.calls().len(), 1);
+    assert_eq!(fixture.app.host_of(&project.id), Some(pc_in(CONNECTED)));
+    assert_eq!(ids(fixture.app.backends_of(&project.id)), ["remote"]);
+    let (_dir, local) = local_project(&mut fixture);
+    assert_eq!(fixture.app.host_of(&local), None);
+}
+
+#[test]
+fn a_host_without_an_open_project_is_left_alone() {
+    let project = Project {
+        closed: true,
+        ..remote_project()
+    };
+
+    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
+
+    assert!(links.calls().is_empty());
+    assert_eq!(fixture.app.hosts(), [pc_in(not_connected(None))]);
+
+    fixture.app.connect_host(&host("pc"));
+    fixture.app.connect_host(&host("pc"));
+
+    assert_eq!(links.calls(), [connects(1, &pc_config())]);
+}
+
+#[test]
+fn the_reason_of_a_loss_is_kept() {
+    let project = remote_project();
+    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
+    connect_host(&mut fixture.app, &links, &host("pc"), offers_remote());
+    let lost = |link| HostEvent::Lost {
+        host: host("pc"),
+        link,
+        reason: "the connection to pc was lost".into(),
+    };
+
+    // Of another connection than the one there is.
+    fixture.app.apply_host_event(lost(HostLinkId(7)));
+    assert_eq!(ids(fixture.app.backends_of(&project.id)), ["remote"]);
+
+    fixture.app.apply_host_event(lost(HostLinkId(1)));
+
+    let reason = Some("the connection to pc was lost");
+    let expected = pc_in(not_connected(reason));
+    assert_eq!(fixture.app.host_of(&project.id), Some(expected));
+    assert!(fixture.app.backends_of(&project.id).is_empty());
+    // Nothing connects by itself.
+    assert_eq!(links.calls().len(), 1);
+}
+
+#[test]
+fn a_connected_host_gets_the_current_session_read_again() {
+    for env_open in [false, true] {
+        let project = Project {
+            instruction_files: vec!["AGENTS.md".into()],
+            ..remote_project()
+        };
+        let (mut fixture, _) = app_with_hosts(&project, vec![pc_config()]);
+        connect_pc(&mut fixture.app, &["remote"]);
+        let session = fixture
+            .app
+            .new_session(project.id, Scope::Repository(repository("api")))
+            .unwrap();
+        fixture.app.set_env_open(env_open);
+        lose_pc(&mut fixture.app);
+        let (reads, asked) = (fixture.files.queries().len(), fixture.git.calls().len());
+
+        connect_pc(&mut fixture.app, &["remote"]);
+
+        let queries = &fixture.files.queries()[reads..];
+        let instructions = FilesQuery::Read(on_pc("/w").join("AGENTS.md"));
+        assert!(queries.contains(&instructions), "{queries:?}");
+        let git = &fixture.git.calls()[asked..];
+        let card = GitCall::Inspect(on_pc("/w/api"));
+        assert_eq!(git.contains(&card), env_open, "{git:?}");
+        assert_eq!(fixture.app.current_session(), Some(session));
+        // Nothing of a session on this computer is read when the host is back.
+        let (_dir, local) = local_project(&mut fixture);
+        fixture.app.new_session(local, Scope::Project).unwrap();
+        lose_pc(&mut fixture.app);
+        let (reads, asked) = (fixture.files.queries().len(), fixture.git.calls().len());
+        connect_pc(&mut fixture.app, &["remote"]);
+        assert_eq!(fixture.files.queries().len(), reads);
+        assert_eq!(fixture.git.calls().len(), asked);
+    }
+}
+
+/// Has the app read a `config.toml` that names `hosts`.
+fn read_configuration(app: &mut crate::app::App, hosts: Vec<HostConfig>) {
+    let port = ScriptedConfigFile::new();
+    app.set_config_file(Box::new(port.clone()));
+    app.open_settings();
+    let Some(ConfigCall::Read(request)) = port.calls().pop() else {
+        panic!("the file is not read");
+    };
+    let applied = AppliedConfig {
+        global: SettingsLayer::default(),
+        backends: app.backends().to_vec(),
+        default: app.default_backend().clone(),
+        update_check: true,
+        hosts,
+    };
+    let values = ConfigValues {
+        worktree_path: None,
+        link_opener: None,
+        file_opener: None,
+        command_check_model: None,
+        notify: None,
+        update_check: true,
+        default: None,
+        backends: Vec::new(),
+        unresolved: std::collections::BTreeSet::new(),
+        hosts: Vec::new(),
+    };
+    app.apply_config_event(ConfigEvent::Read {
+        request,
+        outcome: Ok(ConfigSnapshot {
+            path: "/config.toml".into(),
+            fingerprint: Fingerprint(1),
+            values,
+            applied: Ok(applied),
+        }),
+    });
+}
+
+#[test]
+fn applying_the_configuration_drops_a_host_that_is_gone_and_keeps_the_others_connected() {
+    let project = remote_project();
+    let server = HostConfig {
+        host: host("server"),
+        ..pc_config()
+    };
+    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config(), server.clone()]);
+    for name in ["pc", "server"] {
+        connect_host(&mut fixture.app, &links, &host(name), offers_remote());
+    }
+    let calls = links.calls().len();
+
+    read_configuration(&mut fixture.app, vec![pc_config()]);
+
+    // It stays paired, for when it is named again.
+    let gone = HostCall::Disconnect(host("server"));
+    assert_eq!(links.calls()[calls..], [gone]);
+    assert_eq!(fixture.app.hosts(), [pc_in(CONNECTED)]);
+    assert_eq!(ids(fixture.app.backends_of(&project.id)), ["remote"]);
+
+    read_configuration(&mut fixture.app, vec![pc_config(), server]);
+
+    let state = not_connected(None);
+    let back = HostView {
+        host: host("server"),
+        state,
+    };
+    assert_eq!(fixture.app.hosts(), [pc_in(CONNECTED), back]);
+    assert_eq!(links.calls().len(), calls + 1);
+}
+
+#[test]
+fn projects_of_a_host_that_is_gone_from_the_file_stay() {
+    let project = remote_project();
+    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
+    connect_host(&mut fixture.app, &links, &host("pc"), offers_remote());
+
+    read_configuration(&mut fixture.app, Vec::new());
+
+    assert!(fixture.app.hosts().is_empty());
+    let tree = fixture.app.tree();
+    assert_eq!(tree.projects.len(), 1);
+    let expected = pc_in(not_connected(Some(
+        "pc is not set up on this computer; add it in the settings",
+    )));
+    assert_eq!(tree.projects[0].host, Some(expected));
+    assert!(fixture.app.backends_of(&project.id).is_empty());
+    assert_not_connected(fixture.app.new_session(project.id.clone(), Scope::Project));
+
+    // It connects by itself once it is named again.
+    read_configuration(&mut fixture.app, vec![pc_config()]);
+    assert_eq!(links.calls().last(), Some(&connects(2, &pc_config())));
 }

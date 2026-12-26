@@ -523,10 +523,17 @@ pub(crate) fn remote_project() -> Project {
 }
 
 /// Lets `pc` connect, offering `backends`, the first of them its default, with the home folder
-/// `/home/pc` and the temporary folder `/scratch`.
+/// `/home/pc` and the temporary folder `/scratch`. An app without a host is given `pc` first.
 pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
+    let pc = crate::testing::host("pc");
+    if app.hosts().is_empty() {
+        let links = crate::testing::RecordingHostLinks::new();
+        app.set_hosts(Box::new(links), vec![pc_config()]);
+    }
+    app.connect_host(&pc);
+    let link = app.host_states.link(&pc).unwrap();
     app.apply_host_event(HostEvent::Connected {
-        link: crate::ids::HostLinkId(1),
+        link,
         host: crate::testing::host("pc"),
         facts: HostFacts {
             config_error: None,
@@ -545,11 +552,21 @@ pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
     });
 }
 
-/// Lets the connection to `pc` go.
-pub(crate) fn lose_pc(app: &mut App) {
-    app.apply_host_event(HostEvent::Lost {
-        link: crate::ids::HostLinkId(1),
+/// The host `pc` as the configuration names it.
+pub(crate) fn pc_config() -> crate::config_file::HostConfig {
+    crate::config_file::HostConfig {
         host: crate::testing::host("pc"),
+        address: "pc.test".parse().unwrap(),
+        file_opener: None,
+    }
+}
+
+/// Lets the connection to `pc`, which there is, go.
+pub(crate) fn lose_pc(app: &mut App) {
+    let pc = crate::testing::host("pc");
+    app.apply_host_event(HostEvent::Lost {
+        link: app.host_states.link(&pc).unwrap(),
+        host: pc,
         reason: "the connection to pc was lost".into(),
     });
 }

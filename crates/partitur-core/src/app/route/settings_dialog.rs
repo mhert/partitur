@@ -457,10 +457,12 @@ impl App {
                 ConfigEffect::CheckCommand { request, command } => {
                     self.config.check_command(request, command);
                 }
-                ConfigEffect::Apply(applied) => {
+                ConfigEffect::Apply(mut applied) => {
+                    let hosts = std::mem::take(&mut applied.hosts);
                     let on = self.settings.apply(applied);
                     self.refresh_tool_notes();
                     self.set_update_check(on);
+                    self.configure_hosts(hosts);
                 }
                 ConfigEffect::ReadProject { request, project } => {
                     self.project_files.read(request, project);

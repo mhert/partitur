@@ -101,3 +101,10 @@ fn a_kind_counts_up() {
 
     assert_eq!(second.0, first.0 + 1);
 }
+
+#[test]
+fn the_connections_to_hosts_count_up() {
+    let mut ids = Ids::new();
+
+    assert_eq!((ids.host_link().0, ids.host_link().0), (1, 2));
+}

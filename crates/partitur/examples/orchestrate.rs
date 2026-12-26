@@ -62,7 +62,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::error::Error;
-use std::fmt::Display;
+use std::fmt::{Display, Write as _};
 use std::fs;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -82,12 +82,12 @@ use partitur::{Composed, KnownHostsFile, Setup, compose};
 use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BranchChoice, ChildChoice, ChildOutcome, Entry,
-    FilesEvent, HostEvent, HostId, HostLinkId, HostLinks, HostTarget, Machine, MachinePath,
-    ModuleEvent, OrchestratorTool, PartiturTool, PeerTool, ProjectId, Scope, SessionId,
-    SessionNode, SessionTool, Status, StopReason, StoreEvent, ToolCall, ToolStatus, TypedCode,
+    FilesEvent, HostEvent, HostId, Machine, MachinePath, ModuleEvent, NetAddress, OrchestratorTool,
+    PartiturTool, PeerTool, ProjectId, Scope, SessionId, SessionNode, SessionTool, Status,
+    StopReason, StoreEvent, ToolCall, ToolStatus,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::PairError;
+use partitur_remote::{KnownHosts, PairError, PairingCode};
 use partitur_store::StatePaths;
 use tracing_subscriber::EnvFilter;
 
@@ -194,14 +194,15 @@ fn run(started: Instant) -> Result<(), BoxError> {
     let ran = host.offer().and_then(|offer| {
         let root = MachinePath::new(Machine::Host(HostId::try_from(HOST)?), project_dir.path());
         say_instructions(started, &StatePaths::under(&host.serves));
-        let config = config_text(NO_AGENT, &[], toml::Table::new());
+        let mut config = config_text(NO_AGENT, &[], toml::Table::new());
+        write!(config, "[hosts.{HOST}]\naddress = \"{}\"\n", offer.address)?;
         orchestrate(
             started,
             project_dir.path(),
             &root,
             data_dir.path(),
             &config,
-            Some(offer),
+            Some(&offer),
         )
     });
     let ended = host.end();
@@ -238,7 +239,7 @@ fn orchestrate(
     root: &MachinePath,
     data: &Path,
     config: &str,
-    host: Option<Offer>,
+    host: Option<&Offer>,
 ) -> Result<(), BoxError> {
     // The adapter is configured as a user would configure it: a `config.toml` in the throwaway
     // data folder names the one backend, and the application is composed on it as the program
@@ -246,11 +247,14 @@ fn orchestrate(
     let config_file = data.join("config.toml");
     fs::write(&config_file, config)?;
     let hosted = host.is_some();
+    let known = KnownHostsFile::under(data);
+    if let Some(offer) = host {
+        pair(&known, offer)?;
+        say(started, format!("host {HOST} · paired"));
+    }
     let Composed {
         mut app,
         backend_events: events,
-        // Held until the run is over, since dropping it closes the connection.
-        links,
         host_events,
         mut store_events,
         files_events,
@@ -269,13 +273,9 @@ fn orchestrate(
         // The adapter inherits the example's environment, with nothing added.
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
-        known: Arc::new(KnownHostsFile::under(data)),
+        known: Arc::new(known),
     })?;
     let received = forward(events, tool_calls, files_events, host_events);
-    if let Some(offer) = host {
-        pair(&*links, &received, offer)?;
-        say(started, format!("host {HOST} · paired"));
-    }
     let driven = drive(started, &mut app, &received, &mut store_events, root);
     if let Err(error) = driven {
         // What a lost host ends can be read before its loss, which alone has the reason.
@@ -352,8 +352,9 @@ fn opened(
     received: &mpsc::Receiver<Incoming>,
     root: &MachinePath,
 ) -> Result<ProjectId, BoxError> {
-    if *root.machine() == Machine::Local {
-        app.open_project(root);
+    match root.machine() {
+        Machine::Local => app.open_project(root),
+        Machine::Host(host) => app.connect_host(host),
     }
     loop {
         match next(started, received)? {
@@ -390,36 +391,27 @@ fn take_host(app: &mut App, event: HostEvent) -> Result<(), BoxError> {
     lost.map_or(Ok(()), |reason| Err(reason.into()))
 }
 
-/// Pairs with the host that made `offer`, as `links` does for the user, and connects to it. What is
-/// heard of the host is `received`.
+/// Pairs with the host that made `offer` and keeps its certificate in `known`, as the window does
+/// for the user.
 ///
 /// # Errors
 ///
 /// Fails when the two are not paired.
-fn pair(
-    links: &dyn HostLinks,
-    received: &mpsc::Receiver<Incoming>,
-    offer: Offer,
-) -> Result<(), BoxError> {
-    let Offer { to, code } = offer;
+fn pair(known: &KnownHostsFile, offer: &Offer) -> Result<(), BoxError> {
+    let host = HostId::try_from(HOST)?;
+    let (identity, name) = (known.identity()?, known.laptop());
     let deadline = Instant::now() + LOOK_LIMIT;
     loop {
-        links.pair(to.clone(), code.clone());
         // It ends by itself in half a minute.
-        match received.recv()? {
-            Incoming::Host(HostEvent::Paired { .. }) => break,
+        match partitur_remote::pair(&offer.address, &identity, &offer.code, &name) {
+            Ok(certificate) => return Ok(known.remember(&host, &certificate)?),
             // The program looks for a new code every second, and nobody types one faster.
-            Incoming::Host(HostEvent::PairingFailed { reason, .. })
-                if reason == PairError::NoCode.to_string() && Instant::now() < deadline =>
-            {
+            Err(PairError::NoCode) if Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(200));
             }
-            Incoming::Host(HostEvent::PairingFailed { reason, .. }) => return Err(reason.into()),
-            _ => return Err("something else happened before the host was paired".into()),
+            Err(error) => return Err(error.into()),
         }
     }
-    links.connect(HostLinkId(1), to);
-    Ok(())
 }
 
 /// Why the host is lost, when that is `received` within [`LOSS_LIMIT`]. Everything received before
@@ -438,9 +430,9 @@ fn loss(received: &mpsc::Receiver<Incoming>) -> Option<String> {
 
 /// What the user carries from the host to this side.
 struct Offer {
-    /// The host and where it listens.
-    to: HostTarget,
-    code: TypedCode,
+    /// Where the host listens.
+    address: NetAddress,
+    code: PairingCode,
 }
 
 /// A running `partitur serve` on folders of its own. Dropping it ends it.
@@ -513,11 +505,8 @@ impl Host {
         // What it said instead may hold the code, so it is not printed.
         let code = code.ok_or("partitur pair showed no code")?;
         Ok(Offer {
-            to: HostTarget {
-                host: HostId::try_from(HOST)?,
-                address: self.listens.parse()?,
-            },
-            code: TypedCode::new(code),
+            address: self.listens.parse()?,
+            code: code.parse()?,
         })
     }
 

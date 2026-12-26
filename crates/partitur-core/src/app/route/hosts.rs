@@ -1,39 +1,111 @@
-//! Routes what is heard of the hosts: takes in what a host that connected offers, with which the
-//! settings that waited for it apply, and forgets it when the host is lost, with the probes that
-//! ran there. Either way the proposal tools' notes are written anew, and the probes are synced
-//! with what is wanted now.
+//! Routes what concerns the hosts. The hosts the configuration names go to [`HostStates`], which
+//! tells which of them to connect and which to let go, and so does what is heard of them.
+//!
+//! What a host that connected offers is taken in, the settings that waited for it apply, and the
+//! current session is read again when it is on that host, since what was asked while the host was
+//! away was refused. What a host offered is forgotten once it is lost, removed or connected anew,
+//! with the probes that ran there. Either way the proposal tools' notes are written anew, and the
+//! probes are synced with what is wanted now.
 //!
 //! A project's agents run on the machine its root is on, so every question about backends, the
 //! default backend, the home folder and the temporary folders is asked of that machine. While
 //! its host is not connected a project offers no backend, and what would start or prompt an
 //! agent there is refused as [`NotConnected`](crate::NotConnected).
+//!
+//! [`HostStates`]: crate::app::host_states::HostStates
 
+use crate::app::host_states::HostEffect;
 use crate::app::{App, AppError};
-use crate::host::HostEvent;
-use crate::ids::{BackendInfo, ProjectId, SessionId};
+use crate::config_file::HostConfig;
+use crate::host::{HostEvent, HostView};
+use crate::host_links::HostLinks;
+use crate::ids::{BackendInfo, HostId, ProjectId, SessionId};
 use crate::machine_path::Machine;
 
 impl App {
+    /// Takes the port the hosts are connected through and the hosts of the configuration, and
+    /// connects those that an open project is on. Until then the app has no hosts.
+    pub fn set_hosts(&mut self, links: Box<dyn HostLinks>, hosts: Vec<HostConfig>) {
+        self.host_links = links;
+        self.configure_hosts(hosts);
+    }
+
+    /// Takes `hosts` as those the configuration names now: a new one that an open project is on is
+    /// connected, and one that is not named any more is disconnected. The others stay connected.
+    pub(in crate::app) fn configure_hosts(&mut self, hosts: Vec<HostConfig>) {
+        let projects = self.sessions.projects();
+        let effects = self.host_states.configure(hosts, projects, &mut self.ids);
+        self.perform_hosts(effects);
+    }
+
+    /// The hosts the configuration names, by name.
+    #[must_use]
+    pub fn hosts(&self) -> Vec<HostView> {
+        self.host_states.all()
+    }
+
+    /// The host `project` is on, `None` for one of this computer. It may be one the configuration
+    /// does not name, which is not connected.
+    #[must_use]
+    pub fn host_of(&self, project: &ProjectId) -> Option<HostView> {
+        self.host_states.on(self.sessions.machine_of(project))
+    }
+
+    /// Connects `host`, in the background. Does nothing while it is connected or connecting, nor
+    /// for one the configuration does not name.
+    pub fn connect_host(&mut self, host: &HostId) {
+        let effect = self.host_states.connect(host, &mut self.ids);
+        self.perform_hosts(effect);
+    }
+
     /// Takes in `event`. What a connected host offers replaces what it offered before, and the
     /// approved settings that waited for it apply to its sessions. A lost host offers nothing
     /// from then on, and its probes are gone with it; its sessions and their histories stay as
-    /// they are.
+    /// they are. What is told of a connection that was replaced or let go changes nothing.
     pub fn apply_host_event(&mut self, event: HostEvent) {
-        match event {
-            HostEvent::Connected { host, facts, .. } => {
-                self.settings.host_connected(host.clone(), facts);
-                self.apply_pending_on(&host);
+        let effects = self.host_states.heard(event, &mut self.ids);
+        self.perform_hosts(effects);
+    }
+
+    /// Performs `effects` in order.
+    fn perform_hosts(&mut self, effects: impl IntoIterator<Item = HostEffect>) {
+        for effect in effects {
+            match effect {
+                HostEffect::Connect(link, to) => self.host_links.connect(link, to),
+                HostEffect::Disconnect(host) => self.host_links.disconnect(&host),
+                HostEffect::Arrived(host, facts) => {
+                    self.settings.host_connected(host.clone(), facts);
+                    self.apply_pending_on(&host);
+                    self.read_current_on(&host);
+                    self.offers_changed();
+                }
+                HostEffect::Left(host) => {
+                    self.settings.host_lost(&host);
+                    let effects = self.probes.host_lost(&host);
+                    self.perform_probes(effects);
+                    self.offers_changed();
+                }
             }
-            HostEvent::Lost { host, reason, .. } => {
-                tracing::warn!("lost the host {host}: {reason}");
-                self.settings.host_lost(&host);
-                let effects = self.probes.host_lost(&host);
-                self.perform_probes(effects);
-            }
-            HostEvent::Paired { .. } | HostEvent::PairingFailed { .. } => return,
         }
+    }
+
+    /// Brings up to date what depends on the backends the machines offer.
+    fn offers_changed(&mut self) {
         self.refresh_tool_notes();
         self.sync_probes();
+    }
+
+    /// Reads the context of the current session again, and git for its card while the Env tab is
+    /// open, when the session is on `host`.
+    fn read_current_on(&mut self, host: &HostId) {
+        let Some(current) = self.sessions.current().cloned() else {
+            return;
+        };
+        if matches!(self.machine_of(&current), Machine::Host(on) if on == host) {
+            // A current session is always known, and so is its project.
+            let _ = self.read_context(&current);
+            self.recheck_env_git(&current);
+        }
     }
 
     /// The backends the sessions of `project` can run on: those of the machine its root is on,

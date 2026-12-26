@@ -54,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Nothing reports backend events or calls tools here; keeping the senders alive keeps
     // the streams open.
     let (_sender, events) = futures::channel::mpsc::unbounded();
+    let (_host_sender, host_events) = futures::channel::mpsc::unbounded();
     let (git_sender, git_events) = futures::channel::mpsc::unbounded();
     let (store_sender, store_events) = futures::channel::mpsc::unbounded();
     let (files_sender, files_events) = futures::channel::mpsc::unbounded();
@@ -92,6 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     partitur_iced::run(
         app,
         events,
+        host_events,
         git_events,
         store_events,
         files_events,

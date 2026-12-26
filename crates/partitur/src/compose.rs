@@ -24,9 +24,8 @@ use partitur_config::{
     Config, ConfigError, ConfigSetup, DiskConfigFile, global_settings, hosts, update_check,
 };
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HostEvent, HostLinks,
-    HtmlOffer, ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
-    Version,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HostEvent, HtmlOffer,
+    ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall, Version,
 };
 use partitur_process::ProcessEnv;
 use partitur_remote::{KnownHosts, Linking, Sinks, route};
@@ -52,17 +51,15 @@ pub struct Setup {
 
 /// The composed application: the app on its ports, and the stream of each port's answers.
 ///
-/// The app owns the store's writer and the backend, which owns the tool server. Dropping the
-/// app carries out every write still queued and then shuts the backend down, which may wait for the
-/// agents. Dropping the links waits for the hosts, for at most about two seconds each. Both are for
-/// the end of the program.
+/// The app owns the store's writer, the backend, which owns the tool server, and the connections to
+/// the hosts. Dropping the app carries out every write still queued, then shuts the backend down,
+/// which may wait for the agents, and then closes the connections, which waits for the hosts, for
+/// at most about two seconds each. That is for the end of the program.
 pub struct Composed {
     /// The application, loaded from the data folder.
     pub app: App,
     /// What the agents report, and the tools the tool server answered itself.
     pub backend_events: UnboundedReceiver<BackendEvent>,
-    /// Connects and pairs the hosts. There is none at first. Dropping it closes every connection.
-    pub links: Box<dyn HostLinks>,
     /// What is heard of the hosts.
     ///
     /// The end of a host's connection is reported last, after what was open there has ended. But
@@ -107,6 +104,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     } = setup;
     let (config, layer, config_error) = load_config(&config_file);
     let update_check = update_check(&config);
+    let hosts = hosts(&config, &config_file)?;
     let paths = StatePaths::under(&data_dir);
     // Every write after the start goes through this one thread, in order, so the window
     // never waits on the disk. The app owns the writer, and drops it before the backend.
@@ -175,11 +173,12 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         config_error.as_ref(),
     );
     let project_settings_events = project_settings_port(&mut app, paths);
+    // The hosts that an open project is on start to connect here, in the background.
+    app.set_hosts(routed.links, hosts);
     backfill.start();
     Ok(Composed {
         app,
         backend_events,
-        links: routed.links,
         host_events,
         git_events,
         store_events,

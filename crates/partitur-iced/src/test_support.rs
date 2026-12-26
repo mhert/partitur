@@ -19,12 +19,12 @@ use iced::Task;
 use iced_test::Simulator;
 use iced_test::selector::Candidate;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingReply, at,
-    at_host, single_claude,
+    Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingHostLinks,
+    RecordingReply, at, at_host, connect_host, single_claude,
 };
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BackendSessionId,
-    BranchChoice, ChildChoice, GlobalSettings, HostEvent, HostFacts, Machine, MachinePath,
+    BranchChoice, ChildChoice, GlobalSettings, HostConfig, HostFacts, Machine, MachinePath,
     ModuleEvent, PartiturTool, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope,
     SessionId, StopReason, SuperpowersV7Event, ToolCall, TranscriptRecord,
 };
@@ -722,11 +722,14 @@ fn plain_of(
             default: state.app.default_backend().clone(),
         };
         let host = host.clone();
-        state.app.apply_host_event(HostEvent::Connected {
-            host,
-            link: partitur_core::HostLinkId(1),
-            facts,
-        });
+        let links = RecordingHostLinks::new();
+        let config = HostConfig {
+            host: host.clone(),
+            address: "pc.test".parse().unwrap(),
+            file_opener: None,
+        };
+        state.app.set_hosts(Box::new(links.clone()), vec![config]);
+        connect_host(&mut state.app, &links, &host, facts);
     }
     let project = partitur_core::testing::open_project(&mut state.app, &files, folder).unwrap();
     let session = state.app.new_session(project, Scope::Project).unwrap();

@@ -14,8 +14,8 @@ use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
     backend_id, call_propose, call_send_to_child, call_tool, connect_pc, decision, deferred,
     end_with, ended_at_checkpoint, finish, fixture_on, last_prompt, lose_pc, orchestrate,
-    project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint, read_request,
-    remote_app, remote_project, repository, saved, select, send, status, store_with,
+    pc_config, project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint,
+    read_request, remote_app, remote_project, repository, saved, select, send, status, store_with,
     stored_session, two_children, unattached_child,
 };
 use crate::app::tests::agent_options;
@@ -26,7 +26,8 @@ use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
 use crate::clock::Clock as _;
-use crate::host::{HostEvent, HostFacts, NotConnected};
+use crate::config_file::HostConfig;
+use crate::host::{HostFacts, NotConnected};
 use crate::ids::ProposalId;
 use crate::ids::{
     BackendInfo, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
@@ -4911,17 +4912,22 @@ fn a_connected_host_applies_only_the_settings_that_waited_for_it() {
         })
         .unwrap();
 
-    family.fixture.app.apply_host_event(HostEvent::Connected {
-        link: crate::ids::HostLinkId(1),
+    let links = crate::testing::RecordingHostLinks::new();
+    let elsewhere = HostConfig {
         host: crate::testing::host("elsewhere"),
-        facts: HostFacts {
-            config_error: None,
-            home: None,
-            temp_dirs: Vec::new(),
-            backends: Vec::new(),
-            default: backend_id("remote"),
-        },
-    });
+        ..pc_config()
+    };
+    let hosts = vec![elsewhere.clone(), pc_config()];
+    let app = &mut family.fixture.app;
+    app.set_hosts(Box::new(links.clone()), hosts);
+    let facts = HostFacts {
+        config_error: None,
+        home: None,
+        temp_dirs: Vec::new(),
+        backends: Vec::new(),
+        default: backend_id("remote"),
+    };
+    crate::testing::connect_host(app, &links, &elsewhere.host, facts);
 
     let session = family.fixture.app.session(&child).unwrap();
     assert_eq!(session.pending_settings, waiting);

@@ -68,7 +68,7 @@ use iced::widget::space;
 use iced::widget::text::LineHeight;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::{
-    App, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent,
+    App, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, HostEvent, NotifierEvent,
     ProjectSettingsEvent, Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
@@ -111,16 +111,16 @@ pub enum Run {
 /// Opens the Partitur window for `app` and runs it until `run` says it ends: until the window
 /// is closed, or until it has drawn its first frame.
 ///
-/// Every event `events`, `git_events`, `store_events` and `files_events` yield is applied to
-/// `app` as it arrives, and every call `tool_calls` yields is handled by it; the backend, the
-/// git port, the store's queue, the files port and the tool server keep the matching senders. A failed write to the store
-/// shows in the error bar. Widgets are shown through `widget_host`, which reports what
-/// its views do through `widget_events`. The files attached to a prompt are kept through
-/// `attachments`. The search panel searches the sessions'
-/// conversations through `search`, which answers through `search_events`. The sessions' desktop notices go to the notifier
-/// `app` holds ([`App::set_notifier`]), which reports clicks and failures through
-/// `notifier_events`, the update checker's answers arrive through `updates_events` and the
-/// config file's through `config_events` and the project settings files' through
+/// Every event `events`, `host_events`, `git_events`, `store_events` and `files_events` yield is
+/// applied to `app` as it arrives, and every call `tool_calls` yields is handled by it; the
+/// backend, the port of the hosts, the git port, the store's queue, the files port and the tool
+/// server keep the matching senders. A failed write to the store shows in the error bar. Widgets
+/// are shown through `widget_host`, which reports what its views do through `widget_events`. The
+/// files attached to a prompt are kept through `attachments`. The search panel searches the
+/// sessions' conversations through `search`, which answers through `search_events`. The sessions'
+/// desktop notices go to the notifier `app` holds ([`App::set_notifier`]), which reports clicks and
+/// failures through `notifier_events`, the update checker's answers arrive through `updates_events`
+/// and the config file's through `config_events` and the project settings files' through
 /// `project_settings_events`; a receiver whose senders are gone reports nothing. A configured link
 /// opener runs in `env`, added to the inherited environment; its thread waits while `env` is
 /// still pending, the window never does.
@@ -155,6 +155,7 @@ pub enum Run {
 ///     Box::new(partitur_core::testing::FixedClock::default()),
 /// )?;
 /// let (_sender, events) = futures::channel::mpsc::unbounded();
+/// let (_host_sender, host_events) = futures::channel::mpsc::unbounded();
 /// let (_git_sender, git_events) = futures::channel::mpsc::unbounded();
 /// let (_store_sender, store_events) = futures::channel::mpsc::unbounded();
 /// let (_files_sender, files_events) = futures::channel::mpsc::unbounded();
@@ -172,6 +173,7 @@ pub enum Run {
 /// partitur_iced::run(
 ///     app,
 ///     events,
+///     host_events,
 ///     git_events,
 ///     store_events,
 ///     files_events,
@@ -198,6 +200,7 @@ pub enum Run {
 pub fn run(
     app: App,
     events: UnboundedReceiver<BackendEvent>,
+    host_events: UnboundedReceiver<HostEvent>,
     git_events: UnboundedReceiver<GitEvent>,
     store_events: UnboundedReceiver<StoreEvent>,
     files_events: UnboundedReceiver<FilesEvent>,
@@ -225,6 +228,7 @@ pub fn run(
         search_events,
     );
     let ports = (
+        host_events,
         git_events,
         store_events,
         files_events,
@@ -237,6 +241,7 @@ pub fn run(
     let boot = move || match seed.take() {
         Some((app, events, ports, tool_calls, widgets, env)) => {
             let (
+                host_events,
                 git_events,
                 store_events,
                 files_events,
@@ -252,6 +257,7 @@ pub fn run(
             state.widget_host = widget_host;
             state.attachments = attachments;
             state.search = search;
+            let hosts = bridge::host_events(host_events);
             let git = bridge::git_events(git_events);
             let store = bridge::store_events(store_events);
             let files = bridge::files_events(files_events);
@@ -265,6 +271,7 @@ pub fn run(
                 Shell(Some(state), run),
                 Task::batch([
                     task,
+                    hosts,
                     git,
                     store,
                     files,

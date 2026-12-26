@@ -267,6 +267,7 @@ use crate::git::{Git, GitError};
 use crate::git_card::Boundary;
 use crate::history_marks::{HistoryMarks, UNREAD_HISTORY};
 use crate::host::NotConnected;
+use crate::host_links::{HostLinks, NoHostLinks};
 use crate::ids::{
     BackendId, BackendInfo, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProjectId,
     ProposalId, RepositoryId, RequestId, SessionId,
@@ -312,6 +313,7 @@ mod folders;
 mod generated;
 mod git_ask;
 mod git_queue;
+mod host_states;
 mod ids;
 mod lookups;
 mod notice_standing;
@@ -639,6 +641,10 @@ pub struct App {
     updates: UpdateCheck,
     /// Where checks for a newer release go; [`NoUpdates`] until [`App::set_updates`].
     updates_port: Box<dyn Updates>,
+    /// The hosts the configuration names, and the state of the connection to each.
+    host_states: host_states::HostStates,
+    /// Where hosts are connected; [`NoHostLinks`] until [`set_hosts`](Self::set_hosts).
+    host_links: Box<dyn HostLinks>,
     /// Every session's unsent prompt, and which of them are unsaved.
     prompt_drafts: PromptDrafts,
     /// Where `config.toml` is read and written; [`NoConfigFile`] until
@@ -794,6 +800,8 @@ impl App {
             notices: SessionNotices::new(interrupted),
             updates,
             updates_port: Box::new(NoUpdates),
+            host_states: host_states::HostStates::default(),
+            host_links: Box::new(NoHostLinks),
             prompt_drafts,
             config: Box::new(NoConfigFile),
             project_files: Box::new(NoProjectSettingsFile),
@@ -1440,6 +1448,7 @@ impl App {
         )
         .with(
             |project| self.workspaces.cleaning(project),
+            |machine| self.host_states.on(machine),
             self.openings.nodes(),
         )
     }

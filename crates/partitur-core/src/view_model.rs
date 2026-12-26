@@ -24,12 +24,13 @@ use crate::archive::Archived;
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, PermissionOption};
 use crate::git::{CommitInfo, Diff};
 use crate::git_card::{Boundary, GitCardView, LiveGit, outside_paths};
+use crate::host::HostView;
 use crate::ids::{
     BackendId, BackendInfo, ConfigValueId, PermissionId, ProjectId, ProposalId, RepositoryId,
     ReviewId, SessionId,
 };
 use crate::instructions::{InstructionChain, InstructionScope};
-use crate::machine_path::MachinePath;
+use crate::machine_path::{Machine, MachinePath};
 use crate::orchestrator::orchestrated_repositories;
 use crate::peers::SiblingDefaults;
 use crate::project::{Project, Repository};
@@ -76,6 +77,8 @@ pub struct ProjectNode {
     /// The names of the agent instruction files in the project root, as
     /// [`Project::instruction_files`] lists them.
     pub instruction_files: Vec<String>,
+    /// The host the project is on, `None` for one of this computer.
+    pub host: Option<HostView>,
     /// The project's live top-level sessions, those needing you first, then the running ones,
     /// then the rest.
     pub sessions: Vec<SessionNode>,
@@ -886,15 +889,18 @@ impl TreeModel {
     }
 
     /// The tree with what the app knows beyond the sessions: each project
-    /// [`cleaning`](ProjectNode::cleaning) as `cleaning` answers for it, and `opening`, the
-    /// folders being opened.
+    /// [`cleaning`](ProjectNode::cleaning) as `cleaning` answers for it, its
+    /// [`host`](ProjectNode::host) as `host` tells for its machine, and `opening`, the folders
+    /// being opened.
     pub(crate) fn with(
         mut self,
         cleaning: impl Fn(&ProjectId) -> bool,
+        host: impl Fn(&Machine) -> Option<HostView>,
         opening: Vec<OpeningNode>,
     ) -> Self {
         for project in &mut self.projects {
             project.cleaning = cleaning(&project.id);
+            project.host = host(project.root.machine());
         }
         self.opening = opening;
         self
@@ -1351,6 +1357,7 @@ fn project_node(project: &Project, sessions: &[Session], live: Live<'_>) -> Proj
         name: project.name.clone(),
         root: project.root.clone(),
         instruction_files: project.instruction_files.clone(),
+        host: None,
         sessions,
         archived,
         repositories: project
@@ -3014,6 +3021,7 @@ mod tests {
             name: "work".into(),
             root: at("/work"),
             instruction_files: Vec::new(),
+            host: None,
             sessions,
             archived,
             repositories: Vec::new(),
@@ -3323,26 +3331,45 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_takes_each_projects_cleaning_and_the_folders_being_opened() {
+    fn the_tree_takes_what_the_app_knows_of_each_project_and_the_folders_being_opened() {
         let (cleaning, quiet) = (project(), project());
+        let host = HostView {
+            host: crate::testing::host("pc"),
+            state: crate::host::HostState::Connecting,
+        };
+        let remote = Project {
+            root: crate::testing::at_host("pc", "/w"),
+            ..project()
+        };
         let opening = vec![OpeningNode {
             name: "new".into(),
             folder: at("/new"),
         }];
 
         let tree = TreeModel::build(
-            &[cleaning.clone(), quiet.clone()],
+            &[cleaning.clone(), quiet.clone(), remote.clone()],
             &[],
             live(&HashMap::new()),
         )
-        .with(|project| project == &cleaning.id, opening.clone());
+        .with(
+            |project| project == &cleaning.id,
+            |machine| (machine == remote.root.machine()).then(|| host.clone()),
+            opening.clone(),
+        );
 
-        let flags: Vec<(ProjectId, bool)> = tree
+        let known: Vec<_> = tree
             .projects
             .iter()
-            .map(|node| (node.id.clone(), node.cleaning))
+            .map(|node| (node.id.clone(), node.cleaning, node.host.clone()))
             .collect();
-        assert_eq!(flags, [(cleaning.id, true), (quiet.id, false)]);
+        assert_eq!(
+            known,
+            [
+                (cleaning.id, true, None),
+                (quiet.id, false, None),
+                (remote.id, false, Some(host)),
+            ]
+        );
         assert_eq!(tree.opening, opening);
     }
 

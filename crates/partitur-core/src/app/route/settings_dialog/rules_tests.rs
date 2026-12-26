@@ -16,8 +16,8 @@ use crate::app::ChildChoice;
 use crate::app::settings_dialog::{BackendRow, ModelBlock, ModelRow, SettingField, Shift};
 use crate::app::test_support::{
     Fixture, attached_session, backend_id, choice, closed, connect_pc, fixture_on, lose_pc, on_pc,
-    project_dir, proposal_id, proposal_settings, proposed, remote_project, repository, send,
-    store_with,
+    pc_config, project_dir, proposal_id, proposal_settings, proposed, remote_project, repository,
+    send, store_with,
 };
 use crate::backend::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
@@ -634,7 +634,7 @@ fn adding_a_blank_model_writes_nothing() {
     );
 }
 
-/// A `config.toml` snapshot whose backends are `ids`, the first the default.
+/// A `config.toml` snapshot whose backends are `ids`, the first the default, and whose host is `pc`.
 fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
     let backends = configured(ids);
     ConfigSnapshot {
@@ -653,7 +653,7 @@ fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
             unresolved: BTreeSet::new(),
         },
         applied: Ok(AppliedConfig {
-            hosts: Vec::new(),
+            hosts: vec![pc_config()],
             global: SettingsLayer::default(),
             default: backends[0].id.clone(),
             backends,

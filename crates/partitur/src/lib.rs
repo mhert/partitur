@@ -430,9 +430,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let Composed {
         mut app,
         backend_events,
-        // There are no hosts yet, so neither is used.
-        links: _links,
-        host_events: _,
+        host_events,
         git_events,
         store_events,
         files_events,
@@ -469,9 +467,11 @@ fn start(command: &Command) -> anyhow::Result<()> {
     // out every write still queued and joins its thread. Dropping the backend then shuts it
     // down: every session's turn is cancelled and every adapter process ends. Only then is the
     // tool server dropped, which stops it, so no session loses its tools while it still runs.
+    // Last the connections to the hosts are closed, whose agents end with them.
     partitur_iced::run(
         app,
         backend_events,
+        host_events,
         git_events,
         store_events,
         files_events,

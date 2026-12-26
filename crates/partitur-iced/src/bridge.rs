@@ -1,13 +1,14 @@
-//! Carries what the backend, the git port, the store's queue, the files port, the widget
-//! engine, the search port, the desktop notifier, the update checker and the config file report and the tool calls of
-//! orchestrator sessions into the iced runtime. Each source's task ends once every sender of its channel is gone.
+//! Carries what the backend, the hosts, the git port, the store's queue, the files port, the widget
+//! engine, the search port, the desktop notifier, the update checker and the config file report and
+//! the tool calls of orchestrator sessions into the iced runtime. Each source's task ends once
+//! every sender of its channel is gone.
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::Task;
 use partitur_core::{
-    BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProjectSettingsEvent,
-    SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
+    BackendEvent, ConfigEvent, FilesEvent, GitEvent, HostEvent, NotifierEvent,
+    ProjectSettingsEvent, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
 use partitur_widget_host::WidgetHostEvent;
 
@@ -17,6 +18,12 @@ use crate::app::Message;
 /// until every sender is gone.
 pub fn events(receiver: UnboundedReceiver<BackendEvent>) -> Task<Message> {
     Task::stream(receiver.map(Message::Backend))
+}
+
+/// A task that turns every event `receiver` yields into a [`Message::Host`], in order, until
+/// every sender is gone.
+pub fn host_events(receiver: UnboundedReceiver<HostEvent>) -> Task<Message> {
+    Task::stream(receiver.map(|event| Message::Host(Box::new(event))))
 }
 
 /// A task that turns every event `receiver` yields into a [`Message::Git`], in order, until
@@ -136,6 +143,25 @@ mod tests {
             messages,
             [Message::Backend(first), Message::Backend(second)]
         );
+    }
+
+    #[test]
+    fn every_host_event_becomes_a_message_in_order() {
+        let (sender, receiver) = mpsc::unbounded();
+        let host = partitur_core::testing::host("pc");
+        let first = HostEvent::Paired { host: host.clone() };
+        let second = HostEvent::PairingFailed {
+            host,
+            reason: "no code".into(),
+        };
+        sender.unbounded_send(first.clone()).unwrap();
+        sender.unbounded_send(second.clone()).unwrap();
+        drop(sender);
+
+        let messages = outputs(host_events(receiver));
+
+        let expected = [first, second].map(|event| Message::Host(Box::new(event)));
+        assert_eq!(messages, expected);
     }
 
     #[test]

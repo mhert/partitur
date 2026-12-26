@@ -261,7 +261,8 @@ impl Settings {
 
     /// Takes the global layer and this computer's backends and default backend from a
     /// `config.toml` that applies, keeping its home and temporary folders and what the hosts
-    /// offer, and returns whether the file wants the check for updates.
+    /// offer, and returns whether the file wants the check for updates. The hosts it names are not
+    /// kept here.
     pub(super) fn apply(&mut self, applied: AppliedConfig) -> bool {
         self.global = applied.global;
         self.local.backends = applied.backends;

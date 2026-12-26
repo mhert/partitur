@@ -31,9 +31,9 @@ use iced::theme::Mode;
 use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::{
-    App, AppError, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, MachinePath,
-    NoAttachments, NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent, SessionId,
-    StoreEvent, ToolCall, TreeModel, UpdatesEvent,
+    App, AppError, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, HostEvent,
+    MachinePath, NoAttachments, NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent,
+    SessionId, StoreEvent, ToolCall, TreeModel, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
 use partitur_widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
@@ -161,6 +161,8 @@ const COPY_FADE_TICK: Duration = Duration::from_millis(250);
 pub enum Message {
     /// The backend reported something.
     Backend(BackendEvent),
+    /// Something was heard of a host.
+    Host(Box<HostEvent>),
     /// The git port reported the outcome of a request.
     Git(GitEvent),
     /// The store's queue reported a failed write or a load.
@@ -452,6 +454,7 @@ impl Follows {
             | Message::Notifier(_)
             | Message::Focus(_)
             | Message::Updates(_)
+            | Message::Host(_)
             | Message::Config(_)
             | Message::ProjectSettings(_)
             | Message::OpenUpdate
@@ -641,6 +644,15 @@ fn sessions_seen(app: &App) -> (Option<SessionId>, Vec<SessionId>) {
     (app.current_session(), app.live_sessions())
 }
 
+/// Applies what was heard of a host. The split cards of its sessions ask again, since they can be
+/// checked only while it is connected, and settings that waited for it may have added entries.
+fn host_event(state: &mut State, event: HostEvent) -> Task<Message> {
+    state.app.apply_host_event(event);
+    session_view::refresh_checks(state);
+    session_view::sync_markdown(state);
+    Task::none()
+}
+
 /// Applies what git answered, which the split cards and the new-session sheet then take in.
 fn git_event(state: &mut State, event: GitEvent) -> Task<Message> {
     let was_creating = state.app.draft().is_some_and(|draft| draft.creating);
@@ -718,6 +730,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             flow::sync(state);
             Task::none()
         }
+        Message::Host(event) => host_event(state, *event),
         Message::Git(event) => git_event(state, event),
         Message::Store(event) => {
             let indexed = matches!(event, StoreEvent::SearchIndexed);
@@ -1622,6 +1635,37 @@ mod tests {
         .unwrap();
         app.set_config_file(Box::new(port.clone()));
         app
+    }
+
+    #[test]
+    fn a_host_event_reaches_the_app() {
+        let mut plain = plain();
+        let links = partitur_core::testing::RecordingHostLinks::new();
+        let pc = partitur_core::testing::host("pc");
+        let config = partitur_core::HostConfig {
+            host: pc.clone(),
+            address: "pc.test".parse().unwrap(),
+            file_opener: None,
+        };
+        let app = &mut plain.state.app;
+        app.set_hosts(Box::new(links.clone()), vec![config]);
+        app.connect_host(&pc);
+        assert_eq!(app.hosts()[0].state, partitur_core::HostState::Connecting);
+
+        let reason = "pc does not answer".to_owned();
+        apply(
+            &mut plain.state,
+            [Message::Host(Box::new(HostEvent::Lost {
+                link: links.link(&pc).unwrap(),
+                host: pc,
+                reason: reason.clone(),
+            }))],
+        );
+
+        let state = partitur_core::HostState::NotConnected {
+            reason: Some(reason),
+        };
+        assert_eq!(plain.state.app.hosts()[0].state, state);
     }
 
     #[test]

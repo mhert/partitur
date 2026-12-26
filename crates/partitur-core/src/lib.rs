@@ -104,7 +104,7 @@ pub use git::{
 };
 pub use git_card::{GitCardView, LiveGit, head_label};
 pub use history_marks::HistoryMarks;
-pub use host::{HostEvent, HostFacts, NotConnected};
+pub use host::{HostEvent, HostFacts, HostState, HostView, NotConnected};
 pub use host_links::{HostLinks, HostTarget, NoHostLinks, TypedCode};
 pub use html_offer::HtmlOffer;
 pub use ids::{

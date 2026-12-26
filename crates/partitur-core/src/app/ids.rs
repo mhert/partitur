@@ -8,7 +8,9 @@ use std::collections::HashMap;
 
 use crate::config_file::ConfigRequestId;
 use crate::files::FilesRequestId;
-use crate::ids::{GitRequestId, ProjectId, ProposalId, QuestionId, RequestId, ReviewId, SessionId};
+use crate::ids::{
+    GitRequestId, HostLinkId, ProjectId, ProposalId, QuestionId, RequestId, ReviewId, SessionId,
+};
 use crate::store::LoadId;
 
 /// Who asked a request to the files port, and so takes its answer.
@@ -82,6 +84,8 @@ pub(super) struct Ids {
     files_owners: HashMap<FilesRequestId, FilesOwner>,
     /// The last [`ConfigRequestId`] drawn.
     config: u64,
+    /// The last [`HostLinkId`] drawn.
+    host_link: u64,
     /// The last [`GitRequestId`] drawn.
     git: u64,
     /// The owner of each [`GitRequestId`] drawn that was neither answered nor forgotten. An entry
@@ -173,6 +177,12 @@ impl Ids {
     pub(super) fn config(&mut self) -> ConfigRequestId {
         self.config = self.config.saturating_add(1);
         ConfigRequestId(self.config)
+    }
+
+    /// The next number of a connection to a host.
+    pub(super) fn host_link(&mut self) -> HostLinkId {
+        self.host_link = self.host_link.saturating_add(1);
+        HostLinkId(self.host_link)
     }
 
     /// The next id of a request to git, which `owner` asks; the owner is kept until

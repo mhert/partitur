@@ -365,6 +365,7 @@ mod tests {
                 name: name.into(),
                 root: at(PathBuf::from("/work").join(name)),
                 instruction_files: Vec::new(),
+                host: None,
                 sessions,
                 archived: Vec::new(),
                 repositories: Vec::new(),

@@ -20,8 +20,8 @@ use futures::channel::mpsc::{TryRecvError, UnboundedReceiver, unbounded};
 use partitur::{Composed, Setup, compose};
 use partitur_core::testing::at_host;
 use partitur_core::{
-    App, Backend, BackendEvent, BackendId, HostEvent, HostId, HostLinkId, HostTarget, HtmlOffer,
-    MachinePath, RequestId, Scope, SessionId, SessionSetup, ToolNotes, ToolRole,
+    App, Backend, BackendEvent, BackendId, HostEvent, HostId, HostLinkId, HostState, HtmlOffer,
+    MachinePath, ProjectId, RequestId, Scope, SessionId, SessionSetup, ToolNotes, ToolRole,
 };
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
@@ -833,10 +833,12 @@ impl KnownHosts for Paired {
     }
 }
 
-/// The application over `data`, without a configuration of its own, that knows `host`.
-fn composed(data: &TempDir, host: HostAddress) -> Composed {
+/// The application over `data` that was paired with `host`. Its configuration is `config`.
+fn composed(data: &TempDir, host: HostAddress, config: &str) -> Composed {
+    let config_file = data.path().join("config.toml");
+    fs::write(&config_file, config).unwrap();
     compose(Setup {
-        config_file: data.path().join("config.toml"),
+        config_file,
         data_dir: data.path().join("data"),
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
@@ -877,6 +879,68 @@ fn roots(app: &App) -> Vec<MachinePath> {
     projects.into_iter().map(|project| project.root).collect()
 }
 
+/// The configuration that names `host`.
+fn naming(host: &HostAddress) -> String {
+    let HostAddress { host, address, .. } = host;
+    format!("[hosts.{host}]\naddress = \"{address}\"\n")
+}
+
+/// Hands the app what is heard of the host next, and returns the state of its one host then.
+fn hear(composed: &mut Composed) -> HostState {
+    let heard = next(&mut composed.host_events, "the host");
+    composed.app.apply_host_event(heard);
+    let mut hosts = composed.app.hosts();
+    assert_eq!(hosts.len(), 1);
+    hosts.remove(0).state
+}
+
+const CONNECTED: HostState = HostState::Connected { config_error: None };
+
+/// Opens `root` as a project and waits until it is one.
+fn open(composed: &mut Composed, root: &MachinePath) -> ProjectId {
+    composed.app.open_project(root);
+    loop {
+        let event = next(&mut composed.files_events, "the folder");
+        if let Some(project) = composed.app.apply_files_event(event).unwrap() {
+            return project;
+        }
+    }
+}
+
+#[test]
+fn a_paired_host_of_the_configuration_is_connected() {
+    let home = Home::new();
+    let mut serving = Serving::start(&home);
+    let host = serving.host();
+    let (data, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = at_host(PC, partitur_process::canonical(folder.path()).unwrap());
+
+    // Nothing is on it yet, so it is connected only when that is asked for.
+    let mut composed = self::composed(&data, host.clone(), &naming(&host));
+    let state = composed.app.hosts().remove(0).state;
+    assert_eq!(state, HostState::NotConnected { reason: None });
+    composed.app.connect_host(&host.host);
+    assert_eq!(hear(&mut composed), CONNECTED);
+    let project = open(&mut composed, &root);
+    drop(composed);
+
+    // With an open project it is connected at the start.
+    let mut composed = self::composed(&data, host.clone(), &naming(&host));
+    assert_eq!(hear(&mut composed), CONNECTED);
+    let backends = composed.app.backends_of(&project);
+    assert_eq!(backends.len(), 1);
+    assert_eq!(backends[0].name, "scripted");
+
+    serving.end("-TERM");
+
+    let lost = hear(&mut composed);
+    assert!(
+        matches!(&lost, HostState::NotConnected { reason: Some(reason) } if !reason.is_empty()),
+        "{lost:?}"
+    );
+    assert!(composed.app.backends_of(&project).is_empty());
+}
+
 #[test]
 fn a_project_opens_through_the_host() {
     let home = Home::new();
@@ -886,21 +950,10 @@ fn a_project_opens_through_the_host() {
     let data = tempfile::tempdir().unwrap();
 
     let host = serving.host();
-    let to = HostTarget {
-        host: host.host.clone(),
-        address: host.address.clone(),
-    };
-    let mut composed = composed(&data, host.clone());
-    composed.links.connect(HostLinkId(1), to);
-    let connected = next(&mut composed.host_events, "the host");
-    composed.app.apply_host_event(connected);
-    composed.app.open_project(&root);
-    let project = loop {
-        let event = next(&mut composed.files_events, "the folder");
-        if let Some(project) = composed.app.apply_files_event(event).unwrap() {
-            break project;
-        }
-    };
+    let mut composed = self::composed(&data, host.clone(), &naming(&host));
+    composed.app.connect_host(&host.host);
+    assert_eq!(hear(&mut composed), CONNECTED);
+    let project = open(&mut composed, &root);
     assert_eq!(roots(&composed.app), std::slice::from_ref(&root));
 
     // Git reads the branch where the repository is.
@@ -919,8 +972,8 @@ fn a_project_opens_through_the_host() {
     assert_eq!(branch.checked_out.as_deref(), Some("trunk"));
     drop(composed);
 
-    // Without the host the project is still there, on the host.
-    let mut composed = self::composed(&data, host);
+    // Without the host in the configuration the project is still there, on the host.
+    let mut composed = self::composed(&data, host, "");
     assert_eq!(roots(&composed.app), [root]);
     let heard = composed.host_events.try_recv();
     assert!(matches!(heard, Err(TryRecvError::Empty)), "{heard:?}");
