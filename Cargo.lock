@@ -3690,6 +3690,7 @@ dependencies = [
  "base64",
  "directories",
  "futures",
+ "gethostname",
  "partitur-backend-acp",
  "partitur-config",
  "partitur-core",

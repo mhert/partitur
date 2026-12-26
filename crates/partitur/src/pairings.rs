@@ -10,7 +10,8 @@
 //! serve/laptops/<fingerprint>.json     one paired laptop: its name and certificate
 //! serve/pairings.lock                  locked while one of the files in `serve` is changed
 //! remote/identity.json                 this computer as a laptop
-//! remote/pairings.lock                 locked while that identity is made
+//! remote/hosts.json                    the certificates of the hosts it was paired with
+//! remote/pairings.lock                 locked while one of these two is changed
 //! ```
 //!
 //! The `.json` files hold bytes in base64 and times in seconds since 1970. On Unix only the user
@@ -36,6 +37,8 @@
 //! file is replaced as a whole. The system frees a lock when its process ends, however it ends.
 //! The files that are locked are empty and stay.
 
+mod known_hosts;
+
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io;
@@ -54,6 +57,8 @@ use partitur_store::write_privately;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+pub use known_hosts::KnownHostsFile;
 
 /// The folder of the data folder that holds what this computer is as a host.
 const HOST: &str = "serve";

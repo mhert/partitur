@@ -128,7 +128,7 @@ use crate::import::{Ending, lock_for_start};
 use crate::widget_engine::{Events as WidgetEvents, Starting};
 
 pub use crate::compose::{Composed, Setup, compose};
-pub use crate::pairings::{Damage, PairingsError, own_identity};
+pub use crate::pairings::{Damage, KnownHostsFile, PairingsError, own_identity};
 
 /// Runs Partitur as the command line of this process asks and returns its exit status: the
 /// whole program, which the binary's `main` only calls.

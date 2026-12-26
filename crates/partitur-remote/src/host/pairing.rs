@@ -58,9 +58,9 @@ pub trait PairingRecords: Send + Sync {
     fn remember(&self, name: &LaptopName, certificate: &Certificate) -> Result<(), RecordsError>;
 }
 
-/// A host cannot keep something of its pairings.
+/// What is kept of the pairings cannot be read or changed.
 #[derive(Debug, Error)]
-#[error("the pairing cannot be kept")]
+#[error("the pairings cannot be read or kept")]
 pub struct RecordsError(#[source] Box<dyn Error + Send + Sync>);
 
 impl RecordsError {

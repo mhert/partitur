@@ -220,7 +220,7 @@ async fn five_wrong_codes_are_kept() {
     let lines = logged(why);
     assert!(
         matches!(lines.as_slice(), [line] if line.contains("ERROR")
-            && line.contains("the pairing cannot be kept: ")),
+            && line.contains("the pairings cannot be read or kept: ")),
         "{lines:?}"
     );
 }
@@ -246,7 +246,7 @@ async fn a_laptop_that_cannot_be_remembered_is_not_paired() {
     let lines = logged(why);
     assert!(
         matches!(lines.as_slice(), [line] if line.contains("ERROR")
-            && line.contains("the pairing cannot be kept: ")),
+            && line.contains("the pairings cannot be read or kept: ")),
         "{lines:?}"
     );
 }
@@ -574,5 +574,8 @@ async fn the_log_tells_who_paired_but_no_code() {
 fn what_cannot_be_kept_has_its_cause() {
     let error = full_disk();
 
-    assert_eq!(reason(&error), "the pairing cannot be kept: no space left");
+    assert_eq!(
+        reason(&error),
+        "the pairings cannot be read or kept: no space left"
+    );
 }

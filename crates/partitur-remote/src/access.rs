@@ -75,6 +75,13 @@ impl LaptopName {
     }
 }
 
+/// What a computer is called whose own name can be none.
+impl Default for LaptopName {
+    fn default() -> Self {
+        Self("Partitur".to_owned())
+    }
+}
+
 impl FromStr for LaptopName {
     type Err = InvalidName;
 
@@ -750,6 +757,9 @@ mod tests {
         ] {
             assert_eq!(text.parse::<LaptopName>().unwrap().to_string(), name);
         }
+
+        let default = LaptopName::default();
+        assert_eq!(default.to_string().parse(), Ok(default));
 
         let too_long = "x".repeat(65);
         for text in ["", "   ", &too_long, "one\ntwo", "red\u{1b}[31m", "nul\0"] {

@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(
             chain(&error),
             format!(
-                "the pairing cannot be kept: {} is damaged: it is not what Partitur writes there",
+                "the pairings cannot be read or kept: {} is damaged: it is not what Partitur writes there",
                 file.display()
             )
         );
@@ -543,7 +543,7 @@ mod tests {
 
         fs::write(pairings.files.folder().join("code.json"), "{").unwrap();
         let error = pairings.code_spent(&newer).unwrap_err();
-        assert!(chain(&error).starts_with("the pairing cannot be kept: "));
+        assert!(chain(&error).starts_with("the pairings cannot be read or kept: "));
     }
 
     #[test]
