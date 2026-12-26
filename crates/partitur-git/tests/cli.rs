@@ -475,7 +475,6 @@ fn checkout_log(log: &Path) -> Vec<String> {
         .collect()
 }
 
-#[cfg(unix)]
 fn create_branch(repository: &Path, branch: &str) -> GitStep {
     GitStep::CreateBranch {
         repository: at(repository.to_path_buf()),
