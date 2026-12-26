@@ -29,6 +29,8 @@ use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
 use tokio::time::error::Elapsed;
 use tokio::time::timeout;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
 use crate::access::{Access, PairedLaptop};
 use crate::endpoint::{SERVER_NAME, client_endpoint, provider, server_endpoint, shown};
@@ -487,16 +489,14 @@ pub(crate) fn ports() -> (HostPorts, Side) {
 /// All that this crate logged since [`capture_the_log`].
 static LOGGED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
+/// Writes to [`LOGGED`].
 struct Log;
 
-impl io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let mut logged = LOGGED.lock().unwrap_or_else(PoisonError::into_inner);
-        logged.write(bytes)
-    }
+impl<'log> MakeWriter<'log> for Log {
+    type Writer = MutexGuardWriter<'log, Vec<u8>>;
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+    fn make_writer(&'log self) -> Self::Writer {
+        LOGGED.make_writer()
     }
 }
 
@@ -507,7 +507,7 @@ pub(crate) fn capture_the_log() {
         tracing_subscriber::fmt()
             .with_env_filter("partitur_remote=debug")
             .with_ansi(false)
-            .with_writer(|| Log)
+            .with_writer(Log)
             .init();
     });
 }
