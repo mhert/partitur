@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -106,6 +106,23 @@ impl Home {
         command
     }
 
+    /// What `partitur serve` says on an address it refuses. One that runs all the same is ended,
+    /// and the test fails.
+    fn refused(&self, listen: &str) -> Output {
+        let mut program = self
+            .serve(listen)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        if ended(&mut program).is_none() {
+            program.kill().unwrap();
+            program.wait().unwrap();
+            panic!("the program runs on {listen}");
+        }
+        program.wait_with_output().unwrap()
+    }
+
     /// Every file in this home.
     fn files(&self) -> BTreeSet<PathBuf> {
         fn collect(folder: &Path, files: &mut BTreeSet<PathBuf>) {
@@ -179,14 +196,7 @@ impl Serving {
         let pid = self.program.id().to_string();
         let sent = Command::new("kill").args([signal, &pid]).status();
         assert!(sent.unwrap().success());
-        let deadline = Instant::now() + LIMIT;
-        loop {
-            if let Some(status) = self.program.try_wait().unwrap() {
-                return status;
-            }
-            assert!(Instant::now() < deadline, "the program does not end");
-            thread::sleep(Duration::from_millis(10));
-        }
+        ended(&mut self.program).unwrap_or_else(|| panic!("the program does not end"))
     }
 }
 
@@ -202,6 +212,18 @@ impl Drop for Serving {
         } else {
             self.end("-TERM");
         }
+    }
+}
+
+/// Waits until `program` has ended by itself. `None` when it still runs after the limit.
+fn ended(program: &mut Child) -> Option<ExitStatus> {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let status = program.try_wait().unwrap();
+        if status.is_some() || Instant::now() >= deadline {
+            return status;
+        }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -317,7 +339,7 @@ fn a_start_on_an_address_in_use_leaves_the_running_one_alone() {
     let home = Home::new();
     let serving = Serving::start(&home);
 
-    let second = home.serve(&serving.address).output().unwrap();
+    let second = home.refused(&serving.address);
 
     assert_eq!(second.status.code(), Some(1));
     let said = String::from_utf8(second.stderr).unwrap();
@@ -345,7 +367,7 @@ fn a_changed_configuration_applies_from_the_next_connection() {
 fn it_refuses_every_other_address() {
     let home = Home::new();
 
-    let output = home.serve("0.0.0.0:0").output().unwrap();
+    let output = home.refused("0.0.0.0:0");
 
     assert_eq!(output.status.code(), Some(2));
     let said = String::from_utf8(output.stderr).unwrap();
