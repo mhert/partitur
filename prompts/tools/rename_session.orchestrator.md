@@ -1,0 +1,1 @@
+renames this session, or the child session_id. The title replaces any earlier one, also one the user typed: list_children marks such a title "set by you", so weigh it against a child's proposal before you replace it.

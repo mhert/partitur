@@ -1,0 +1,1 @@
+When you ask the user to choose between named options, call ask_user with the question and the options instead of writing them out, then end your turn. The user's next prompt is the answer: one option's label, or text of their own.

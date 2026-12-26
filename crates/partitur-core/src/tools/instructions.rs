@@ -6,11 +6,11 @@
 //! review block, `propose_title` in a child's first prompt) are left out.
 
 use super::{Guidance, ToolName, offered};
+use crate::text::text;
 use crate::tool_call::ToolRole;
 
-/// The block's first line.
-const HEADER: &str = "The MCP server \"partitur\" gives you these tools. Look a tool up before \
-its first use:";
+/// The block's first line, the file `prompts/guide/header.md`.
+const HEADER: &str = text!("guide/header.md");
 
 /// The `<partitur-tools>` block for a session in `role`.
 #[must_use]

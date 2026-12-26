@@ -1,0 +1,1 @@
+shows the user a picture file, in a viewer over Partitur's window; pass the path of a PNG, JPEG, GIF or WebP file of at most 50 MB, absolute or relative to your working folder. Partitur keeps a copy, so you may change or delete the file afterwards. Nothing comes back from the picture.

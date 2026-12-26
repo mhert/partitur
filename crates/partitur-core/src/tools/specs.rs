@@ -3,8 +3,13 @@
 //! and, for every role, whether a session
 //! in it is offered the tool or refused it with which text. A refusal text is what a session
 //! hears when its call reaches the core although its role is not offered the tool.
+//!
+//! What a tool says about itself and the sentence on when to use it are files under
+//! `prompts/tools/`, which [`text!`] compiles in; a tool's `match` arm names its files. The
+//! signatures, the refusals and the notes on where a tool is promoted instead stay here.
 
 use super::{Access, Guidance, ToolName, ToolSpec};
+use crate::text::text;
 use crate::tool_call::ToolRole;
 
 /// The refusal of an orchestration tool to a session that is not an orchestrator.
@@ -117,7 +122,8 @@ impl ToolName {
         }
     }
 
-    /// How a session learns when to use the tool.
+    /// How a session learns when to use the tool. A sentence on when is a file under
+    /// `prompts/tools/`, named `<tool>.when.md`.
     fn guidance(self) -> Guidance {
         use Guidance::{Elsewhere, When};
         match self {
@@ -131,124 +137,86 @@ impl ToolName {
                 Elsewhere("the <partitur-review> block, sent only when reviews are on")
             }
             Self::ProposeTitle => Elsewhere("the note before a child's first prompt"),
-            Self::ProposeSession => When(
-                "When the user asks to hand work off, or work clearly belongs in a session of its own, propose it with propose_session rather than only describing it.",
-            ),
-            Self::ListSessions => When(
-                "When earlier work in this project may help, find the session with list_sessions.",
-            ),
-            Self::ReadSession => {
-                When("To pick up from or learn from another session, read it with read_session.")
-            }
-            Self::RenameSession => When(
-                "When the user asks you to name or rename this session, do it with rename_session.",
-            ),
-            Self::ReportWorkspace => When(
-                "Right after you create or switch to a branch, or add a worktree, call report_workspace with the branch, and with the worktree's path when you added one.",
-            ),
-            Self::ShowSvg => When(
-                "When you would show the user a mockup, diagram, layout or chart, draw it as an SVG with show_svg instead of ASCII art in your message.",
-            ),
-            Self::ShowHtml => When(
-                "When the user should click through something or see a styled page, write it with show_html if it is among your tools; otherwise draw it with show_svg.",
-            ),
-            Self::ShowImage => When(
-                "When there is a picture file the user should see, such as a screenshot, a rendered image or a plot, show it with show_image instead of only naming its path.",
-            ),
-            Self::AskUser => When(
-                "When you ask the user to choose between named options, call ask_user with the question and the options instead of writing them out, then end your turn. The user's next prompt is the answer: one option's label, or text of their own.",
-            ),
+            Self::ProposeSession => When(text!("tools/propose_session.when.md")),
+            Self::ListSessions => When(text!("tools/list_sessions.when.md")),
+            Self::ReadSession => When(text!("tools/read_session.when.md")),
+            Self::RenameSession => When(text!("tools/rename_session.when.md")),
+            Self::ReportWorkspace => When(text!("tools/report_workspace.when.md")),
+            Self::ShowSvg => When(text!("tools/show_svg.when.md")),
+            Self::ShowHtml => When(text!("tools/show_html.when.md")),
+            Self::ShowImage => When(text!("tools/show_image.when.md")),
+            Self::AskUser => When(text!("tools/ask_user.when.md")),
         }
     }
 
-    /// The tool's signature, its description and what an orchestrator is told instead.
+    /// The tool's signature, its description and what an orchestrator is told instead. A
+    /// description is a file under `prompts/tools/`, named `<tool>.md`, and what an orchestrator
+    /// is told instead is `<tool>.orchestrator.md`.
     fn descriptions(self) -> (&'static str, &'static str, Option<&'static str>) {
         match self {
             Self::ProposeChildren => (
                 "propose_children(children: [{repository, prompt, title, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?}])",
-                "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.",
+                text!("tools/propose_children.md"),
                 None,
             ),
             Self::SendToChild => (
                 "send_to_child(session_id, prompt, decision?)",
-                "sends a follow-up prompt to a child; it is queued while the child is mid-turn unless a gate or question is open. Prompts still queued when the child's turn was cancelled are held until you or the user prompt it again; then they go out first, oldest first, and this prompt after them (use cancel_child to drop them instead). At a gate the child waits at, decision \"approve\" approves it, with the prompt after the approval when given, and \"changes\" asks for the changes the prompt names; a child that asks a question is answered by a prompt without a decision.",
+                text!("tools/send_to_child.md"),
                 None,
             ),
-            Self::ListChildren => (
-                "list_children()",
-                "lists your children with their title, repository, session id and status and, for a child that has them, its workflow step and the gate or question it waits at.",
-                None,
-            ),
+            Self::ListChildren => ("list_children()", text!("tools/list_children.md"), None),
             Self::CancelChild => (
                 "cancel_child(session_id)",
-                "stops a child's current turn; its result then reaches you as a child result marked cancelled. It also drops every prompt you sent the child that has not gone out yet, whether the child is in a turn or idle, and says how many it dropped: call it before you change course with a child that may still hold stale prompts.",
+                text!("tools/cancel_child.md"),
                 None,
             ),
             Self::GetChildResult => (
                 "get_child_result(session_id)",
-                "returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.",
+                text!("tools/get_child_result.md"),
                 None,
             ),
             Self::ConfigureChildren => (
                 "configure_children(children: [{session_id, backend?, model?, effort?, review?}])",
-                "proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.",
+                text!("tools/configure_children.md"),
                 None,
             ),
             Self::ProposeSession => (
                 "propose_session(title, prompt, repository?, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?)",
-                "proposes one new session in this project for work that should run on its own, such as a hand-off. The user approves it on a card before it starts; end your turn after calling it. You are woken with its session id, or with the rejection and the user's note. repository defaults to yours; base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.",
+                text!("tools/propose_session.md"),
                 None,
             ),
-            Self::ListSessions => (
-                "list_sessions()",
-                "lists this project's sessions, archived ones included, with their title, repository, session id and status. Use it to find a session to pick up from or learn from.",
-                None,
-            ),
+            Self::ListSessions => ("list_sessions()", text!("tools/list_sessions.md"), None),
             Self::ReadSession => (
                 "read_session(session_id, page?)",
-                "returns a session's conversation as text, a page at a time: the user's prompts, the agent's messages and one line per tool call. Without page it returns the last page; each page names the one before it.",
+                text!("tools/read_session.md"),
                 None,
             ),
             Self::RenameSession => (
                 "rename_session(title, session_id?)",
-                "renames this session. The title replaces any earlier one, also one the user typed.",
-                Some(
-                    "renames this session, or the child session_id. The title replaces any earlier one, also one the user typed: list_children marks such a title \"set by you\", so weigh it against a child's proposal before you replace it.",
-                ),
+                text!("tools/rename_session.md"),
+                Some(text!("tools/rename_session.orchestrator.md")),
             ),
             Self::ProposeTitle => (
                 "propose_title(title)",
-                "proposes a new title for this session to your orchestrator, which decides. Call it when your work drifted from your title.",
+                text!("tools/propose_title.md"),
                 None,
             ),
             Self::RequestReview => (
                 "request_review(summary)",
-                "asks the user to review the commits you made since the last review; call it right after committing, with a one-paragraph summary of what they do. End your turn after calling it: the user's decision arrives as your next prompt.",
+                text!("tools/request_review.md"),
                 None,
             ),
             Self::ReportWorkspace => (
                 "report_workspace(branch, repository?, worktree?)",
-                "tells Partitur about a branch you created or switched to, or a worktree you added; call it right after the git command, with the worktree's path when you added one. Partitur checks it against git and records it.",
+                text!("tools/report_workspace.md"),
                 None,
             ),
-            Self::ShowSvg => (
-                "show_svg(svg)",
-                "shows the user an SVG you drew, in a viewer over Partitur's window, on a white background in both themes; pass one complete SVG document of at most 2 MB. The call returns at once and nothing comes back from the drawing.",
-                None,
-            ),
-            Self::ShowHtml => (
-                "show_html(html)",
-                "shows the user an HTML page you wrote, in a viewer over Partitur's window; pass one complete, self-contained HTML document of at most 2 MB. Inline scripts and styles and data: images and fonts work; nothing loads from the network. Style it for light and dark with the prefers-color-scheme media query, which follows the user's desktop. The call returns at once and nothing comes back from the page.",
-                None,
-            ),
-            Self::ShowImage => (
-                "show_image(path)",
-                "shows the user a picture file, in a viewer over Partitur's window; pass the path of a PNG, JPEG, GIF or WebP file of at most 50 MB, absolute or relative to your working folder. Partitur keeps a copy, so you may change or delete the file afterwards. Nothing comes back from the picture.",
-                None,
-            ),
+            Self::ShowSvg => ("show_svg(svg)", text!("tools/show_svg.md"), None),
+            Self::ShowHtml => ("show_html(html)", text!("tools/show_html.md"), None),
+            Self::ShowImage => ("show_image(path)", text!("tools/show_image.md"), None),
             Self::AskUser => (
                 "ask_user(question, options)",
-                "asks the user to choose between 2 to 6 named options; the user picks one or answers in their own words. End your turn after calling it: the answer arrives as your next prompt.",
+                text!("tools/ask_user.md"),
                 None,
             ),
         }

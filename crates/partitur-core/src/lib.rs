@@ -50,6 +50,7 @@ mod split_draft;
 mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+mod text;
 mod tool_call;
 mod tool_notes;
 pub mod tools;
