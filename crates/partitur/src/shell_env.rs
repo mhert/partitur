@@ -1,11 +1,12 @@
 //! The environment of the user's login shell, read once at the start.
 //!
 //! An application started from the macOS Finder inherits a minimal environment whose `PATH`
-//! lacks the folders where Homebrew, npm and the user install their tools. Like other editors,
+//! lacks the folders where Homebrew, npm and the user install their tools. So does, on Linux too,
+//! a `partitur serve` that no terminal started, as one started over SSH. Like other editors,
 //! Partitur then asks the user's login shell for its whole environment, once and in the
-//! background, so the window never waits on a slow `.zshrc`. The shell runs as a login and
-//! interactive shell and is told to run this binary with the internal `--print-env`
-//! argument, which prints every variable as `NAME=value` followed by a NUL byte. That output is
+//! background, so nothing waits on a slow `.zshrc` but what needs the environment. The shell
+//! runs as a login and interactive shell and is told to run this binary with the internal
+//! `--print-env` argument, which prints every variable as `NAME=value` followed by a NUL byte. That output is
 //! framed by a start and an end marker, so banners and notices printed by the startup files are
 //! ignored, and the lookup ends as soon as the end marker is read, even when a background
 //! process started by those files keeps the shell's output open. The names `PWD`, `OLDPWD`,
@@ -65,11 +66,18 @@ pub enum ShellEnvError {
     NoMarkers,
 }
 
-/// Whether to ask the login shell: only on macOS, and only when standard input is not a
-/// terminal, which a start from a terminal already has the shell's environment for.
+/// Whether to ask the login shell on `os`, as [`std::env::consts::OS`] names it: only when
+/// standard input is not a terminal, which a start from a terminal already has the shell's
+/// environment for. The window asks on macOS alone, and `partitur serve` (`serves`) wherever
+/// there is a login shell, so not on Windows.
 #[must_use]
-pub fn wanted(macos: bool, stdin_is_terminal: bool) -> bool {
-    macos && !stdin_is_terminal
+pub fn wanted(os: &str, serves: bool, stdin_is_terminal: bool) -> bool {
+    let asks = match os {
+        "macos" => true,
+        "windows" => false,
+        _ => serves,
+    };
+    asks && !stdin_is_terminal
 }
 
 /// Writes every pair as `NAME=value` followed by a NUL byte, the format [`parse`] reads.

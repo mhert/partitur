@@ -170,6 +170,7 @@ fn run(started: Instant) -> Result<(), BoxError> {
         // The adapter inherits the example's environment, with nothing added.
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
+        hosts: Vec::new(),
     })?;
     // As the window does at its start; the data folder is new, so no child waits yet.
     app.report_waiting_at_start()?;

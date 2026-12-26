@@ -27,5 +27,11 @@ url.workspace = true
 partitur-core = { workspace = true, features = ["testing"] }
 # Serves the tools orchestrator sessions call in the connection tests.
 partitur-mcp.workspace = true
+# Tells whether an adapter process still runs.
+partitur-process = { workspace = true, features = ["testing"] }
+# Puts the backend behind a connection in the remote tests.
+partitur-remote.workspace = true
+# The folders the remote tests run their sessions in.
+tempfile.workspace = true
 # Parses the policy files the tests read back.
 toml.workspace = true

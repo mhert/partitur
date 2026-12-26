@@ -34,6 +34,8 @@ base64.workspace = true
 # The message dialog that reports a failed start, a second start and a panic to a user who
 # has no terminal to read stderr on.
 rfd.workspace = true
+# Waits for the signal that ends `partitur serve`.
+tokio = { workspace = true, features = ["macros", "rt", "signal"] }
 # The channel the widget engine reports on.
 futures = { workspace = true, features = ["std"] }
 
@@ -45,6 +47,8 @@ winresource = "0.1.34"
 
 [dev-dependencies]
 partitur-core = { workspace = true, features = ["testing"] }
+# Tells whether an agent of `partitur serve` still runs.
+partitur-process = { workspace = true, features = ["testing"] }
 futures = { workspace = true, features = ["std", "executor"] }
 serde_json.workspace = true
 

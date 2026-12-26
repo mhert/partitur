@@ -14,10 +14,22 @@ fn pairs(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
 
 #[test]
 fn only_a_macos_start_without_a_terminal_wants_the_shell() {
-    assert!(wanted(true, false));
-    assert!(!wanted(true, true));
-    assert!(!wanted(false, false));
-    assert!(!wanted(false, true));
+    assert!(wanted("macos", false, false));
+    assert!(!wanted("macos", false, true));
+    for os in ["linux", "windows"] {
+        assert!(!wanted(os, false, false));
+        assert!(!wanted(os, false, true));
+    }
+}
+
+#[test]
+fn a_server_without_a_terminal_asks_the_login_shell() {
+    for os in ["linux", "macos"] {
+        assert!(wanted(os, true, false));
+        assert!(!wanted(os, true, true));
+    }
+    // There is no login shell there.
+    assert!(!wanted("windows", true, false));
 }
 
 #[test]

@@ -53,6 +53,7 @@ fn composed(config: &str) -> (Composed, TempDir, TempDir) {
         data_dir: data_dir.path().to_path_buf(),
         process_env: ProcessEnv::ready(Vec::new()),
         exe: None,
+        hosts: Vec::new(),
     })
     .unwrap();
     (composed, config_dir, data_dir)

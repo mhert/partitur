@@ -3,7 +3,10 @@
 //! first frame. `import --claude` imports the sessions of the configured Claude Code accounts
 //! (see [`crate::import`]) and `import --claude --dry-run` only prints what it would do; the two
 //! flags after `import` may come in either order, and `--claude`, the source, is required.
-//! Besides the two internal modes below, anything else is a usage error.
+//! `serve` serves this computer's agents to another Partitur (see [`crate::serve`]), on
+//! `127.0.0.1:7411` or the loopback address after `--listen`. Only a development build offers it:
+//! to any other it is an unknown argument, and the usage text does not name it. Besides the two
+//! internal modes below, anything else is a usage error.
 //!
 //! Only the smoke check waits for the process environment after its window has closed, so the
 //! outcome of the login shell lookup is logged before it exits; a normal start exits at once.
@@ -20,6 +23,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use partitur_iced::Run;
+use partitur_remote::{AddressError, LoopbackAddr};
+
+/// Where `serve` listens unless `--listen` names another address.
+const DEFAULT_LISTEN: &str = "127.0.0.1:7411";
 
 /// What the command line asks the binary to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +43,11 @@ pub enum Command {
         /// Whether the import only prints its plan and writes nothing.
         dry_run: bool,
     },
+    /// Serve this computer's agents to another Partitur until the process is told to stop.
+    Serve {
+        /// Where it listens.
+        listen: LoopbackAddr,
+    },
     /// Print the environment as NUL-terminated `NAME=value` pairs and exit; internal.
     PrintEnv,
     /// Run `program` with `args` in the launcher of [`crate::job_run`] and exit with its exit
@@ -48,22 +60,37 @@ pub enum Command {
     },
 }
 
-/// The command line holds an argument that fits no command.
+/// The command line holds an argument that fits no command, or one that cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown argument `{}`; usage: partitur [--version | --smoke | import --claude [--dry-run]]", .argument.to_string_lossy())]
+#[error(
+    "{problem}; usage: partitur [--version | --smoke | import --claude [--dry-run]{}]",
+    if *.serves { " | serve [--listen <address>]" } else { "" }
+)]
 pub struct UsageError {
-    argument: OsString,
+    problem: Problem,
+    /// Whether this build offers `serve`.
+    serves: bool,
 }
 
-impl UsageError {
-    /// An error naming `argument`, the first one that does not fit.
-    #[must_use]
-    pub fn new(argument: OsString) -> Self {
-        Self { argument }
-    }
+/// What is wrong with a command line.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum Problem {
+    /// The first argument that does not fit.
+    #[error("unknown argument `{}`", .0.to_string_lossy())]
+    Unknown(OsString),
+    /// `serve` cannot listen on what `--listen` names.
+    #[error("cannot listen on `{address}`: {error}")]
+    Address {
+        /// The argument after `--listen`.
+        address: String,
+        /// What is wrong with it.
+        #[source]
+        error: AddressError,
+    },
 }
 
-/// The command `args` ask for; `args` leaves out the program's name.
+/// The command `args` ask for; `args` leaves out the program's name. `serve` is known only when
+/// this build offers it (`serves`).
 ///
 /// # Errors
 ///
@@ -72,9 +99,17 @@ impl UsageError {
 /// `--job-run` it names the argument in place of `--`, or `--job-run` itself when the `--` or
 /// the program after it is missing. After `import` it names the first argument that is not
 /// `--claude` or `--dry-run` or repeats one of them, or `import` itself when `--claude` is
-/// missing.
-pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageError> {
-    let mut args = args.into_iter();
+/// missing. After `serve` it names the first argument that is not a single `--listen` with its
+/// address, `--listen` itself when the address is missing, or why the address cannot be used.
+pub fn parse(
+    args: impl IntoIterator<Item = OsString>,
+    serves: bool,
+) -> Result<Command, UsageError> {
+    command(args.into_iter(), serves).map_err(|problem| UsageError { problem, serves })
+}
+
+/// The command of [`parse`], or what is wrong with `args`.
+fn command(mut args: impl Iterator<Item = OsString>, serves: bool) -> Result<Command, Problem> {
     let Some(first) = args.next() else {
         return Ok(Command::Run);
     };
@@ -88,26 +123,25 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
         return job_run(args, first);
     } else if first == "import" {
         return import(args, first);
+    } else if serves && first == "serve" {
+        return serve(args);
     } else {
-        return Err(UsageError::new(first));
+        return Err(Problem::Unknown(first));
     };
     match args.next() {
-        Some(extra) => Err(UsageError::new(extra)),
+        Some(extra) => Err(Problem::Unknown(extra)),
         None => Ok(command),
     }
 }
 
 /// The `--job-run` command of the arguments after the flag itself, `flag`.
-fn job_run(
-    mut args: impl Iterator<Item = OsString>,
-    flag: OsString,
-) -> Result<Command, UsageError> {
+fn job_run(mut args: impl Iterator<Item = OsString>, flag: OsString) -> Result<Command, Problem> {
     match args.next() {
         Some(separator) if separator == "--" => {}
-        Some(other) => return Err(UsageError::new(other)),
-        None => return Err(UsageError::new(flag)),
+        Some(other) => return Err(Problem::Unknown(other)),
+        None => return Err(Problem::Unknown(flag)),
     }
-    let program = args.next().ok_or_else(|| UsageError::new(flag))?;
+    let program = args.next().ok_or(Problem::Unknown(flag))?;
     Ok(Command::JobRun {
         program,
         args: args.collect(),
@@ -115,7 +149,7 @@ fn job_run(
 }
 
 /// The `import` command of the arguments after the word itself, `word`.
-fn import(args: impl Iterator<Item = OsString>, word: OsString) -> Result<Command, UsageError> {
+fn import(args: impl Iterator<Item = OsString>, word: OsString) -> Result<Command, Problem> {
     let (mut claude, mut dry_run) = (false, false);
     for arg in args {
         let flag = if arg == "--claude" {
@@ -123,17 +157,36 @@ fn import(args: impl Iterator<Item = OsString>, word: OsString) -> Result<Comman
         } else if arg == "--dry-run" {
             &mut dry_run
         } else {
-            return Err(UsageError::new(arg));
+            return Err(Problem::Unknown(arg));
         };
         if *flag {
-            return Err(UsageError::new(arg));
+            return Err(Problem::Unknown(arg));
         }
         *flag = true;
     }
     if claude {
         Ok(Command::Import { dry_run })
     } else {
-        Err(UsageError::new(word))
+        Err(Problem::Unknown(word))
+    }
+}
+
+/// The `serve` command of the arguments after the word itself.
+fn serve(mut args: impl Iterator<Item = OsString>) -> Result<Command, Problem> {
+    let address = match args.next() {
+        None => DEFAULT_LISTEN.to_owned(),
+        Some(flag) if flag == "--listen" => {
+            let address = args.next().ok_or(Problem::Unknown(flag))?;
+            address.to_string_lossy().into_owned()
+        }
+        Some(other) => return Err(Problem::Unknown(other)),
+    };
+    if let Some(extra) = args.next() {
+        return Err(Problem::Unknown(extra));
+    }
+    match address.parse() {
+        Ok(listen) => Ok(Command::Serve { listen }),
+        Err(error) => Err(Problem::Address { address, error }),
     }
 }
 
@@ -152,6 +205,7 @@ pub fn project_to_open(command: &Command, partitur_open: Option<OsString>) -> Op
         Command::Run
         | Command::Version
         | Command::Import { .. }
+        | Command::Serve { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => partitur_open.map(PathBuf::from),
     }
@@ -165,6 +219,7 @@ pub fn run_mode(command: &Command) -> Run {
         Command::Run
         | Command::Version
         | Command::Import { .. }
+        | Command::Serve { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => Run::UntilClosed,
     }
@@ -180,6 +235,7 @@ pub fn waits_for_process_env(command: &Command) -> bool {
         Command::Run
         | Command::Version
         | Command::Import { .. }
+        | Command::Serve { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => false,
     }
@@ -202,6 +258,7 @@ pub fn shows_a_failed_start(command: &Command) -> bool {
         Command::Run
         | Command::Version
         | Command::Import { .. }
+        | Command::Serve { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => true,
     }
@@ -216,6 +273,7 @@ pub fn needs_widgets(command: &Command) -> bool {
         Command::Run
         | Command::Version
         | Command::Import { .. }
+        | Command::Serve { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => false,
     }
@@ -225,43 +283,55 @@ pub fn needs_widgets(command: &Command) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use partitur_remote::NotLoopback;
+
     use super::*;
 
     fn args(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
     }
 
+    /// The command `args` ask for of a build that does not offer `serve`.
+    fn parsed(words: &[&str]) -> Result<Command, UsageError> {
+        parse(args(words), false)
+    }
+
+    /// The error of a build that does not offer `serve` about `argument`.
+    fn unknown(argument: &str) -> UsageError {
+        UsageError {
+            problem: Problem::Unknown(OsString::from(argument)),
+            serves: false,
+        }
+    }
+
     #[test]
     fn no_argument_runs_the_application() {
-        assert_eq!(parse(args(&[])), Ok(Command::Run));
+        assert_eq!(parsed(&[]), Ok(Command::Run));
     }
 
     #[test]
     fn the_two_flags_select_their_commands() {
-        assert_eq!(parse(args(&["--version"])), Ok(Command::Version));
-        assert_eq!(parse(args(&["--smoke"])), Ok(Command::Smoke));
+        assert_eq!(parsed(&["--version"]), Ok(Command::Version));
+        assert_eq!(parsed(&["--smoke"]), Ok(Command::Smoke));
     }
 
     #[test]
     fn the_internal_flag_prints_the_environment() {
-        assert_eq!(parse(args(&["--print-env"])), Ok(Command::PrintEnv));
-        assert_eq!(
-            parse(args(&["--print-env", "x"])),
-            Err(UsageError::new(OsString::from("x")))
-        );
+        assert_eq!(parsed(&["--print-env"]), Ok(Command::PrintEnv));
+        assert_eq!(parsed(&["--print-env", "x"]), Err(unknown("x")));
     }
 
     #[test]
     fn the_job_run_flag_takes_the_program_after_the_separator() {
         assert_eq!(
-            parse(args(&["--job-run", "--", "npx.cmd", "--yes", "pkg"])),
+            parsed(&["--job-run", "--", "npx.cmd", "--yes", "pkg"]),
             Ok(Command::JobRun {
                 program: OsString::from("npx.cmd"),
                 args: args(&["--yes", "pkg"]),
             })
         );
         assert_eq!(
-            parse(args(&["--job-run", "--", "agent"])),
+            parsed(&["--job-run", "--", "agent"]),
             Ok(Command::JobRun {
                 program: OsString::from("agent"),
                 args: Vec::new(),
@@ -271,18 +341,9 @@ mod tests {
 
     #[test]
     fn the_job_run_flag_needs_a_separator_and_a_program() {
-        assert_eq!(
-            parse(args(&["--job-run"])),
-            Err(UsageError::new(OsString::from("--job-run")))
-        );
-        assert_eq!(
-            parse(args(&["--job-run", "x"])),
-            Err(UsageError::new(OsString::from("x")))
-        );
-        assert_eq!(
-            parse(args(&["--job-run", "--"])),
-            Err(UsageError::new(OsString::from("--job-run")))
-        );
+        assert_eq!(parsed(&["--job-run"]), Err(unknown("--job-run")));
+        assert_eq!(parsed(&["--job-run", "x"]), Err(unknown("x")));
+        assert_eq!(parsed(&["--job-run", "--"]), Err(unknown("--job-run")));
     }
 
     #[test]
@@ -296,7 +357,7 @@ mod tests {
             &["--version", "x"],
             &["--smoke", "x"],
         ] {
-            assert!(parse(args(bad)).is_err(), "{bad:?}");
+            assert!(parsed(bad).is_err(), "{bad:?}");
         }
     }
 
@@ -304,7 +365,7 @@ mod tests {
     #[test]
     fn an_argument_that_is_not_utf8_is_a_usage_error() {
         use std::os::unix::ffi::OsStringExt;
-        assert!(parse([OsString::from_vec(vec![0xff])]).is_err());
+        assert!(parse([OsString::from_vec(vec![0xff])], false).is_err());
     }
 
     #[cfg(windows)]
@@ -312,23 +373,21 @@ mod tests {
     fn an_argument_that_is_not_unicode_is_a_usage_error() {
         use std::os::windows::ffi::OsStringExt;
         // A lone surrogate is valid UTF-16 storage but no Unicode text.
-        assert!(parse([OsString::from_wide(&[0xD800])]).is_err());
+        assert!(parse([OsString::from_wide(&[0xD800])], false).is_err());
     }
 
     #[test]
     fn the_error_names_the_first_argument_that_does_not_fit() {
         assert_eq!(
-            UsageError::new(OsString::from("--help")).to_string(),
+            unknown("--help").to_string(),
             "unknown argument `--help`; usage: partitur [--version | --smoke | import --claude [--dry-run]]"
         );
         assert_eq!(
-            parse(args(&["--smoke", "--version"]))
-                .unwrap_err()
-                .to_string(),
+            parsed(&["--smoke", "--version"]).unwrap_err().to_string(),
             "unknown argument `--version`; usage: partitur [--version | --smoke | import --claude [--dry-run]]"
         );
         assert_eq!(
-            parse(args(&["--help"])).unwrap_err().to_string(),
+            parsed(&["--help"]).unwrap_err().to_string(),
             "unknown argument `--help`; usage: partitur [--version | --smoke | import --claude [--dry-run]]"
         );
     }
@@ -336,7 +395,7 @@ mod tests {
     #[test]
     fn parses_import() {
         assert_eq!(
-            parse(args(&["import", "--claude"])),
+            parsed(&["import", "--claude"]),
             Ok(Command::Import { dry_run: false })
         );
     }
@@ -344,45 +403,36 @@ mod tests {
     #[test]
     fn parses_import_dry_run_either_order() {
         assert_eq!(
-            parse(args(&["import", "--claude", "--dry-run"])),
+            parsed(&["import", "--claude", "--dry-run"]),
             Ok(Command::Import { dry_run: true })
         );
         assert_eq!(
-            parse(args(&["import", "--dry-run", "--claude"])),
+            parsed(&["import", "--dry-run", "--claude"]),
             Ok(Command::Import { dry_run: true })
         );
     }
 
     #[test]
     fn import_without_source_is_a_usage_error() {
-        assert_eq!(
-            parse(args(&["import"])),
-            Err(UsageError::new(OsString::from("import")))
-        );
-        assert_eq!(
-            parse(args(&["import", "--dry-run"])),
-            Err(UsageError::new(OsString::from("import")))
-        );
+        assert_eq!(parsed(&["import"]), Err(unknown("import")));
+        assert_eq!(parsed(&["import", "--dry-run"]), Err(unknown("import")));
     }
 
     #[test]
     fn import_with_unknown_flag_is_a_usage_error() {
         assert_eq!(
-            parse(args(&["import", "--claude", "--copilot"])),
-            Err(UsageError::new(OsString::from("--copilot")))
+            parsed(&["import", "--claude", "--copilot"]),
+            Err(unknown("--copilot"))
         );
         assert_eq!(
-            parse(args(&["import", "--claude", "--claude"])),
-            Err(UsageError::new(OsString::from("--claude")))
+            parsed(&["import", "--claude", "--claude"]),
+            Err(unknown("--claude"))
         );
         assert_eq!(
-            parse(args(&["import", "--dry-run", "--dry-run", "--claude"])),
-            Err(UsageError::new(OsString::from("--dry-run")))
+            parsed(&["import", "--dry-run", "--dry-run", "--claude"]),
+            Err(unknown("--dry-run"))
         );
-        assert_eq!(
-            parse(args(&["--version", "import"])),
-            Err(UsageError::new(OsString::from("import")))
-        );
+        assert_eq!(parsed(&["--version", "import"]), Err(unknown("import")));
     }
 
     #[test]
@@ -445,5 +495,88 @@ mod tests {
     fn only_the_smoke_check_never_shows_a_failed_start() {
         assert!(!shows_a_failed_start(&Command::Smoke));
         assert!(shows_a_failed_start(&Command::Run));
+    }
+
+    /// What `serve` with `args` after it asks for where it is offered.
+    fn serve(words: &[&str]) -> Result<Command, UsageError> {
+        parse(args(&[&["serve"], words].concat()), true)
+    }
+
+    #[test]
+    fn serve_listens_on_loopback_by_default() {
+        assert_eq!(
+            serve(&[]),
+            Ok(Command::Serve {
+                listen: "127.0.0.1:7411".parse().unwrap()
+            })
+        );
+    }
+
+    #[test]
+    fn serve_takes_an_address() {
+        for address in ["127.0.0.1:0", "[::1]:7500"] {
+            assert_eq!(
+                serve(&["--listen", address]),
+                Ok(Command::Serve {
+                    listen: address.parse().unwrap()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn serve_takes_nothing_else() {
+        for (words, named) in [
+            (&["--listen"][..], "--listen"),
+            (&["127.0.0.1:0"], "127.0.0.1:0"),
+            (&["--listen", "127.0.0.1:0", "--listen"], "--listen"),
+        ] {
+            let error = serve(words).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "unknown argument `{named}`; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>]]"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_none_is_a_usage_error() {
+        let error = serve(&["--listen", "localhost"]).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "cannot listen on `localhost`: not an IP address with a port; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>]]"
+        );
+    }
+
+    #[test]
+    fn another_computers_address_is_refused_with_its_reason() {
+        let error = serve(&["--listen", "192.0.2.1:7411"]).unwrap_err();
+
+        let reason = NotLoopback("192.0.2.1:7411".parse().unwrap()).to_string();
+        assert!(error.to_string().contains(&reason), "{error}");
+    }
+
+    #[test]
+    fn a_release_build_does_not_know_serve() {
+        for words in [&["serve"][..], &["serve", "--listen", "127.0.0.1:0"]] {
+            assert_eq!(parsed(words), Err(unknown("serve")));
+        }
+        assert!(!unknown("serve").to_string().contains("--listen"));
+    }
+
+    #[test]
+    fn serve_is_no_smoke_check() {
+        let serve = serve(&[]).unwrap();
+        assert_eq!(
+            project_to_open(&serve, Some("/p".into())),
+            Some("/p".into())
+        );
+        assert_eq!(run_mode(&serve), Run::UntilClosed);
+        assert!(!waits_for_process_env(&serve));
+        assert!(!needs_widgets(&serve));
+        assert!(shows_a_failed_start(&serve));
     }
 }

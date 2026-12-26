@@ -2,10 +2,12 @@
 //! the streams their answers arrive on.
 //!
 //! [`compose`] is the one place the application is wired together. The adapters that run the
-//! agents, git and the file reads are started by [`machine`]. The program calls it before it
-//! opens the window, the `orchestrate` example calls it to run an orchestration without one,
-//! and the wiring test calls it to see that each port is answered. What only a window needs
-//! (the widget engine, the desktop notifier, the update check) is added by the caller.
+//! agents, git and the file reads are started by [`machine`], and [`route`] puts them and the
+//! hosts, the other machines the app works on, behind one set of ports. The program calls
+//! [`compose`] before it opens the window, the `orchestrate` example calls it to run an
+//! orchestration without one, and the tests call it to see that each port is answered. What only
+//! a window needs (the widget engine, the desktop notifier, the update check) is added by the
+//! caller.
 //!
 //! A `config.toml` that cannot be read or holds an invalid setting never stops the
 //! composition: the app runs on the built-in configuration and keeps the error, which the
@@ -21,14 +23,14 @@ use partitur_config::{
     Config, ConfigError, ConfigSetup, DiskConfigFile, global_settings, update_check,
 };
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HtmlOffer,
-    ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, HostEvent, HtmlOffer,
+    ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall, Version,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::Sinks;
+use partitur_remote::{HostAddress, RemoteHost, Sinks, route};
 use partitur_store::{DiskProjectSettingsFile, DiskSearch, FileStore, FileWriter, StatePaths};
 
-use crate::machine::{self, MachineSetup};
+use crate::machine::{self, MachinePorts, MachineSetup};
 
 /// What the application is composed on.
 #[derive(Debug)]
@@ -43,17 +45,28 @@ pub struct Setup {
     /// The running executable, which a release's adapter bundle is found beside and which is
     /// the adapters' launcher on Windows; `None` when it is not known.
     pub exe: Option<PathBuf>,
+    /// The other machines whose projects the application opens. Each is connected to in the
+    /// background.
+    pub hosts: Vec<HostAddress>,
 }
 
 /// The composed application: the app on its ports, and the stream of each port's answers.
 ///
 /// The app owns the store's writer and the backend, which owns the tool server. Dropping the
-/// app carries out every write still queued and then shuts the backend down.
+/// app carries out every write still queued, then shuts the backend down and closes the
+/// connection of each host. That may wait for the agents and, for at most about two seconds each,
+/// for the hosts, so it is for the end of the program.
 pub struct Composed {
     /// The application, loaded from the data folder.
     pub app: App,
     /// What the agents report, and the tools the tool server answered itself.
     pub backend_events: UnboundedReceiver<BackendEvent>,
+    /// What is heard of the hosts; closed from the start when there is none.
+    ///
+    /// The end of a host's connection is reported last, after what was open there has ended. But
+    /// those endings arrive on the other channels, so whoever reads several of them may see
+    /// [`HostEvent::Lost`] first.
+    pub host_events: UnboundedReceiver<HostEvent>,
     /// What git answers.
     pub git_events: UnboundedReceiver<GitEvent>,
     /// What the store's writer reports.
@@ -80,7 +93,8 @@ pub struct Composed {
 ///
 /// # Errors
 ///
-/// Fails when the store's writer, the tool server or the adapter runtime cannot start, or
+/// Fails when the store's writer, the tool server or the adapter runtime cannot start, when the
+/// connection to a host cannot be prepared (one that is not reached is a [`HostEvent::Lost`]), or
 /// when the app cannot be loaded from the data folder.
 pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     let Setup {
@@ -88,6 +102,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         data_dir,
         process_env,
         exe,
+        hosts,
     } = setup;
     let (config, layer, config_error) = load_config(&config_file);
     let update_check = update_check(&config);
@@ -100,7 +115,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     let (git_sink, git_events) = unbounded();
     let (files_sink, files_events) = unbounded();
     let (calls_sink, tool_calls) = unbounded();
-    let (hosts_sink, _) = unbounded();
+    let (hosts_sink, host_events) = unbounded();
     let sinks = Sinks {
         backend: backend_sink,
         git: git_sink,
@@ -108,15 +123,19 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         calls: calls_sink,
         hosts: hosts_sink,
     };
-    let machine = machine::start(
-        &MachineSetup {
-            config: &config,
-            paths: &paths,
-            process_env: &process_env,
-            exe: exe.as_deref(),
-        },
-        &sinks,
-    )?;
+    let machine_setup = MachineSetup {
+        config: &config,
+        paths: &paths,
+        process_env: &process_env,
+        exe: exe.as_deref(),
+    };
+    let machine = machine::start(&machine_setup, &sinks)?;
+    let hosts = hosts
+        .into_iter()
+        .map(|host| connect(host, &machine, &sinks))
+        .collect::<anyhow::Result<_>>()?;
+    // Without a host too, so that there is one path a request takes.
+    let routed = route(machine.local, hosts, sinks);
     let global = GlobalSettings {
         layer,
         home: machine.facts.home,
@@ -128,11 +147,11 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     // of the store are done, so they do not wait behind it.
     let backfill = writer.backfill_trigger();
     let mut app = App::load(
-        machine.local.backend,
+        routed.backend,
         Box::new(writer.store()),
         Box::new(writer),
-        machine.local.git,
-        machine.local.files,
+        routed.git,
+        routed.files,
         machine.facts.backends,
         machine.facts.default,
         global,
@@ -156,6 +175,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     Ok(Composed {
         app,
         backend_events,
+        host_events,
         git_events,
         store_events,
         files_events,
@@ -169,10 +189,21 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     })
 }
 
+/// Connects to the host `to`, which reports into `sinks` as the adapters of this `machine` do. It
+/// is told the same notes and the same offer of pages as they are.
+fn connect(to: HostAddress, machine: &MachinePorts, sinks: &Sinks) -> anyhow::Result<RemoteHost> {
+    let host = to.host.clone();
+    let version = Version::parse(env!("CARGO_PKG_VERSION"))?;
+    let (notes, html) = (machine.notes.clone(), machine.html.clone());
+    RemoteHost::connect(to, version, notes, html, sinks.clone())
+        .with_context(|| format!("failed to prepare the connection to {host}"))
+}
+
 /// The configuration `path` holds and the global settings layer it sets, or, when either
 /// cannot be used, the built-in configuration, which sets no global setting, and the error.
-/// The start goes on with the built-in one, and the settings dialog shows the error.
-fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
+/// The start goes on with the built-in one, and whoever asks for it may show the error, as the
+/// settings dialog does.
+pub(crate) fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
     let loaded = Config::load(path).and_then(|config| {
         let layer = global_settings(&config, path)?;
         Ok((config, layer))

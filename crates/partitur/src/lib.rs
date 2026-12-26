@@ -36,6 +36,11 @@
 //!   came from the login shell. On Windows the release workflow installs the setup program,
 //!   smokes the installed `partitur.exe` with `scripts/smoke-windows.ps1` and uninstalls it
 //!   again. Any other argument is a usage error with exit status 2.
+//! - `serve [--listen <address>]` serves this computer's agents, git and files to a Partitur on
+//!   the same computer ([`serve`]), without a window, until SIGINT or SIGTERM. It reads the
+//!   user's configuration and writes only below the folder `serve` of the data folder, so it runs
+//!   beside a window. Started without a terminal it reads the login shell's environment on Linux
+//!   too. Only a development build offers it: to a release build it is a usage error.
 //! - `import --claude` imports the sessions of the Claude Code accounts the configuration names
 //!   into the data folder ([`import`]) and prints what it did; `import --claude --dry-run` only
 //!   prints the plan and writes nothing. It runs before any window, log or widget engine starts,
@@ -77,6 +82,7 @@ mod folders;
 mod import;
 mod job_run;
 mod machine;
+mod serve;
 mod shell_env;
 #[cfg(test)]
 mod test_support;
@@ -97,6 +103,8 @@ use partitur_config::Config;
 use partitur_core::{
     App, HtmlOffer, MachinePath, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version,
 };
+use partitur_process::ProcessEnv;
+use partitur_remote::LoopbackAddr;
 use partitur_store::{DiskAttachments, LockError};
 use partitur_widget_host::{NoWidgetHost, WidgetHost};
 use partitur_widgets::host::{EngineError, EngineHost};
@@ -116,7 +124,8 @@ pub use crate::compose::{Composed, Setup, compose};
 /// whole program, which the binary's `main` only calls.
 #[must_use]
 pub fn run() -> ExitCode {
-    let command = match cli::parse(env::args_os().skip(1)) {
+    // A released Partitur does not serve until two machines can be paired.
+    let command = match cli::parse(env::args_os().skip(1), cfg!(debug_assertions)) {
         Ok(command) => command,
         Err(error) => {
             eprintln!("partitur: {error}");
@@ -167,7 +176,11 @@ pub fn run() -> ExitCode {
         }
         return ExitCode::from(ending.code());
     }
-    match start(&command) {
+    let ended = match &command {
+        Command::Serve { listen } => start_serving(*listen),
+        _ => start(&command),
+    };
+    match ended {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Error: {error:?}");
@@ -344,6 +357,31 @@ fn spawn_widget_engine() -> Starting<(EngineHost, WidgetEvents)> {
     })
 }
 
+/// The environment of every child process: the inherited one, or the login shell's, read in the
+/// background, where a start without a terminal wants it. `serves` says that the start is
+/// `partitur serve`'s.
+fn process_env(serves: bool) -> ProcessEnv {
+    let asked = shell_env::wanted(env::consts::OS, serves, io::stdin().is_terminal());
+    shell_env::start(asked)
+}
+
+/// Runs `partitur serve` on the user's folders, listening on `listen`, until it is asked to stop.
+fn start_serving(listen: LoopbackAddr) -> anyhow::Result<()> {
+    init_log();
+    install_panic_hook(false);
+    let process_env = process_env(true);
+    let folders = Folders::open(false)?;
+    let (config_file, data_dir) = (folders.config_file(), folders.data_dir().to_path_buf());
+    tracing::info!(config = %config_file.display(), data = %data_dir.display(), listen = %listen.get(), "serving");
+    serve::serve(
+        listen,
+        config_file,
+        data_dir,
+        process_env,
+        env::current_exe().ok(),
+    )
+}
+
 /// Starts the application for `command` and returns when its window has closed.
 fn start(command: &Command) -> anyhow::Result<()> {
     let started = Instant::now();
@@ -351,8 +389,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
     install_panic_hook(shows_a_failed_start(command));
     // Started once the log is up, so a lookup that ends at once still logs its outcome, and
     // before the configuration is read, so the shell runs while the window is prepared.
-    let shell_asked = shell_env::wanted(cfg!(target_os = "macos"), io::stdin().is_terminal());
-    let process_env = shell_env::start(shell_asked);
+    let process_env = process_env(false);
     // The widget engine starts on a thread of its own while the configuration is read and the
     // backends start.
     let widget_engine = spawn_widget_engine();
@@ -365,6 +402,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let Composed {
         mut app,
         backend_events,
+        // Nothing is sent on it: there are no hosts yet.
+        host_events: _,
         git_events,
         store_events,
         files_events,
@@ -380,6 +419,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         data_dir: folders.data_dir().to_path_buf(),
         process_env: process_env.clone(),
         exe: env::current_exe().ok(),
+        hosts: Vec::new(),
     })?;
     if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
         // Scanned in the background like a picked folder: the project shows once the scan
