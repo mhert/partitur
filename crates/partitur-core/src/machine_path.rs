@@ -18,7 +18,7 @@
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::path::{Display, Path, PathBuf};
+use std::path::{Component, Display, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -235,6 +235,53 @@ impl MachinePath {
     }
 }
 
+/// The folder of `machine` that `text` names, as the user typed it: `~` and what starts with `~/`
+/// lie in `home`, the home folder there. `None` when it is not absolute then, as when `home` is not
+/// known. A `..` takes back the name before it, as `cd` in a shell does.
+///
+/// ```
+/// use partitur_core::{HostId, Machine, MachinePath, typed_folder};
+///
+/// let pc = Machine::Host(HostId::try_from("pc")?);
+/// let home = MachinePath::new(pc.clone(), "/home/pc");
+///
+/// let folder = typed_folder("~/work/shop/", &pc, Some(&home));
+/// assert_eq!(folder, Some(MachinePath::new(pc.clone(), "/home/pc/work/shop")));
+/// assert_eq!(typed_folder("work/shop", &pc, Some(&home)), None);
+/// # Ok::<(), partitur_core::InvalidHostId>(())
+/// ```
+#[must_use]
+pub fn typed_folder(
+    text: &str,
+    machine: &Machine,
+    home: Option<&MachinePath>,
+) -> Option<MachinePath> {
+    let typed = match text.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            home?.path.join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(text),
+    };
+    // Only Linux is a host, and there an absolute path starts with a slash, whatever this computer
+    // makes of it.
+    let absolute = match machine {
+        Machine::Local => typed.is_absolute(),
+        Machine::Host(_) => typed.has_root(),
+    };
+    let mut path = PathBuf::new();
+    for part in typed.components() {
+        if part == Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    absolute.then(|| MachinePath {
+        machine: machine.clone(),
+        path,
+    })
+}
+
 /// How a [`MachinePath`] is kept and sent, for `#[serde(with = "stored")]`: as its plain text,
 /// which is read back as a path on this computer. So a path written on another machine is read
 /// as the reading machine's own, and whoever reads it has to place it on the machine it came
@@ -366,6 +413,53 @@ mod tests {
                 .on(&Machine::Host(crate::testing::host("mac")))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_typed_folder_starts_at_the_root_or_at_home() {
+        let home = at_host("pc", "/home/pc");
+        let typed = |text| typed_folder(text, &pc(), Some(&home));
+
+        assert_eq!(typed("~"), Some(home.clone()));
+        assert_eq!(typed("~/"), Some(home.clone()));
+        assert_eq!(typed("~/a"), Some(at_host("pc", "/home/pc/a")));
+        assert_eq!(typed("~//a/"), Some(at_host("pc", "/home/pc/a")));
+        assert_eq!(typed("/a"), Some(at_host("pc", "/a")));
+        assert_eq!(typed("/"), Some(at_host("pc", "/")));
+        for relative in ["a", "", "~a", "./a", "../a"] {
+            assert_eq!(typed(relative), None, "{relative}");
+        }
+
+        assert_eq!(typed_folder("~", &pc(), None), None);
+        assert_eq!(typed_folder("~/a", &pc(), None), None);
+        assert_eq!(
+            typed_folder("/a", &pc(), None),
+            Some(at_host("pc", "/a")),
+            "no home is needed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_typed_folder_may_be_on_this_computer() {
+        let home = at("/home/me");
+        let typed = |text| typed_folder(text, &Machine::Local, Some(&home));
+
+        assert_eq!(typed("~/a"), Some(at("/home/me/a")));
+        assert_eq!(typed("/a"), Some(at("/a")));
+        assert_eq!(typed("a"), None);
+    }
+
+    #[test]
+    fn two_dots_in_a_typed_folder_take_back_a_name() {
+        let home = at_host("pc", "/home/pc");
+        let typed = |text| typed_folder(text, &pc(), Some(&home));
+        let shown = |path: Option<MachinePath>| path.unwrap().display().to_string();
+
+        assert_eq!(typed("~/.."), Some(at_host("pc", "/home")));
+        assert_eq!(typed("/a/b/../c"), Some(at_host("pc", "/a/c")));
+        assert_eq!(typed("/.."), Some(at_host("pc", "/")));
+        assert_eq!(shown(typed("/a/./b/")), "/a/b");
     }
 
     #[test]

@@ -123,6 +123,7 @@ fn files_fits(query: &FilesQuery, answer: &FilesAnswer) -> bool {
     match query {
         FilesQuery::Scan(_) => matches!(answer, FilesAnswer::Scanned(_)),
         FilesQuery::Read(_) => matches!(answer, FilesAnswer::Read(_)),
+        FilesQuery::Folders(_) => matches!(answer, FilesAnswer::Folders(_)),
         FilesQuery::Resolve(_) => matches!(answer, FilesAnswer::Resolved(_)),
         FilesQuery::ReadImage(_) => matches!(answer, FilesAnswer::ImageRead(_)),
         FilesQuery::Settings(_) | FilesQuery::KeepImage { .. } | FilesQuery::StoreImage { .. } => {

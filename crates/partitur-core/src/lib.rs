@@ -95,8 +95,8 @@ pub use drawing::{
 };
 pub use file_opener::{FileOpener, FileOpenerError};
 pub use files::{
-    Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
-    PictureBytes, ProjectListing, ResolvedPath,
+    FOLDERS_LIMIT, Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId,
+    FolderListing, PictureBytes, ProjectListing, ResolvedPath, Subfolder, Subfolders,
 };
 pub use git::{
     CommitInfo, Diff, DiffLine, EMPTY_TREE, FileDiff, FileStatus, Git, GitAnswer, GitError,
@@ -120,7 +120,7 @@ pub use link_opener::{LinkOpener, LinkOpenerError};
 pub use link_target::{FileTarget, LinkTarget, classify, file_uri_path};
 pub use linkify::linkify;
 pub use listeners::Listening;
-pub use machine_path::{Machine, MachinePath, WrongMachine, stored as stored_path};
+pub use machine_path::{Machine, MachinePath, WrongMachine, stored as stored_path, typed_folder};
 pub use net_address::{DEFAULT_PORT, InvalidAddress, NetAddress};
 pub use notifications::FocusRule;
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};

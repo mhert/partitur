@@ -55,6 +55,7 @@ fn is_the_laptops(query: &FilesQuery) -> bool {
         }
         FilesQuery::Scan(_)
         | FilesQuery::Read(_)
+        | FilesQuery::Folders(_)
         | FilesQuery::Resolve(_)
         | FilesQuery::ReadImage(_) => false,
     }
@@ -258,6 +259,7 @@ mod tests {
                 &[
                     FilesQuery::Scan(at("/w")),
                     FilesQuery::Read(at("/w/a")),
+                    FilesQuery::Folders(at("/w")),
                     FilesQuery::Resolve(vec![at("/w/a")]),
                     FilesQuery::ReadImage(source),
                 ]

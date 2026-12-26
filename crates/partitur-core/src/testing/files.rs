@@ -24,7 +24,7 @@ use super::{MemoryStore, TestPath, locked};
 use crate::app::{App, AppError};
 use crate::files::{
     Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
-    PictureBytes, ProjectListing, ResolvedPath, SCAN_ENTRIES,
+    PictureBytes, ProjectListing, ResolvedPath, SCAN_ENTRIES, Subfolders,
 };
 use crate::ids::ProjectId;
 use crate::machine_path::MachinePath;
@@ -139,6 +139,7 @@ impl FilesModel {
                 }
                 Err(error) => Err(io_error(path, &error)),
             },
+            FilesQuery::Folders(folder) => self.folders(folder).map(FilesAnswer::Folders),
             FilesQuery::Resolve(paths) => Ok(FilesAnswer::Resolved(
                 paths.iter().map(|path| self.resolve(path)).collect(),
             )),
@@ -194,6 +195,19 @@ impl FilesModel {
             entries,
             children,
         })
+    }
+
+    fn folders(&self, folder: &MachinePath) -> Result<Subfolders, FilesError> {
+        if !self.is_dir(folder) {
+            let path = folder.clone();
+            return Err(FilesError::NotADirectory { path });
+        }
+        let found = self.children(folder);
+        let found = found.map_err(|error| io_error(folder, &error))?;
+        let found = found.into_iter().filter(|path| self.is_dir(path)).collect();
+        Ok(Subfolders::of(folder.clone(), found, |path| {
+            self.exists(&path.join(SCAN_ENTRIES[0])).unwrap_or_default()
+        }))
     }
 
     fn settings(&self, project: &ProjectId) -> Result<FilesAnswer, FilesError> {
@@ -405,6 +419,39 @@ mod tests {
         };
         assert_eq!(request, FilesRequestId(1));
         answers
+    }
+
+    #[test]
+    fn the_folders_of_a_folder_are_listed() {
+        let files = MemoryFiles::new();
+        files.add_folder(at_host("pc", "/w/b/.git"));
+        files.add_folder(at_host("pc", "/w/A"));
+        files.add_file(at_host("pc", "/w/file"), "text");
+        let ask = |path: &str| FilesQuery::Folders(at_host("pc", path));
+
+        let answers = answers(&files, vec![ask("/w"), ask("/w/file"), ask("/gone")]);
+
+        let folder = |path: &str, git| crate::files::Subfolder {
+            path: at_host("pc", path),
+            git,
+        };
+        let missing = |path: &str| {
+            let path = at_host("pc", path);
+            Err(FilesError::NotADirectory { path })
+        };
+        let listing = Subfolders {
+            folder: at_host("pc", "/w"),
+            folders: vec![folder("/w/A", false), folder("/w/b", true)],
+            more: false,
+        };
+        assert_eq!(
+            answers,
+            [
+                Ok(FilesAnswer::Folders(listing)),
+                missing("/w/file"),
+                missing("/gone"),
+            ]
+        );
     }
 
     #[test]

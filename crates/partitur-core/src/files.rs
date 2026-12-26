@@ -11,13 +11,14 @@
 //! [`FilesQuery::Read`] reads a whole text file, a missing file being no error and one that is
 //! not UTF-8 failing with the conversion's message, and a
 //! [`FilesQuery::Resolve`] tells for each path where it resolves to, whether it is a symbolic
-//! link and whether anything is there at all. A [`FilesQuery::Settings`] reads the `settings.toml` of a project from the
-//! data folder; it may write, since a project without the file gets the commented template
-//! written there, as the store has always done when it first read them. A
-//! [`FilesQuery::KeepImage`] copies a picture an agent shows into its session's attachment
-//! folder, so that it can be shown again once the original changed or is gone. A picture on
-//! another machine than that folder is kept in two steps: [`FilesQuery::ReadImage`] there, and
-//! [`FilesQuery::StoreImage`] where the folder is.
+//! link and whether anything is there at all. A [`FilesQuery::Settings`] reads the `settings.toml`
+//! of a project from the data folder; it may write, since a project without the file gets the
+//! commented template written there, as the store has always done when it first read them. A
+//! [`FilesQuery::KeepImage`] copies a picture an agent shows into its session's attachment folder,
+//! so that it can be shown again once the original changed or is gone. A [`FilesQuery::Folders`]
+//! lists the folders in a folder, for the user to pick one. A picture on another machine than that
+//! folder is kept in two steps: [`FilesQuery::ReadImage`] there, and [`FilesQuery::StoreImage`]
+//! where the folder is.
 //!
 //! Requests and events travel between machines. A path travels as its bare text and is read as
 //! the reading machine's own, which is right for a request on the machine that runs it. The one
@@ -41,6 +42,9 @@ use crate::settings::ProjectSettings;
 /// folder: the git entry, a folder or a file as in a linked worktree, and the agent
 /// instruction files.
 pub const SCAN_ENTRIES: [&str; 3] = [".git", "AGENTS.md", "CLAUDE.md"];
+
+/// How many folders a [`FilesQuery::Folders`] lists at most.
+pub const FOLDERS_LIMIT: usize = 1000;
 
 /// A command port to the file system, like [`Git`](crate::Git): [`query`](Self::query) queues
 /// a request and returns at once; the outcome arrives later as one [`FilesEvent`] naming the
@@ -72,6 +76,8 @@ pub enum FilesQuery {
     Scan(#[serde(with = "stored")] MachinePath),
     /// The whole text file at this path, answered with [`FilesAnswer::Read`].
     Read(#[serde(with = "stored")] MachinePath),
+    /// The folders in the folder at this path, answered with [`FilesAnswer::Folders`].
+    Folders(#[serde(with = "stored")] MachinePath),
     /// Where each of these paths resolves to, answered with [`FilesAnswer::Resolved`].
     Resolve(#[serde(with = "stored::list")] Vec<MachinePath>),
     /// The settings of this project from its `settings.toml`, answered with
@@ -116,6 +122,7 @@ impl FilesQuery {
         let paths = match self {
             Self::Scan(path)
             | Self::Read(path)
+            | Self::Folders(path)
             | Self::ReadImage(path)
             | Self::KeepImage { source: path, .. }
             | Self::StoreImage { source: path, .. } => std::slice::from_ref(path),
@@ -171,6 +178,8 @@ pub enum FilesAnswer {
     Scanned(ProjectListing),
     /// The text of a [`FilesQuery::Read`], `None` when there is no such file.
     Read(Option<String>),
+    /// What a [`FilesQuery::Folders`] found.
+    Folders(Subfolders),
     /// One fact per path of a [`FilesQuery::Resolve`], in order.
     Resolved(Vec<ResolvedPath>),
     /// The settings a [`FilesQuery::Settings`] read.
@@ -204,6 +213,95 @@ pub struct FolderListing {
     pub path: MachinePath,
     /// Which of the [`SCAN_ENTRIES`] it holds, in that order.
     pub entries: Vec<String>,
+}
+
+/// The folders in a folder, as a [`FilesQuery::Folders`] found them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subfolders {
+    /// The folder, as it was asked about.
+    #[serde(with = "stored")]
+    pub folder: MachinePath,
+    /// The folders in it, by name.
+    pub folders: Vec<Subfolder>,
+    /// Whether there are more than are listed.
+    pub more: bool,
+}
+
+/// A folder of a [`Subfolders`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subfolder {
+    /// The folder.
+    #[serde(with = "stored")]
+    pub path: MachinePath,
+    /// Whether it holds `.git`, a folder or a file.
+    pub git: bool,
+}
+
+impl Subfolders {
+    /// The listing of `folder`, which holds the folders `found`: by name, without regard to case,
+    /// and at most [`FOLDERS_LIMIT`] of them. One whose name starts with a dot is left out, and so
+    /// is one whose name is not text, which could be neither sent nor typed. `git` tells of each
+    /// one that is listed whether it holds `.git`.
+    ///
+    /// ```
+    /// use partitur_core::{MachinePath, Subfolders};
+    ///
+    /// let work = MachinePath::local("/work");
+    /// let found = ["shop", ".cache", "Api"].map(|name| work.join(name));
+    ///
+    /// let listing = Subfolders::of(work, found.into(), |folder| {
+    ///     folder.file_name() == Some("shop".as_ref())
+    /// });
+    ///
+    /// let names: Vec<_> = listing.folders.iter().filter_map(|each|
+    /// each.path.file_name()).collect(); assert_eq!(names, ["Api", "shop"]);
+    /// assert!(listing.folders[1].git); assert!(!listing.more);
+    /// ```
+    #[must_use]
+    pub fn of(
+        folder: MachinePath,
+        found: Vec<MachinePath>,
+        git: impl Fn(&MachinePath) -> bool,
+    ) -> Self {
+        let mut named: Vec<(String, MachinePath)> = found
+            .into_iter()
+            .filter_map(|path| {
+                let name = path.file_name()?.to_str()?;
+                (!name.starts_with('.')).then(|| (name.to_owned(), path.clone()))
+            })
+            .collect();
+        named.sort_by_cached_key(|(name, _)| (name.to_lowercase(), name.clone()));
+        let more = named.len() > FOLDERS_LIMIT;
+        let folders = named.into_iter().take(FOLDERS_LIMIT);
+        let folders = folders.map(|(_, path)| Subfolder {
+            git: git(&path),
+            path,
+        });
+        Self {
+            folder,
+            folders: folders.collect(),
+            more,
+        }
+    }
+
+    /// The listing with its paths on `machine`, wherever they were.
+    #[must_use]
+    fn placed_on(self, machine: &Machine) -> Self {
+        let Self {
+            folder,
+            folders,
+            more,
+        } = self;
+        let folders = folders.into_iter().map(|each| Subfolder {
+            path: placed(&each.path, machine),
+            git: each.git,
+        });
+        Self {
+            folder: placed(&folder, machine),
+            folders: folders.collect(),
+            more,
+        }
+    }
 }
 
 /// What a [`FilesQuery::Resolve`] learnt about one path.
@@ -261,6 +359,7 @@ impl FilesAnswer {
     fn placed_on(self, machine: &Machine) -> Self {
         match self {
             Self::Scanned(listing) => Self::Scanned(listing.placed_on(machine)),
+            Self::Folders(listing) => Self::Folders(listing.placed_on(machine)),
             Self::Resolved(paths) => Self::Resolved(
                 paths
                     .into_iter()
@@ -342,19 +441,27 @@ impl FilesError {
     }
 }
 
-/// Why a query failed.
+/// ` on ` and the host `path` is on, and nothing for a path on this computer.
+fn on_host(path: &MachinePath) -> String {
+    match path.machine() {
+        Machine::Local => String::new(),
+        Machine::Host(host) => format!(" on {host}"),
+    }
+}
+
+/// Why a query failed. The text of one that names a path names the host it is on, if any.
 #[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FilesError {
     /// The path does not exist or is not a directory.
-    #[error("{} is not a directory", path.display())]
+    #[error("{} is not a directory{}", path.display(), on_host(path))]
     NotADirectory {
         /// The path that was expected to be a directory.
         #[serde(with = "stored")]
         path: MachinePath,
     },
     /// Reading the file system failed.
-    #[error("cannot read {}: {message}", path.display())]
+    #[error("cannot read {}{}: {message}", path.display(), on_host(path))]
     Io {
         /// The path being read.
         #[serde(with = "stored")]
@@ -413,6 +520,16 @@ mod tests {
             }
             .to_string(),
             "cannot read /work: denied"
+        );
+        let path = at_host("pc", "/work");
+        assert_eq!(
+            FilesError::NotADirectory { path: path.clone() }.to_string(),
+            "/work is not a directory on pc"
+        );
+        let message = "denied".into();
+        assert_eq!(
+            FilesError::Io { path, message }.to_string(),
+            "cannot read /work on pc: denied"
         );
         assert_eq!(FilesError::Settings("bad".into()).to_string(), "bad");
         assert_eq!(
@@ -484,7 +601,15 @@ mod tests {
         let first = FilesAnswer::Scanned(listing(place));
         std::iter::successors(Some(first), |answer| match answer {
             FilesAnswer::Scanned(_) => Some(FilesAnswer::Read(Some("rules".into()))),
-            FilesAnswer::Read(_) => Some(FilesAnswer::Resolved(vec![
+            FilesAnswer::Read(_) => Some(FilesAnswer::Folders(Subfolders {
+                folder: place("/w"),
+                folders: vec![Subfolder {
+                    path: place("/w/a"),
+                    git: true,
+                }],
+                more: true,
+            })),
+            FilesAnswer::Folders(_) => Some(FilesAnswer::Resolved(vec![
                 ResolvedPath {
                     given: place("/w/link"),
                     canonical: Some(place("/w/real")),
@@ -556,7 +681,8 @@ mod tests {
     fn every_query() -> Vec<FilesQuery> {
         std::iter::successors(Some(FilesQuery::Scan(at("/1"))), |query| match query {
             FilesQuery::Scan(_) => Some(FilesQuery::Read(at("/2"))),
-            FilesQuery::Read(_) => Some(FilesQuery::Resolve(vec![at("/3"), at("/4")])),
+            FilesQuery::Read(_) => Some(FilesQuery::Folders(at("/8"))),
+            FilesQuery::Folders(_) => Some(FilesQuery::Resolve(vec![at("/3"), at("/4")])),
             FilesQuery::Resolve(_) => Some(FilesQuery::Settings(ProjectId::new())),
             FilesQuery::Settings(_) => Some(FilesQuery::KeepImage {
                 source: at("/5"),
@@ -590,9 +716,10 @@ mod tests {
             .map(|query| query.paths().cloned().collect())
             .collect();
 
-        let expected: [&[&str]; 7] = [
+        let expected: [&[&str]; 8] = [
             &["/1"],
             &["/2"],
+            &["/8"],
             &["/3", "/4"],
             &[],
             &["/5"],
@@ -603,6 +730,70 @@ mod tests {
             paths,
             expected.map(|paths| paths.iter().map(at).collect::<Vec<_>>())
         );
+    }
+
+    fn names(listing: &Subfolders) -> Vec<String> {
+        let folders = listing.folders.iter();
+        folders
+            .map(|each| {
+                each.path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn folders_are_listed_by_name_without_regard_to_case() {
+        let work = at_host("pc", "/w");
+        let found = ["b", "C", "a", "B", ".git", ".cache"].map(|name| work.join(name));
+
+        let listing = Subfolders::of(work.clone(), found.into(), |path| {
+            path.file_name().unwrap() == "C"
+        });
+
+        assert_eq!(listing.folder, work);
+        assert_eq!(names(&listing), ["a", "B", "b", "C"]);
+        let git: Vec<_> = listing.folders.iter().map(|each| each.git).collect();
+        assert_eq!(git, [false, false, false, true]);
+        assert!(!listing.more);
+    }
+
+    #[test]
+    fn only_so_many_folders_are_listed() {
+        let work = at("/w");
+        let many = |count: usize| (0..count).map(|n| work.join(format!("{n:04}"))).collect();
+        let asked = std::cell::Cell::new(0);
+        let git = |_: &MachinePath| {
+            asked.set(asked.get() + 1);
+            false
+        };
+
+        let all = Subfolders::of(work.clone(), many(FOLDERS_LIMIT), git);
+        assert_eq!((all.folders.len(), all.more), (1000, false));
+
+        asked.set(0);
+        let cut = Subfolders::of(work.clone(), many(FOLDERS_LIMIT + 1), git);
+        assert_eq!((cut.folders.len(), cut.more), (1000, true));
+        assert_eq!(names(&cut).last().unwrap(), "0999");
+        assert_eq!(asked.get(), 1000, "only what is listed is looked into");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_name_is_not_text_is_left_out() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let work = at("/w");
+        let found = vec![work.join(OsStr::from_bytes(b"\xff")), work.join("a\nb")];
+
+        let listing = Subfolders::of(work, found, |_| false);
+
+        assert_eq!(names(&listing), ["a\nb"]);
+        assert!(serde_json::to_string(&FilesAnswer::Folders(listing)).is_ok());
     }
 
     #[cfg(unix)]

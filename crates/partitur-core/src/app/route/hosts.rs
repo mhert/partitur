@@ -20,7 +20,7 @@ use crate::config_file::HostConfig;
 use crate::host::{HostEvent, HostView};
 use crate::host_links::HostLinks;
 use crate::ids::{BackendInfo, HostId, ProjectId, SessionId};
-use crate::machine_path::Machine;
+use crate::machine_path::{Machine, MachinePath};
 
 impl App {
     /// Takes the port the hosts are connected through and the hosts of the configuration, and
@@ -124,6 +124,12 @@ impl App {
     #[must_use]
     pub fn backends_of(&self, project: &ProjectId) -> &[BackendInfo] {
         self.settings.backends(self.sessions.machine_of(project))
+    }
+
+    /// The home folder on `machine`; `None` while it is not connected, and where there is none.
+    #[must_use]
+    pub fn home_on(&self, machine: &Machine) -> Option<&MachinePath> {
+        self.settings.home(machine)
     }
 
     /// The machine `session` runs on, as

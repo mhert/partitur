@@ -9,7 +9,7 @@ use partitur_core::testing::at;
 use partitur_core::{
     BackendId, BackendSessionId, Diff, ModuleEvent, PeerTool, PictureBytes, ProjectId,
     ProjectListing, ProjectSettings, PromptContent, Question, QuestionOption, RepoInfo,
-    SessionSetup, SuperpowersV7Event, ToolRole,
+    SessionSetup, Subfolders, SuperpowersV7Event, ToolRole,
 };
 
 use super::*;
@@ -549,6 +549,14 @@ fn a_part_of_the_files_that_does_not_fit_its_query_fails_alone() {
         (
             FilesQuery::Read(at("/w/a")),
             FilesAnswer::Read(Some("a".into())),
+        ),
+        (
+            FilesQuery::Folders(at("/w")),
+            FilesAnswer::Folders(Subfolders {
+                folder: at("/w"),
+                folders: Vec::new(),
+                more: false,
+            }),
         ),
         (
             FilesQuery::Resolve(Vec::new()),

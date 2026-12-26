@@ -175,6 +175,21 @@ fn a_prompt_to_a_host_that_is_not_connected_says_so() {
 }
 
 #[test]
+fn each_machine_has_its_own_home() {
+    let (mut fixture, _) = remote_app();
+    let pc = Machine::Host(crate::testing::host("pc"));
+    let mac = Machine::Host(crate::testing::host("mac"));
+    assert_eq!(fixture.app.home_on(&pc), Some(&on_pc("/home/pc")));
+    assert_eq!(fixture.app.home_on(&mac), None);
+    let here = fixture.app.home_on(&Machine::Local);
+    assert!(here.is_none_or(|home| *home.machine() == Machine::Local));
+
+    lose_pc(&mut fixture.app);
+
+    assert_eq!(fixture.app.home_on(&pc), None);
+}
+
+#[test]
 fn a_host_lost_while_git_works_for_a_split_starts_none_of_its_children() {
     let (mut fixture, remote) = remote_app();
     let session = attached_session(&mut fixture, &remote, Scope::Project);

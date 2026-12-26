@@ -17,7 +17,9 @@
 //! A scan resolves the folder to its canonical path, checks it is a directory, and looks for
 //! each of the [`SCAN_ENTRIES`] in it; a check that fails is [`FilesError::Io`]. Unless the
 //! folder holds `.git`, it then lists the folder's child directories, each with the entries it
-//! holds; a child that cannot be inspected is listed as holding nothing. A settings query reads
+//! holds; a child that cannot be inspected is listed as holding nothing. A folders query lists the
+//! folders in a folder and the links to one, as [`Subfolders::of`] says, and only looks into those
+//! it lists, so that a folder with very many entries is answered soon. A settings query reads
 //! the project's `settings.toml` through [`FileStore::load_settings`], which writes the
 //! commented template when the file is missing. A picture is kept, or read and stored in two
 //! steps, as [`keep_image`](crate::attachments) describes.
@@ -30,7 +32,7 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_core::files::SCAN_ENTRIES;
 use partitur_core::{
     Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing, Machine,
-    MachinePath, ProjectListing, ResolvedPath, Store as _, WrongMachine,
+    MachinePath, ProjectListing, ResolvedPath, Store as _, Subfolders, WrongMachine,
 };
 
 use crate::FileStore;
@@ -108,6 +110,7 @@ fn answer(store: &FileStore, query: &FilesQuery) -> Result<FilesAnswer, FilesErr
                 Err(error) => Err(io_error(path, &error)),
             }
         }
+        FilesQuery::Folders(folder) => subfolders(here(folder)?).map(FilesAnswer::Folders),
         FilesQuery::Resolve(paths) => {
             let paths = paths.iter().map(here).collect::<Result<Vec<_>, _>>()?;
             Ok(FilesAnswer::Resolved(
@@ -178,6 +181,33 @@ pub fn scan_folder(given: &Path) -> Result<ProjectListing, FilesError> {
         entries,
         children,
     })
+}
+
+/// The folders in `folder`, as a [`FilesQuery::Folders`] lists them.
+fn subfolders(folder: &Path) -> Result<Subfolders, FilesError> {
+    let listed = std::fs::read_dir(folder).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => FilesError::NotADirectory {
+            path: MachinePath::local(folder),
+        },
+        _ => io_error(folder, &error),
+    })?;
+    let mut found = Vec::new();
+    for entry in listed {
+        let entry = entry.map_err(|error| io_error(folder, &error))?;
+        let path = entry.path();
+        // The kind comes with the entry; only what a link leads to has to be looked at.
+        if entry
+            .file_type()
+            .is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && path.is_dir()))
+        {
+            found.push(path);
+        }
+    }
+    let found = found.into_iter().map(MachinePath::local).collect();
+    Ok(Subfolders::of(MachinePath::local(folder), found, |path| {
+        let git = path.join(SCAN_ENTRIES[0]);
+        git.on(&Machine::Local).is_ok_and(Path::exists)
+    }))
 }
 
 /// Which of the [`SCAN_ENTRIES`] `folder` holds, in that order.
@@ -276,6 +306,103 @@ mod tests {
             Ok(FilesAnswer::Scanned(listing)) => listing,
             other => panic!("not a listing: {other:?}"),
         }
+    }
+
+    /// The folders the port lists in `folder`: their names, those with `.git` marked with a star,
+    /// and whether there are more.
+    fn listed(folder: &Path) -> (Vec<String>, bool) {
+        let listing = match answers(vec![FilesQuery::Folders(at(folder))]).remove(0) {
+            Ok(FilesAnswer::Folders(listing)) => listing,
+            other => panic!("not a listing: {other:?}"),
+        };
+        assert_eq!(listing.folder, at(folder));
+        let name = |each: &partitur_core::Subfolder| {
+            assert_eq!(each.path.parent(), Some(at(folder)));
+            let name = each.path.file_name().unwrap().to_string_lossy();
+            format!("{name}{}", if each.git { "*" } else { "" })
+        };
+        (listing.folders.iter().map(name).collect(), listing.more)
+    }
+
+    #[test]
+    fn folders_are_listed_by_name_with_their_git_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("work");
+        for folder in ["b", "C/.git", "a", ".hidden", "linked"] {
+            fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        fs::write(root.join("linked").join(".git"), "gitdir: ../C").unwrap();
+        fs::write(root.join("notes.txt"), "text").unwrap();
+
+        let expected = ["a", "b", "C*", "linked*"].map(str::to_owned);
+        assert_eq!(listed(&root), (expected.into(), false));
+        assert_eq!(listed(&root.join("a")), (Vec::new(), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_to_folders_are_listed() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("work");
+        fs::create_dir_all(root.join("a").join(".git")).unwrap();
+        fs::write(root.join("file"), "text").unwrap();
+        symlink(root.join("a"), root.join("to-a")).unwrap();
+        symlink(root.join("file"), root.join("to-file")).unwrap();
+        symlink(root.join("gone"), root.join("to-gone")).unwrap();
+
+        let expected = ["a*", "to-a*"].map(str::to_owned);
+        assert_eq!(listed(&root), (expected.into(), false));
+    }
+
+    #[test]
+    fn a_listing_has_a_limit_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        for number in 0..=partitur_core::FOLDERS_LIMIT {
+            fs::create_dir(tmp.path().join(format!("{number:04}"))).unwrap();
+        }
+
+        let (names, more) = listed(tmp.path());
+
+        assert_eq!((names.len(), more), (1000, true));
+        assert_eq!(names.last().unwrap(), "0999");
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_is_not_a_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        fs::write(&file, "text").unwrap();
+
+        for path in [tmp.path().join("gone"), file] {
+            let answer = answers(vec![FilesQuery::Folders(at(&path))]).remove(0);
+            assert_eq!(answer, Err(FilesError::NotADirectory { path: at(&path) }));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_without_permission_is_an_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let closed = tmp.path().join("closed");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read_dir(&closed).is_ok() {
+            // Root reads it all the same.
+            return;
+        }
+
+        let answer = answers(vec![FilesQuery::Folders(at(&closed))]).remove(0);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            matches!(&answer, Err(FilesError::Io { path, message })
+                if *path == at(&closed) && message.contains("ermission denied")),
+            "{answer:?}"
+        );
     }
 
     #[test]
