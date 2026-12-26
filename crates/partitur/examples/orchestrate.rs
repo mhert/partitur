@@ -26,13 +26,13 @@
 //! ```
 //!
 //! With `PARTITUR_E2E_SERVE=1` the same run goes through a served machine: the example starts the
-//! `partitur serve` built beside it, connects to it as the host `pc` and opens the project there,
-//! so that every agent is a child of that program. The program's configuration and data go to a
-//! third temporary folder. There the example writes down itself as a paired computer before the
-//! program starts, and the run fails before it connects when the program's own certificate is not
-//! there. The example's own configuration then names a command that does not
-//! exist, so a session started on the wrong side fails instead of passing unseen. A lost host
-//! fails the run with its reason. However the run ends, the program is asked to end with SIGTERM,
+//! `partitur serve` built beside it, pairs with it, connects to it as the host `pc` and opens the
+//! project there, so that every agent is a child of that program. The program's configuration and
+//! data go to a third temporary folder. To pair, the example does what a user does: it runs
+//! `partitur pair` on that folder, reads the code and proves with it who it is, under an identity
+//! that is kept in its own throwaway data folder. The example's own configuration then names a
+//! command that does not exist, so a session started on the wrong side fails instead of passing
+//! unseen. A lost host fails the run with its reason. However the run ends, the program is asked to end with SIGTERM,
 //! which ends its agents, and is waited for; only an example that is itself killed leaves the
 //! program running, whose agents then end with the lost connection. Only on Linux can the program
 //! be given folders of its own while its agents keep the user's login, so elsewhere the example
@@ -72,15 +72,13 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
 use directories::BaseDirs;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use futures::future;
 use futures::stream;
-use partitur::{Composed, Setup, compose};
+use partitur::{Composed, Setup, compose, own_identity};
 use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BranchChoice, ChildChoice, ChildOutcome, Entry,
@@ -89,7 +87,7 @@ use partitur_core::{
     StopReason, StoreEvent, ToolCall, ToolStatus,
 };
 use partitur_process::ProcessEnv;
-use partitur_remote::{Certificate, HostAddress, Identity};
+use partitur_remote::{HostAddress, PairError};
 use partitur_store::StatePaths;
 use tracing_subscriber::EnvFilter;
 
@@ -120,6 +118,9 @@ const NO_AGENT: &str = "partitur-e2e-runs-no-agent-here";
 
 /// How long the served program may take to say where it listens, and to end once it is asked to.
 const SERVE_LIMIT: Duration = Duration::from_secs(30);
+
+/// How long the served program may take to know of a new code.
+const LOOK_LIMIT: Duration = Duration::from_secs(5);
 
 /// How long the loss of the host is waited for once a run on it has failed. What the loss ends is
 /// reported right before it.
@@ -190,7 +191,8 @@ fn run(started: Instant) -> Result<(), BoxError> {
             host.listens
         ),
     );
-    let ran = host.address().and_then(|address| {
+    let ran = host.pair(data_dir.path()).and_then(|address| {
+        say(started, format!("host {HOST} · paired"));
         let root = MachinePath::new(Machine::Host(HostId::new(HOST)), project_dir.path());
         say_instructions(started, &StatePaths::under(&host.serves));
         let config = config_text(NO_AGENT, &[], toml::Table::new());
@@ -400,15 +402,15 @@ struct Host {
     program: Child,
     /// Where it says it listens.
     listens: String,
-    /// The folder it keeps its own files in.
+    /// The folder that all of its folders are in.
+    folder: PathBuf,
+    /// The one of them it keeps its own files in.
     serves: PathBuf,
-    /// Who the example is to it.
-    identity: Arc<Identity>,
 }
 
 impl Host {
     /// Starts the program with its configuration and data below `folder`, its one backend running
-    /// `command` with `args`, and waits until it listens. It takes the example for paired.
+    /// `command` with `args`, and waits until it listens.
     ///
     /// # Errors
     ///
@@ -424,32 +426,21 @@ impl Host {
         }
         // A relative folder in these variables is ignored, and the user's would be used.
         let folder = fs::canonicalize(folder)?;
-        let (config_home, data_home) = (folder.join("config"), folder.join("data"));
-        let config_dir = config_home.join("partitur");
+        let config_dir = config_home(&folder).join("partitur");
         fs::create_dir_all(&config_dir)?;
         fs::write(
             config_dir.join("config.toml"),
             config_text(command, args, own_env()?),
         )?;
-        let serves = data_home.join("partitur").join("serve");
-        let identity = Identity::generate()?;
-        pair(&serves, &identity)?;
-        let program = Command::new(program()?)
+        let program = program_on(&folder)?
             .args(["serve", "--listen", "127.0.0.1:0"])
-            .env("XDG_CONFIG_HOME", &config_home)
-            .env("XDG_DATA_HOME", &data_home)
-            // Without a terminal the program asks the login shell for the environment, whose
-            // startup files could name another login than the example was started with. A shell
-            // that cannot be started leaves the inherited environment.
-            .env("SHELL", folder.join("no-shell"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
             .spawn()?;
+        let serves = data_home(&folder).join("partitur").join("serve");
         let mut host = Self {
             program,
             listens: String::new(),
+            folder,
             serves,
-            identity: Arc::new(identity),
         };
         let stdout = host
             .program
@@ -460,25 +451,40 @@ impl Host {
         Ok(host)
     }
 
-    /// The host as [`compose`] is told of it.
+    /// Pairs the example, whose data folder is `data`, with the program, and returns the host as
+    /// [`compose`] is told of it.
     ///
     /// # Errors
     ///
-    /// Fails when the program does not keep its certificate in the folder it was given.
-    fn address(&self) -> Result<HostAddress, BoxError> {
-        let path = self.serves.join("identity.json");
-        let file = fs::read(&path)
-            .map_err(|error| format!("partitur serve does not keep {}: {error}", path.display()))?;
-        let file: serde_json::Value = serde_json::from_slice(&file)?;
-        let certificate = file
-            .get("certificate")
-            .and_then(serde_json::Value::as_str)
-            .ok_or("partitur serve keeps no certificate")?;
+    /// Fails when the program offers no code and when the two are not paired.
+    fn pair(&self, data: &Path) -> Result<HostAddress, BoxError> {
+        const SAYS: &str = "Pairing code: ";
+        let said = program_on(&self.folder)?.arg("pair").output()?;
+        if !said.status.success() {
+            return Err(format!("partitur pair ended with {}", said.status).into());
+        }
+        let said = String::from_utf8(said.stdout)?;
+        let code = said.lines().find_map(|line| line.strip_prefix(SAYS));
+        // What it said instead may hold the code, so it is not printed.
+        let code = code.ok_or("partitur pair showed no code")?.parse()?;
+        let address = self.listens.parse()?;
+        let identity = own_identity(data)?;
+        let name = "the example".parse()?;
+        let deadline = Instant::now() + LOOK_LIMIT;
+        let certificate = loop {
+            match partitur_remote::pair(&address, &identity, &code, &name) {
+                // The program looks for a new code every second, and nobody types one faster.
+                Err(PairError::NoCode) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(200));
+                }
+                paired => break paired?,
+            }
+        };
         Ok(HostAddress {
             host: HostId::new(HOST),
-            address: self.listens.parse()?,
-            certificate: Certificate::from_der(BASE64.decode(certificate)?)?,
-            identity: Arc::clone(&self.identity),
+            address,
+            certificate,
+            identity: Arc::new(identity),
         })
     }
 
@@ -530,18 +536,31 @@ impl Drop for Host {
     }
 }
 
-/// Writes down in `serves`, the folder of a `partitur serve`, that the computer with `identity` is
-/// paired with it.
-fn pair(serves: &Path, identity: &Identity) -> Result<(), BoxError> {
-    let certificate = identity.certificate();
-    let laptops = serves.join("laptops");
-    fs::create_dir_all(&laptops)?;
-    let file = serde_json::json!({
-        "name": "the example",
-        "certificate": BASE64.encode(certificate.as_der()),
-    });
-    let name = format!("{}.json", certificate.fingerprint());
-    Ok(fs::write(laptops.join(name), file.to_string())?)
+/// The program, to be run with its configuration and data below `folder`. Its standard output is
+/// for the example.
+fn program_on(folder: &Path) -> Result<Command, BoxError> {
+    let mut command = Command::new(program()?);
+    command
+        .env("XDG_CONFIG_HOME", config_home(folder))
+        .env("XDG_DATA_HOME", data_home(folder))
+        // Without a terminal `serve` asks the login shell for the environment, whose startup files
+        // could name another login than the example was started with. A shell that cannot be
+        // started leaves the inherited environment.
+        .env("SHELL", folder.join("no-shell"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    Ok(command)
+}
+
+/// Where the program finds its configuration below `folder`.
+fn config_home(folder: &Path) -> PathBuf {
+    folder.join("config")
+}
+
+/// Where the program keeps its data below `folder`.
+fn data_home(folder: &Path) -> PathBuf {
+    folder.join("data")
 }
 
 /// The `partitur` built beside this example.
@@ -562,7 +581,7 @@ fn program() -> Result<PathBuf, BoxError> {
     Ok(program)
 }
 
-/// The variables [`Host::start`] changes for the program, as the example has them, or as they are
+/// The variables [`program_on`] changes for the program, as the example has them, or as they are
 /// taken to be without them. The backend sets them back for its agents, which keep settings and
 /// logins in these folders.
 fn own_env() -> Result<toml::Table, BoxError> {
