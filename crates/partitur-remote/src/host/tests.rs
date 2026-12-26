@@ -1062,6 +1062,12 @@ async fn a_server_that_is_dropped_does_not_wait_for_a_hello() {
         ..Limits::default()
     });
     let laptop = host.connect().await;
+    // The laptop's handshake is done before the host's, and a host that closes in between may not
+    // say why. It takes in a byte only once its own is done.
+    let mut heard = laptop.connection.open_uni().await.unwrap();
+    within(heard.write_all(b" ")).await.unwrap();
+    heard.finish().unwrap();
+    assert_eq!(within(heard.stopped()).await.unwrap(), None);
 
     within(dropping(host.server)).await.unwrap();
 
