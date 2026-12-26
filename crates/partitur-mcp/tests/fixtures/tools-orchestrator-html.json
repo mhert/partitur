@@ -1,5 +1,8 @@
 [
   {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.",
     "inputSchema": {
       "properties": {
@@ -104,6 +107,9 @@
     "name": "propose_children"
   },
   {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "sends a follow-up prompt to a child; it is queued while the child is mid-turn unless a gate or question is open. Prompts still queued when the child's turn was cancelled are held until you or the user prompt it again; then they go out first, oldest first, and this prompt after them (use cancel_child to drop them instead). At a gate the child waits at, decision \"approve\" approves it, with the prompt after the approval when given, and \"changes\" asks for the changes the prompt names; a child that asks a question is answered by a prompt without a decision.",
     "inputSchema": {
       "properties": {
@@ -129,6 +135,9 @@
     "name": "send_to_child"
   },
   {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "lists your children with their title, repository, session id and status and, for a child that has them, its workflow step and the gate or question it waits at.",
     "inputSchema": {
       "properties": {},
@@ -137,6 +146,9 @@
     "name": "list_children"
   },
   {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "stops a child's current turn; its result then reaches you as a child result marked cancelled. It also drops every prompt you sent the child that has not gone out yet, whether the child is in a turn or idle, and says how many it dropped: call it before you change course with a child that may still hold stale prompts.",
     "inputSchema": {
       "properties": {
@@ -152,6 +164,9 @@
     "name": "cancel_child"
   },
   {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.",
     "inputSchema": {
       "properties": {
@@ -167,6 +182,9 @@
     "name": "get_child_result"
   },
   {
+    "_meta": {
+      "anthropic/alwaysLoad": true
+    },
     "description": "proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.",
     "inputSchema": {
       "properties": {

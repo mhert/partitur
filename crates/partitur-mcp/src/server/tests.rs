@@ -269,9 +269,81 @@ async fn initialize_echoes_the_protocol_version_and_offers_tools() {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "partitur", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": tool_guide(ToolRole::Orchestrator),
             },
         })
     );
+}
+
+/// Posts `body` to the URL of a session in `role`.
+async fn post_as(harness: &Harness, role: ToolRole, body: &Value) -> Answer {
+    match role {
+        ToolRole::Plain => post_plain(harness, body).await,
+        ToolRole::Orchestrator => post(harness, body).await,
+        ToolRole::Child => post_child(harness, body).await,
+        ToolRole::Checker => panic!("a command checker has no URL"),
+    }
+}
+
+/// The result of `initialize` on the URL of a session in `role`.
+async fn initialized_as(role: ToolRole) -> Value {
+    let harness = harness();
+    let answer = post_as(
+        &harness,
+        role,
+        &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    answer.json()["result"].clone()
+}
+
+/// The entries of `tools/list` on the URL of a session in `role`.
+async fn listed_as(role: ToolRole) -> Vec<Value> {
+    let harness = harness();
+    let answer = post_as(&harness, role, &list()).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    answer.json()["result"]["tools"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn initialize_carries_the_guide_of_the_urls_role() {
+    let mut guides = Vec::new();
+    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
+        let result = initialized_as(role).await;
+        assert_eq!(result["instructions"], tool_guide(role), "{role:?}");
+        guides.push(tool_guide(role));
+    }
+    // Each role has a guide of its own, so the comparison above tells the URLs apart.
+    assert_eq!(guides.iter().filter(|guide| guide.is_empty()).count(), 0);
+    guides.sort();
+    guides.dedup();
+    assert_eq!(guides.len(), 3);
+}
+
+#[tokio::test]
+async fn tools_list_marks_only_the_orchestration_tools_as_loading_at_the_start() {
+    let tools = listed_as(ToolRole::Orchestrator).await;
+    let marked: Vec<_> = tools
+        .iter()
+        .filter(|tool| tool.get("_meta").is_some())
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    let orchestration: Vec<_> = catalog::orchestration().map(ToolName::as_str).collect();
+    assert_eq!(marked, orchestration);
+    assert_eq!(marked.len(), 6);
+    for tool in tools.iter().filter(|tool| tool.get("_meta").is_some()) {
+        assert_eq!(tool["_meta"], json!({ "anthropic/alwaysLoad": true }));
+    }
+
+    for role in [ToolRole::Plain, ToolRole::Child] {
+        let tools = listed_as(role).await;
+        assert!(!tools.is_empty(), "{role:?}");
+        assert!(
+            tools.iter().all(|tool| tool.get("_meta").is_none()),
+            "{role:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -347,31 +419,37 @@ async fn tools_list_names_the_orchestration_tools_with_their_schemas() {
         r#"[
             {
                 "name": "propose_children",
+                "_meta": {"anthropic/alwaysLoad": true},
                 "description": "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.",
                 "inputSchema": {"properties":{"children":{"items":{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"base":{"description":"A local branch a new branch starts from","type":"string"},"branch":{"description":"Which branch the session works on","oneOf":[{"const":"as_is","type":"string"},{"const":"existing","type":"string"},{"const":"new","type":"string"}]},"branch_name":{"description":"The new branch's name, or the existing branch with `branch: existing`","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"folder":{"description":"The folder the session works in","oneOf":[{"const":"main_checkout","type":"string"},{"const":"worktree","type":"string"}]},"model":{"description":"The model's name as the agent lists it","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"title":{"description":"A short title for the child session","type":"string"}},"required":["repository","prompt","title"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}
             },
             {
                 "name": "send_to_child",
+                "_meta": {"anthropic/alwaysLoad": true},
                 "description": "sends a follow-up prompt to a child; it is queued while the child is mid-turn unless a gate or question is open. Prompts still queued when the child's turn was cancelled are held until you or the user prompt it again; then they go out first, oldest first, and this prompt after them (use cancel_child to drop them instead). At a gate the child waits at, decision \"approve\" approves it, with the prompt after the approval when given, and \"changes\" asks for the changes the prompt names; a child that asks a question is answered by a prompt without a decision.",
                 "inputSchema": {"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"decision":{"type":"string","enum":["approve","changes"]}},"required":["session_id"]}
             },
             {
                 "name": "list_children",
+                "_meta": {"anthropic/alwaysLoad": true},
                 "description": "lists your children with their title, repository, session id and status and, for a child that has them, its workflow step and the gate or question it waits at.",
                 "inputSchema": {"type":"object","properties":{}}
             },
             {
                 "name": "cancel_child",
+                "_meta": {"anthropic/alwaysLoad": true},
                 "description": "stops a child's current turn; its result then reaches you as a child result marked cancelled. It also drops every prompt you sent the child that has not gone out yet, whether the child is in a turn or idle, and says how many it dropped: call it before you change course with a child that may still hold stale prompts.",
                 "inputSchema": {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]}
             },
             {
                 "name": "get_child_result",
+                "_meta": {"anthropic/alwaysLoad": true},
                 "description": "returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.",
                 "inputSchema": {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]}
             },
             {
                 "name": "configure_children",
+                "_meta": {"anthropic/alwaysLoad": true},
                 "description": "proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.",
                 "inputSchema": {"type":"object","properties":{"children":{"type":"array","items":{"type":"object","properties":{"session_id":{"type":"string","description":"The child's session id"},"backend":{"type":"string","description":"A backend name from Partitur's configuration; a suggestion the user can change"},"model":{"type":"string","description":"The model's name as the agent lists it"},"effort":{"type":"string","description":"The effort's name as the agent lists it"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"type":"string","const":"none"},{"type":"string","const":"each_unit"},{"type":"string","const":"at_end"}]}},"required":["session_id"]},"minItems":1}},"required":["children"]}
             }

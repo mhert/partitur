@@ -19,11 +19,14 @@
 //! listed and served only once the server's [`HtmlOffer`] is enabled, that is, while a widget
 //! engine runs; before that a call of it is an error result, `HTML cannot be shown here`. Only the orchestrator URL also lists and serves
 //! the orchestration tools, before the workflow tools, and the run-level workflow tools. The
-//! descriptions of `propose_session` and `propose_children` end with the session's note from
-//! the server's [`ToolNotes`], which names the backends and models its project allows a
-//! proposal to suggest, when it has one. A call of a tool the
-//! URL does not list is an unknown tool, a JSON-RPC error. The server holds no tool of its own: every listed
-//! schema is core's `ToolName::input_schema` and every call is read by core's `tools::parse` or
+//! descriptions of `propose_session`, `propose_children` and `configure_children` end with the
+//! session's note from the server's [`ToolNotes`], which names the backends and models its
+//! project allows a proposal to suggest, when it has one. An orchestration tool's entry carries
+//! `"_meta": { "anthropic/alwaysLoad": true }`, so that Claude Code loads it with the session;
+//! no other entry has a `_meta`. A call of a tool the
+//! URL does not list is an unknown tool, a JSON-RPC error. The server holds no tool of its own:
+//! what it lists is core's `tools::listing`, entry by entry, and every call is read by core's
+//! `tools::parse` or
 //! `workflow::parse`, once the session's token is taken out of its arguments, so that a token an
 //! agent writes into a call goes no further. A call whose answer depends on it alone
 //! ([`PartiturTool::fixed_answer`]: a workflow report and `ask_user`) is answered here: one that
@@ -39,7 +42,9 @@
 //! request with `-32600`, both under the status `400`, a method the server does not offer with
 //! `-32601` and a tool it does not offer the session with `-32602`. `initialize` answers with
 //! the client's protocol version when it is one of [`PROTOCOL_VERSIONS`] and with the newest
-//! of them otherwise. [`limited`] bounds how many requests are answered at once.
+//! of them otherwise, and with the tool guide of the URL's role (core's `tool_guide`) as the
+//! server's `instructions`: the text that tells a session when to use Partitur's tools.
+//! [`limited`] bounds how many requests are answered at once.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,10 +58,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use futures::channel::mpsc::UnboundedSender;
 use partitur_core::tools as catalog;
+use partitur_core::tools::ListedTool;
 use partitur_core::workflow;
 use partitur_core::{
     BackendEvent, HtmlOffer, MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolAnswer,
-    ToolCall, ToolEndpoint, ToolName, ToolNotes, ToolRole,
+    ToolCall, ToolEndpoint, ToolName, ToolNotes, ToolRole, tool_guide,
 };
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -75,6 +81,11 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", 
 /// The version a client that asks for none of [`PROTOCOL_VERSIONS`] is answered with: the
 /// newest.
 const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// The key under a listed tool's `_meta` that makes Claude Code load the tool with the session.
+/// Without it Claude Code shows its model only the tool's name until the tool is looked up.
+/// Other agents ignore the key and load every tool anyway.
+const ALWAYS_LOAD: &str = "anthropic/alwaysLoad";
 
 /// Why a message is answered with a JSON-RPC error instead of a result. The display text is
 /// the error's message.
@@ -343,7 +354,7 @@ async fn handle(
     };
     let params = message.get("params").unwrap_or(&Value::Null);
     let outcome = match method {
-        "initialize" => Ok(initialize(params)),
+        "initialize" => Ok(initialize(params, role)),
         "ping" => Ok(json!({})),
         "tools/list" => {
             let note = server.notes.note(&session);
@@ -378,8 +389,9 @@ async fn handle(
 }
 
 /// The `initialize` result: the protocol version, which is the client's when the server
-/// speaks it and the newest the server speaks otherwise, and the tools capability.
-fn initialize(params: &Value) -> Value {
+/// speaks it and the newest the server speaks otherwise, the tools capability, and as the
+/// server's `instructions` the tool guide of a session in `role`.
+fn initialize(params: &Value, role: ToolRole) -> Value {
     let asked = params.get("protocolVersion").and_then(Value::as_str);
     let version = PROTOCOL_VERSIONS
         .into_iter()
@@ -389,54 +401,31 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": TOOL_SERVER, "version": env!("CARGO_PKG_VERSION") },
+        "instructions": tool_guide(role),
     })
 }
 
-/// The tools the server offers a session in `role`, as `tools/list` describes them: the
-/// orchestration tools of [`catalog::offered`] for an orchestrator, then the workflow
-/// tools, then the other tools of [`catalog::offered`] for the role in the order of
-/// [`ToolName::ALL`], without `show_html` unless `html` is set. The session's `note`, when it
-/// has one, follows the descriptions of `propose_session`, `propose_children` and `configure_children` after a blank
-/// line.
+/// The tools the server offers a session in `role`, as `tools/list` describes them: core's
+/// [`catalog::listing`] with each entry turned into JSON. The order, the session's `note` after
+/// a proposal tool's description and `show_html`, listed only when `html` is set, are core's.
 fn tools(role: ToolRole, html: bool, note: Option<&str>) -> Value {
-    let orchestrator = role == ToolRole::Orchestrator;
-    let listed = |tool: ToolName| {
-        let description = tool.spec().description_for(role);
-        let description = match note {
-            Some(note)
-                if matches!(
-                    tool,
-                    ToolName::ProposeSession
-                        | ToolName::ProposeChildren
-                        | ToolName::ConfigureChildren
-                ) =>
-            {
-                format!("{description}\n\n{note}")
-            }
-            _ => description.to_owned(),
-        };
-        json!({
-            "name": tool.as_str(),
-            "description": description,
-            "inputSchema": tool.input_schema(role),
-        })
-    };
-    let (orchestration, others): (Vec<_>, Vec<_>) = catalog::offered(role)
-        .filter(|tool| html || *tool != ToolName::ShowHtml)
-        .partition(|tool| tool.is_orchestration());
-    let reporting = workflow::tools(orchestrator).into_iter().map(|tool| {
-        json!({
-            "name": tool.name,
-            "description": tool.description,
-            "inputSchema": (tool.schema)(),
-        })
-    });
-    orchestration
+    catalog::listing(role, html, note)
         .into_iter()
         .map(listed)
-        .chain(reporting)
-        .chain(others.into_iter().map(listed))
         .collect()
+}
+
+/// One entry of `tools/list`: the tool's name, description and input schema, and for a tool that
+/// loads with the session the [`ALWAYS_LOAD`] mark under `_meta`. No other entry has a `_meta`.
+fn listed(tool: ListedTool) -> Value {
+    let mut entry = serde_json::Map::new();
+    entry.insert("name".to_owned(), tool.name.into());
+    entry.insert("description".to_owned(), tool.description.into());
+    entry.insert("inputSchema".to_owned(), tool.schema);
+    if tool.loads_at_start {
+        entry.insert("_meta".to_owned(), json!({ ALWAYS_LOAD: true }));
+    }
+    Value::Object(entry)
 }
 
 /// Runs the tool `name` for `session` and returns the result text and whether it is an
