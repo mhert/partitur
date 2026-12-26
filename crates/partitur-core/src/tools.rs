@@ -7,13 +7,20 @@
 //! Every fact about a tool is an exhaustive `match` on its [`ToolName`] (in `specs`), so a new
 //! tool does not compile until each of them is written. This is the description of the tools,
 //! not their handling: what a call does once it reached the core is `app::tools`.
+//!
+//! Two things are built from these facts per role, with the workflow modules' tools and texts
+//! among them: the tool guide ([`tool_guide`], in `guide`), which tells a session when to use the
+//! tools, and the listing ([`listing()`], in `listing`), which is what `tools/list` holds.
 
 mod args;
-mod instructions;
+mod guide;
+mod listing;
 mod parse;
 mod specs;
 
-pub use instructions::tools_block;
+pub use guide::tool_guide;
+pub(crate) use guide::tools_block;
+pub use listing::{ListedTool, listing};
 pub use parse::{ArgumentsError, parse};
 
 pub(crate) use specs::{NOT_AN_ORCHESTRATOR, REVIEWS_OFF};

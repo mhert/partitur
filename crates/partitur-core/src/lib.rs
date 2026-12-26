@@ -6,6 +6,7 @@ mod app;
 mod archive;
 mod attachments;
 mod backend;
+mod blocks;
 mod child_settings;
 mod clock;
 mod command_check;
@@ -160,7 +161,7 @@ pub use tool_call::{
     ToolReply, ToolRole, tool_instructions,
 };
 pub use tool_notes::ToolNotes;
-pub use tools::{Access, Guidance, ToolName, ToolSpec};
+pub use tools::{Access, Guidance, ToolName, ToolSpec, tool_guide};
 pub use transcript::{Entry, ReviewEvent, Transcript};
 pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 pub use view_model::{

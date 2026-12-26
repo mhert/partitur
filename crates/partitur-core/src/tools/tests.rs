@@ -12,6 +12,10 @@ use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
 use crate::tool_call::ToolRole::{Child, Orchestrator, Plain};
 use crate::tool_call::{PartiturTool, PeerTool, SessionTool};
+use crate::workflow;
+
+/// The roles that are offered tools: every role but the command checker.
+const ROLES: [ToolRole; 3] = [Plain, Orchestrator, Child];
 
 fn names(tools: impl Iterator<Item = ToolName>) -> Vec<&'static str> {
     tools.map(ToolName::as_str).collect()
@@ -732,4 +736,163 @@ fn configure_children_is_offered_to_orchestrators_only() {
             Access::Refused("this session is not an orchestrator")
         );
     }
+}
+
+#[test]
+fn the_guide_is_the_tools_block_and_the_workflow_blocks() {
+    for role in ROLES {
+        assert_eq!(
+            tool_guide(role),
+            format!(
+                "{}\n{}",
+                tools_block(role),
+                workflow::instructions(role == Orchestrator)
+            ),
+            "{role:?}"
+        );
+    }
+    assert_eq!(tool_guide(ToolRole::Checker), "");
+}
+
+#[test]
+fn only_an_orchestrators_guide_holds_the_modules_notes() {
+    let note = "The run tools are for the orchestrator only";
+    assert!(tool_guide(Orchestrator).contains(note));
+    assert!(!tool_guide(Plain).contains(note));
+    assert!(!tool_guide(Child).contains(note));
+}
+
+#[test]
+fn a_guide_fits_what_claude_code_keeps_of_a_servers_instructions() {
+    for role in ROLES {
+        let guide = tool_guide(role);
+        assert!(guide.len() <= 4_096, "{role:?}: {} bytes", guide.len());
+    }
+}
+
+/// The names of `tools`, in their order.
+fn listed_names(tools: &[ListedTool]) -> Vec<&'static str> {
+    tools.iter().map(|tool| tool.name).collect()
+}
+
+#[test]
+fn the_listing_is_the_orchestration_tools_the_workflow_tools_and_the_others() {
+    let expected: Vec<_> = names(orchestration())
+        .into_iter()
+        .chain(workflow::tools(true).into_iter().map(|tool| tool.name))
+        .chain(names(
+            offered(Orchestrator).filter(|tool| !tool.is_orchestration()),
+        ))
+        .collect();
+    assert_eq!(listed_names(&listing(Orchestrator, true, None)), expected);
+    assert_eq!(expected.first(), Some(&"propose_children"));
+    assert_eq!(expected.last(), Some(&"ask_user"));
+
+    for role in [Plain, Child] {
+        let expected: Vec<_> = workflow::tools(false)
+            .into_iter()
+            .map(|tool| tool.name)
+            .chain(names(offered(role)))
+            .collect();
+        assert_eq!(
+            listed_names(&listing(role, true, None)),
+            expected,
+            "{role:?}"
+        );
+    }
+    assert!(listing(ToolRole::Checker, true, None).is_empty());
+}
+
+#[test]
+fn only_the_orchestration_tools_load_at_the_start() {
+    for role in ROLES {
+        for tool in listing(role, true, None) {
+            assert_eq!(
+                tool.loads_at_start,
+                ToolName::from_name(tool.name).is_some_and(ToolName::is_orchestration),
+                "{role:?}: {}",
+                tool.name
+            );
+        }
+    }
+    let orchestrators = listing(Orchestrator, true, None);
+    let at_start: Vec<_> = orchestrators
+        .iter()
+        .filter(|tool| tool.loads_at_start)
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(at_start, names(orchestration()));
+    assert_eq!(at_start.len(), 6);
+}
+
+#[test]
+fn show_html_is_listed_only_when_html_is_on() {
+    for role in ROLES {
+        assert!(
+            listed_names(&listing(role, true, None)).contains(&"show_html"),
+            "{role:?}"
+        );
+        let without = listed_names(&listing(role, false, None));
+        assert!(!without.contains(&"show_html"), "{role:?}");
+        assert!(without.contains(&"show_svg"), "{role:?}");
+    }
+}
+
+#[test]
+fn an_entry_holds_its_tools_own_description_and_schema() {
+    let reporting = workflow::tools(true);
+    for role in ROLES {
+        for entry in listing(role, true, None) {
+            if let Some(tool) = ToolName::from_name(entry.name) {
+                assert_eq!(entry.description, tool.spec().description_for(role));
+                assert_eq!(entry.schema, tool.input_schema(role), "{}", entry.name);
+            } else {
+                let tool = reporting
+                    .iter()
+                    .find(|tool| tool.name == entry.name)
+                    .unwrap();
+                assert_eq!(entry.description, tool.description);
+                assert_eq!(entry.schema, (tool.schema)(), "{}", entry.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_description_fits_what_claude_code_keeps_of_it() {
+    for role in ROLES {
+        for tool in listing(role, true, None) {
+            let limit = if tool.loads_at_start { 4_096 } else { 16_384 };
+            assert!(
+                tool.description.len() <= limit,
+                "{role:?}: {} has {} bytes",
+                tool.name,
+                tool.description.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_sessions_note_follows_a_proposal_tools_own_description() {
+    let note = "n".repeat(5_000);
+    let mut noted = Vec::new();
+    for role in ROLES {
+        let bare = listing(role, true, None);
+        for (tool, own) in listing(role, true, Some(&note)).iter().zip(&bare) {
+            assert!(
+                tool.description.starts_with(&own.description),
+                "{}",
+                tool.name
+            );
+            if tool.description != own.description {
+                assert_eq!(tool.description, format!("{}\n\n{note}", own.description));
+                noted.push(tool.name);
+            }
+        }
+    }
+    assert_eq!(
+        noted,
+        ["propose_session", "propose_children", "configure_children"]
+    );
 }
