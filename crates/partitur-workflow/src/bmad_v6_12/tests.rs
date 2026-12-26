@@ -1711,10 +1711,21 @@ fn the_instructions_name_every_gate_tool_and_the_server() {
     for gate in gates {
         assert!(instructions.contains(gate), "{gate}");
     }
-    assert!(instructions.contains("orchestrator only"));
-    assert!(instructions.contains("one child per BMAD workflow"));
-    for tool in BmadV6_12::tools().iter().filter(|tool| tool.run_level) {
-        assert!(instructions.contains(tool.name), "{}", tool.name);
+}
+
+#[test]
+fn the_orchestrators_note_names_every_run_tool() {
+    let note = BmadV6_12::orchestrator_note().unwrap();
+    assert!(note.contains("orchestrator only"));
+    assert!(note.contains("one child per BMAD workflow"));
+    let run_tools: Vec<_> = BmadV6_12::tools()
+        .iter()
+        .filter(|tool| tool.run_level)
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(run_tools.len(), 10);
+    for tool in run_tools {
+        assert!(note.contains(tool), "{tool}");
     }
 }
 

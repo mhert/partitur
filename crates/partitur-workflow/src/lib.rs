@@ -18,8 +18,11 @@
 //! rest of Partitur names no workflow.
 //! Times are never formatted here: callers pass the local time as text where a note needs one.
 //!
-//! Each module offers its report tools ([`WorkflowTool`]) and the instruction block that tells
-//! the agent when to call them. Every tool name starts with its module's
+//! Each module offers its report tools ([`WorkflowTool`]) and its guide, which tells the agent
+//! when to call them, with what the guide adds for an orchestrator. [`instructions`] puts every
+//! module's guide into a `<partitur-workflow>` block of its own. The descriptions and the
+//! guides are files under `prompts/workflow/` at the workspace's root, compiled in by
+//! `text.rs`. Every tool name starts with its module's
 //! [prefix](ModuleId::prefix), such as `superpowers_v7_` or `bmad_v6_12_`, so [`parse`] finds
 //! the module of a call by its name, and a name no module lists, such as the unversioned
 //! `superpowers_*` of earlier versions, is no tool at all. A tool of the run level is offered
@@ -44,6 +47,7 @@ pub mod display;
 pub mod superpowers_v7;
 #[cfg(test)]
 mod tests;
+mod text;
 
 /// The workflow modules Partitur knows, each a workflow in one version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,8 +453,8 @@ pub trait WorkflowModule {
     /// [`ParseError::Arguments`] when `arguments` do not fit it.
     fn parse(name: &str, arguments: Value) -> Result<Self::Event, ParseError>;
 
-    /// The block appended to every session's system prompt that tells the agent when to call
-    /// the module's tools.
+    /// The module's guide, which every session reads: when to call the module's tools. It
+    /// carries no tag; [`instructions`] puts each module's guide into a block of its own.
     fn instructions() -> &'static str;
 
     /// Whether `event` starts the workflow over, from a fresh state.
@@ -486,8 +490,8 @@ pub trait WorkflowModule {
     /// it exists.
     fn document_folders(config: Option<&str>) -> Vec<PathBuf>;
 
-    /// What an orchestrator's preamble says about running the workflow with its children,
-    /// `None` when the module has nothing to add.
+    /// What the module's guide adds for an orchestrator, which runs the workflow with its
+    /// children, `None` when the module has nothing to add. Only an orchestrator reads it.
     fn orchestrator_note() -> Option<&'static str>;
 
     /// The documents of the workflow standing at `state`.
@@ -546,16 +550,6 @@ pub fn document_folders(module: ModuleId, config: Option<&str>) -> Vec<PathBuf> 
     }
 }
 
-/// What an orchestrator's preamble says about running `module`'s workflow, `None` when the
-/// module has nothing to add.
-#[must_use]
-pub fn orchestrator_note(module: ModuleId) -> Option<&'static str> {
-    match module {
-        ModuleId::SuperpowersV7 => SuperpowersV7::orchestrator_note(),
-        ModuleId::BmadV6_12 => BmadV6_12::orchestrator_note(),
-    }
-}
-
 /// The report tools of `module`.
 fn module_tools(module: ModuleId) -> &'static [WorkflowTool] {
     match module {
@@ -601,15 +595,26 @@ pub fn parse(name: &str, arguments: Value, orchestrator: bool) -> Result<ModuleE
     }
 }
 
-/// The block appended to every session's system prompt: every module's instructions, joined
-/// by a line break.
+/// What a session reads about the workflows: every module's
+/// [guide](WorkflowModule::instructions) in a `<partitur-workflow>` block of its own, the blocks
+/// joined by a line break. An `orchestrator` also reads each module's
+/// [note](WorkflowModule::orchestrator_note), on a line of its own after the guide.
 #[must_use]
-pub fn instructions() -> String {
+pub fn instructions(orchestrator: bool) -> String {
     ModuleId::ALL
         .into_iter()
-        .map(|module| match module {
-            ModuleId::SuperpowersV7 => SuperpowersV7::instructions(),
-            ModuleId::BmadV6_12 => BmadV6_12::instructions(),
+        .map(|module| {
+            let (guide, note) = match module {
+                ModuleId::SuperpowersV7 => (
+                    SuperpowersV7::instructions(),
+                    SuperpowersV7::orchestrator_note(),
+                ),
+                ModuleId::BmadV6_12 => (BmadV6_12::instructions(), BmadV6_12::orchestrator_note()),
+            };
+            match note.filter(|_| orchestrator) {
+                Some(note) => format!("<partitur-workflow>\n{guide}\n{note}\n</partitur-workflow>"),
+                None => format!("<partitur-workflow>\n{guide}\n</partitur-workflow>"),
+            }
         })
         .collect::<Vec<_>>()
         .join("\n")

@@ -731,7 +731,7 @@ impl WorkflowModule for BmadV6_12 {
     }
 
     fn orchestrator_note() -> Option<&'static str> {
-        None
+        Some(tools::ORCHESTRATOR_NOTE)
     }
 
     fn tools() -> &'static [WorkflowTool] {

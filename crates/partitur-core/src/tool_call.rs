@@ -337,14 +337,14 @@ Write every URL, file and folder you mention as a Markdown link so the user can 
 </partitur-links>";
 
 /// The block appended to the system prompt of a session in `role`: the `<partitur-tools>`
-/// block for the role, the `<partitur-links>` block, then the workflow instructions, joined
-/// by line breaks.
+/// block for the role, the `<partitur-links>` block, then the workflow instructions, an
+/// orchestrator's with what each workflow adds for it, joined by line breaks.
 #[must_use]
 pub fn tool_instructions(role: ToolRole) -> String {
     format!(
         "{}\n{LINKS}\n{}",
         tools_block(role),
-        workflow::instructions()
+        workflow::instructions(role == ToolRole::Orchestrator)
     )
 }
 
@@ -735,7 +735,8 @@ mod tests {
         assert!(instructions.starts_with("<partitur-tools>"));
         assert!(instructions.contains("report_workspace"));
         assert!(!tool_instructions(ToolRole::Orchestrator).contains("report_workspace"));
-        assert!(instructions.contains(&workflow::instructions()));
+        assert!(instructions.contains(&workflow::instructions(false)));
+        assert!(tool_instructions(ToolRole::Orchestrator).contains(&workflow::instructions(true)));
     }
 
     #[test]

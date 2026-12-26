@@ -1,5 +1,7 @@
 //! The BMAD Method's report tools, the schemas of their arguments, how a call is read as an
-//! [`Event`] and the instruction block that tells the agent when to call them.
+//! [`Event`], and the module's guide, which tells an agent when to call them, with what it
+//! adds for an orchestrator. The descriptions and the guide are the files under
+//! `prompts/workflow/bmad_v6_12/`.
 //!
 //! Every tool is named `bmad_v6_12_` and what it reports. Nine are workflow-level tools,
 //! offered to every session: one starts the session's workflow, seven ask the user about a
@@ -20,6 +22,7 @@ use crate::bmad_v6_12::{
     DocKind, EpicPlan, Event, PlanningDoc, Readiness, RetroVerdict, ReviewVerdict, RunOutcome,
     RunPath, StoryOutcome, StoryRef, WorkflowKind,
 };
+use crate::text::text;
 use crate::{ParseError, WorkflowTool};
 
 /// The tool that starts the session's workflow.
@@ -61,144 +64,128 @@ const START_RETROSPECTIVE: &str = "bmad_v6_12_start_retrospective";
 /// The tool that finishes the run.
 const FINISH_RUN: &str = "bmad_v6_12_finish_run";
 
-/// The instructions appended to every session's system prompt: when to call the
-/// `bmad_v6_12_*` tools of Partitur's tool server, that an approval point ends the turn, and
-/// that an orchestrator reports the whole run and gives each workflow a child of its own.
-pub(super) const INSTRUCTIONS: &str = "<partitur-workflow>
-Partitur shows the user where you stand in a BMAD Method workflow (version 6.12). BMAD runs \
-each workflow in a fresh chat, so a session runs one: a product brief, a PRFAQ, a PRD, a UX \
-design, an architecture, the epics and stories, sprint planning, a spec, the build of a story, \
-the code review of a story or the retrospective of an epic. When you run one, call \
-bmad_v6_12_start_workflow of the MCP server \"partitur\" as it starts and \
-bmad_v6_12_finish_workflow as it ends. BMAD's own approval points end the turn: at each, call \
-the matching tool (bmad_v6_12_request_document_approval, \
-bmad_v6_12_request_story_order_approval, bmad_v6_12_request_readiness_decision, \
-bmad_v6_12_request_build_plan_approval, bmad_v6_12_request_build_review, \
-bmad_v6_12_request_review_verdict, bmad_v6_12_request_retrospective_verdict), then end your \
-turn: the user's next prompt is the decision. Never call these tools when you are not running a \
-BMAD workflow.
-The run tools are for the orchestrator only, which leads a whole BMAD run and runs no workflow \
-itself: it proposes one child per BMAD workflow and reports the run with bmad_v6_12_start_run, \
-bmad_v6_12_start_planning, bmad_v6_12_plan_stories, bmad_v6_12_start_sprint_planning, \
-bmad_v6_12_start_epic, bmad_v6_12_start_story, bmad_v6_12_start_story_review, \
-bmad_v6_12_finish_story, bmad_v6_12_start_retrospective and bmad_v6_12_finish_run as the run \
-reaches each point.
-</partitur-workflow>";
+/// The module's guide, which every session reads: when to call the `bmad_v6_12_*` tools of
+/// Partitur's tool server, and that an approval point ends the turn.
+pub(super) const INSTRUCTIONS: &str = text!("workflow/bmad_v6_12/guide.md");
+
+/// What the guide adds for an orchestrator: that it reports the whole run with the run tools
+/// and gives each workflow a child of its own.
+pub(super) const ORCHESTRATOR_NOTE: &str = text!("workflow/bmad_v6_12/orchestrator.md");
 
 /// The tools the module offers every session to report its workflow. Each is the tool of
 /// one [`Event`].
 pub(super) const TOOLS: &[WorkflowTool] = &[
     WorkflowTool {
         name: START_WORKFLOW,
-        description: "call when a BMAD workflow starts in this session; kind names the workflow, persona the BMAD agent running it, story and epic what it works on.",
+        description: text!("workflow/bmad_v6_12/tools/start_workflow.md"),
         schema: start_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_DOCUMENT_APPROVAL,
-        description: "call when a planning document or a spec is written and BMAD asks for its approval; path is relative to your working folder. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_document_approval.md"),
         schema: document_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_STORY_ORDER_APPROVAL,
-        description: "call when the epics and stories are written and BMAD asks to approve the story order; stories lists them in their order. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_story_order_approval.md"),
         schema: story_order_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_READINESS_DECISION,
-        description: "call when sprint planning's readiness check has its verdict; path is the readiness report. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_readiness_decision.md"),
         schema: readiness_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_BUILD_PLAN_APPROVAL,
-        description: "call when the plan for building a story is written and BMAD asks for its approval. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_build_plan_approval.md"),
         schema: build_plan_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_BUILD_REVIEW,
-        description: "call when a story is built, before its pull request is opened; path is the build's summary, if you wrote one. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_build_review.md"),
         schema: build_review_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_REVIEW_VERDICT,
-        description: "call when the code review of a story has its verdict; path is the review. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_review_verdict.md"),
         schema: review_verdict_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_RETROSPECTIVE_VERDICT,
-        description: "call when the retrospective of an epic has its verdict; path is the retrospective. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/bmad_v6_12/tools/request_retrospective_verdict.md"),
         schema: retrospective_verdict_schema,
         run_level: false,
     },
     WorkflowTool {
         name: FINISH_WORKFLOW,
-        description: "call when the BMAD workflow of this session ends; outcome says how, in a few words.",
+        description: text!("workflow/bmad_v6_12/tools/finish_workflow.md"),
         schema: finish_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_RUN,
-        description: "call as an orchestrator when a BMAD run starts; topic says what it is about, path is single for one change, epic for one epic or project for a whole project.",
+        description: text!("workflow/bmad_v6_12/tools/start_run.md"),
         schema: start_run_schema,
         run_level: true,
     },
     WorkflowTool {
         name: START_PLANNING,
-        description: "call as an orchestrator when the run starts on a planning document; persona names the BMAD agent writing it.",
+        description: text!("workflow/bmad_v6_12/tools/start_planning.md"),
         schema: start_planning_schema,
         run_level: true,
     },
     WorkflowTool {
         name: PLAN_STORIES,
-        description: "call as an orchestrator once the run's epics and stories are planned, with every epic and its stories in their order.",
+        description: text!("workflow/bmad_v6_12/tools/plan_stories.md"),
         schema: plan_stories_schema,
         run_level: true,
     },
     WorkflowTool {
         name: START_SPRINT_PLANNING,
-        description: "call as an orchestrator when the run's sprint planning starts.",
+        description: text!("workflow/bmad_v6_12/tools/start_sprint_planning.md"),
         schema: persona_schema,
         run_level: true,
     },
     WorkflowTool {
         name: START_EPIC,
-        description: "call as an orchestrator when the run starts on an epic.",
+        description: text!("workflow/bmad_v6_12/tools/start_epic.md"),
         schema: start_epic_schema,
         run_level: true,
     },
     WorkflowTool {
         name: START_STORY,
-        description: "call as an orchestrator when the build of a story starts; path is the story's file, relative to your working folder.",
+        description: text!("workflow/bmad_v6_12/tools/start_story.md"),
         schema: start_story_schema,
         run_level: true,
     },
     WorkflowTool {
         name: START_STORY_REVIEW,
-        description: "call as an orchestrator when the code review of a story starts.",
+        description: text!("workflow/bmad_v6_12/tools/start_story_review.md"),
         schema: start_story_review_schema,
         run_level: true,
     },
     WorkflowTool {
         name: FINISH_STORY,
-        description: "call as an orchestrator when a story's review ends; outcome is done, or changes_requested when it goes back to its build.",
+        description: text!("workflow/bmad_v6_12/tools/finish_story.md"),
         schema: finish_story_schema,
         run_level: true,
     },
     WorkflowTool {
         name: START_RETROSPECTIVE,
-        description: "call as an orchestrator when the retrospective of an epic starts.",
+        description: text!("workflow/bmad_v6_12/tools/start_retrospective.md"),
         schema: start_retrospective_schema,
         run_level: true,
     },
     WorkflowTool {
         name: FINISH_RUN,
-        description: "call as an orchestrator when the BMAD run ends; outcome is completed or abandoned.",
+        description: text!("workflow/bmad_v6_12/tools/finish_run.md"),
         schema: finish_run_schema,
         run_level: true,
     },

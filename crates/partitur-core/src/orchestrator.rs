@@ -18,7 +18,7 @@ use crate::machine_path::MachinePath;
 use crate::project::{Project, Repository};
 use crate::session::{BranchMode, Role, Scope};
 use crate::tools::{self, ToolName};
-use crate::workflow::{ModuleId, document_folders, orchestrator_note};
+use crate::workflow::{ModuleId, document_folders};
 
 /// The result an orchestrator's `propose_children` call returns at once, before the user
 /// decides the proposal.
@@ -102,9 +102,6 @@ pub(crate) fn preamble(project: &Project, context: &SessionContext) -> String {
             .iter()
             .map(|folder| format!("- {}/", folder.display())),
     );
-    for note in ModuleId::ALL.into_iter().filter_map(orchestrator_note) {
-        lines.extend([String::new(), note.to_owned()]);
-    }
     lines.extend([String::new(), "Repositories:".to_owned()]);
     lines.extend(
         orchestrated_repositories(project)
@@ -773,8 +770,6 @@ Workflow folders (you may edit files inside them, relative to your working folde
 - .superpowers/
 - _bmad-output/
 
-When you work with the superpowers skills, run brainstorming and writing-plans in this session yourself: write the design and the plan into docs/superpowers/ and open their gates here. Propose children only once the user approved the plan, and give each child the plan's absolute path and the tasks it executes. Checkpoints in the plan stop a child for you, not for the user.
-
 Repositories:
 - api: Keep the API compatible.
 - web: (no AGENTS.md)
@@ -793,12 +788,7 @@ Repositories:
             text.contains("\n\nA child's gates and questions reach you as prompts marked \"child waits\". Decide a gate with send_to_child(session_id, decision, prompt) and answer a question with send_to_child(session_id, prompt). When the user should decide, ask with ask_user and pass the answer on. Never ask the user to open a child.\n\nWorkflow folders"),
             "{text}"
         );
-        assert!(
-            text.contains(
-                " Checkpoints in the plan stop a child for you, not for the user.\n\nRepositories:"
-            ),
-            "{text}"
-        );
+        assert!(text.contains("- _bmad-output/\n\nRepositories:"), "{text}");
     }
 
     #[test]

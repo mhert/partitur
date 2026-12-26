@@ -435,14 +435,51 @@ fn old_tool_names_are_unknown() {
 }
 
 #[test]
-fn the_instructions_join_every_modules_block() {
+fn everyone_reads_each_modules_guide_in_a_block_of_its_own() {
     assert_eq!(
-        instructions(),
+        instructions(false),
         format!(
-            "{}\n{}",
+            "<partitur-workflow>\n{}\n</partitur-workflow>\n<partitur-workflow>\n{}\n</partitur-workflow>",
             SuperpowersV7::instructions(),
             BmadV6_12::instructions()
         )
+    );
+}
+
+#[test]
+fn an_orchestrator_reads_each_modules_note_after_its_guide() {
+    let superpowers = SuperpowersV7::orchestrator_note().unwrap();
+    let bmad = BmadV6_12::orchestrator_note().unwrap();
+    assert_eq!(
+        instructions(true),
+        format!(
+            "<partitur-workflow>\n{}\n{superpowers}\n</partitur-workflow>\n<partitur-workflow>\n{}\n{bmad}\n</partitur-workflow>",
+            SuperpowersV7::instructions(),
+            BmadV6_12::instructions()
+        )
+    );
+}
+
+#[test]
+fn a_guide_carries_no_tag_and_only_bmads_note_names_the_run_tools() {
+    for guide in [SuperpowersV7::instructions(), BmadV6_12::instructions()] {
+        assert!(guide.starts_with("Partitur shows the user where you stand in a "));
+        assert!(!guide.contains("partitur-workflow"));
+        assert!(!guide.ends_with('\n'));
+    }
+    let note = BmadV6_12::orchestrator_note().unwrap();
+    assert!(note.starts_with("The run tools are for the orchestrator only"));
+    for tool in BmadV6_12::tools().iter().filter(|tool| tool.run_level) {
+        assert!(note.contains(tool.name), "{}", tool.name);
+        assert!(
+            !BmadV6_12::instructions().contains(tool.name),
+            "{}",
+            tool.name
+        );
+    }
+    let superpowers = SuperpowersV7::orchestrator_note().unwrap();
+    assert!(
+        superpowers.starts_with("When you work with the superpowers skills, run brainstorming")
     );
 }
 
@@ -731,15 +768,6 @@ fn every_module_is_listed_in_all() {
         assert!(ModuleId::ALL.contains(&module), "{module:?}");
     }
     assert_eq!(ModuleId::ALL.len(), 2);
-}
-
-#[test]
-fn only_superpowers_adds_to_the_orchestrators_preamble() {
-    assert!(
-        orchestrator_note(ModuleId::SuperpowersV7)
-            .is_some_and(|note| note.contains("docs/superpowers/"))
-    );
-    assert_eq!(orchestrator_note(ModuleId::BmadV6_12), None);
 }
 
 /// An event of a module this build does not know, as a newer build stores it.

@@ -1,5 +1,7 @@
 //! The superpowers workflow's report tools, the schemas of their arguments, how a call is
-//! read as an [`Event`] and the instruction block that tells the agent when to call them.
+//! read as an [`Event`], and the module's guide, which tells an agent when to call them, with
+//! what it adds for an orchestrator. The descriptions and the guide are the files under
+//! `prompts/workflow/superpowers_v7/`.
 //!
 //! The fourteen tools follow the workflow's stages, each named `superpowers_v7_` and the stage
 //! it reports, and each reports one kind of [`Event`]. None of them is a run-level tool, so
@@ -14,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::superpowers_v7::{Event, ExecutionMode, Outcome, PlannedTask};
+use crate::text::text;
 use crate::{ParseError, WorkflowTool};
 
 /// The tool that starts a session on a topic.
@@ -45,102 +48,98 @@ const START_FINISHING_BRANCH: &str = "superpowers_v7_start_finishing_branch";
 /// The tool that finishes the session.
 const FINISH_SESSION: &str = "superpowers_v7_finish_session";
 
-/// The instructions appended to every session's system prompt: when to call the
-/// `superpowers_v7_*` tools of Partitur's tool server, and that a gate ends the turn.
-pub(super) const INSTRUCTIONS: &str = "<partitur-workflow>
-Partitur shows the user where you stand in a spec-driven workflow. When you work with the \
-superpowers skills (brainstorming, writing-plans, executing-plans, subagent-driven-development, \
-test-driven-development, finishing-a-development-branch), call the matching superpowers_v7_* \
-tool of the MCP server \"partitur\" at each event its description names. At a gate \
-(superpowers_v7_request_design_approval, superpowers_v7_request_plan_approval, \
-superpowers_v7_reach_checkpoint) call the tool, then end your turn: the user's next prompt is \
-the decision. Never call these tools when you are not working with superpowers skills.
-</partitur-workflow>";
+/// The module's guide, which every session reads: when to call the `superpowers_v7_*` tools
+/// of Partitur's tool server, and that a gate ends the turn.
+pub(super) const INSTRUCTIONS: &str = text!("workflow/superpowers_v7/guide.md");
+
+/// What the guide adds for an orchestrator: which skills it runs itself, and what it gives
+/// its children.
+pub(super) const ORCHESTRATOR_NOTE: &str = text!("workflow/superpowers_v7/orchestrator.md");
 
 /// The tools the module offers every session to report its workflow, in the order of the
 /// workflow's stages. Each is the tool of one [`Event`].
 pub(super) const TOOLS: &[WorkflowTool] = &[
     WorkflowTool {
         name: START_SESSION,
-        description: "call when you start a superpowers workflow on a topic; a call after a finished workflow starts a new one.",
+        description: text!("workflow/superpowers_v7/tools/start_session.md"),
         schema: topic_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_BRAINSTORMING,
-        description: "call when the brainstorming skill starts.",
+        description: text!("workflow/superpowers_v7/tools/start_brainstorming.md"),
         schema: empty_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_DESIGN_APPROVAL,
-        description: "call when the design document is written; path is relative to your working folder. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/superpowers_v7/tools/request_design_approval.md"),
         schema: design_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_WRITING_PLAN,
-        description: "call when the writing-plans skill starts.",
+        description: text!("workflow/superpowers_v7/tools/start_writing_plan.md"),
         schema: empty_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REQUEST_PLAN_APPROVAL,
-        description: "call when the plan is written; path is relative to your working folder, tasks lists the plan's numbered tasks and checkpoints the task numbers after which you stop for the user. End your turn after calling it and wait for the user's decision.",
+        description: text!("workflow/superpowers_v7/tools/request_plan_approval.md"),
         schema: plan_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_EXECUTION,
-        description: "call when execution of the approved plan starts; mode is \"subagent\" or \"inline\".",
+        description: text!("workflow/superpowers_v7/tools/start_execution.md"),
         schema: mode_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_TASK,
-        description: "call when task n of the plan starts.",
+        description: text!("workflow/superpowers_v7/tools/start_task.md"),
         schema: task_schema,
         run_level: false,
     },
     WorkflowTool {
         name: WRITE_FAILING_TEST,
-        description: "call after writing the failing test of task n (TDD red).",
+        description: text!("workflow/superpowers_v7/tools/write_failing_test.md"),
         schema: task_schema,
         run_level: false,
     },
     WorkflowTool {
         name: MAKE_TEST_PASS,
-        description: "call when the test of task n passes (TDD green).",
+        description: text!("workflow/superpowers_v7/tools/make_test_pass.md"),
         schema: task_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_REFACTORING,
-        description: "call when the refactoring of task n starts.",
+        description: text!("workflow/superpowers_v7/tools/start_refactoring.md"),
         schema: task_schema,
         run_level: false,
     },
     WorkflowTool {
         name: FINISH_TASK,
-        description: "call when task n is done.",
+        description: text!("workflow/superpowers_v7/tools/finish_task.md"),
         schema: task_schema,
         run_level: false,
     },
     WorkflowTool {
         name: REACH_CHECKPOINT,
-        description: "call at a checkpoint of the plan, after task after_task; then stop, summarise your progress for the user and end your turn.",
+        description: text!("workflow/superpowers_v7/tools/reach_checkpoint.md"),
         schema: checkpoint_schema,
         run_level: false,
     },
     WorkflowTool {
         name: START_FINISHING_BRANCH,
-        description: "call when the finishing-a-development-branch skill starts.",
+        description: text!("workflow/superpowers_v7/tools/start_finishing_branch.md"),
         schema: empty_schema,
         run_level: false,
     },
     WorkflowTool {
         name: FINISH_SESSION,
-        description: "call when the workflow ends; outcome is \"merged\", \"pr_opened\", \"kept\" or \"discarded\".",
+        description: text!("workflow/superpowers_v7/tools/finish_session.md"),
         schema: outcome_schema,
         run_level: false,
     },

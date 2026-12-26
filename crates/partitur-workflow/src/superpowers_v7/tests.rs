@@ -859,8 +859,6 @@ fn the_instructions_name_every_gate_tool_and_the_server() {
     ] {
         assert!(instructions.contains(name), "{name}");
     }
-    assert!(instructions.starts_with("<partitur-workflow>"));
-    assert!(instructions.ends_with("</partitur-workflow>"));
 }
 
 #[test]
