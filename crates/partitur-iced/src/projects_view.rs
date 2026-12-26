@@ -1100,7 +1100,7 @@ fn session_row<'a>(
     state: &'a ProjectsState,
     now: u64,
 ) -> Element<'a, Message> {
-    let highlighted = state.cursor.as_ref() == Some(&session.id);
+    let highlighted = state.highlights(&session.id);
     // The weaker muted colour is too faint on the selection colour.
     let (muted_ink, dim_ink): (Ink, Ink) = if highlighted {
         (|tokens| tokens.muted_strong, |tokens| tokens.muted_strong)
@@ -1516,7 +1516,7 @@ fn archived_row<'a>(
     depth: u16,
     state: &ProjectsState,
 ) -> Element<'a, Message> {
-    let highlighted = state.cursor.as_ref() == Some(&session.id);
+    let highlighted = state.highlights(&session.id);
     let (title_ink, meta_ink): (Ink, Ink) = if highlighted {
         (|tokens| tokens.text_strong, |tokens| tokens.muted_strong)
     } else {
@@ -1663,6 +1663,14 @@ fn open_folder_rows<'a>(hosts: &[HostView], machine: Option<usize>) -> Element<'
         ));
     }
     rows.boxed()
+}
+
+impl ProjectsState {
+    /// Whether the row of `session` is highlighted: it has the cursor, and the keys are not on the
+    /// machines to open a folder on.
+    fn highlights(&self, session: &SessionId) -> bool {
+        self.machine.is_none() && self.cursor.as_ref() == Some(session)
+    }
 }
 
 /// What the bare `key` does while the machines to open a folder on are shown; `None` for one that

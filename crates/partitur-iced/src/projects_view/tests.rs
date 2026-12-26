@@ -178,6 +178,11 @@ fn a_machine_is_picked_with_the_keys() {
         let _task = update(state, Message::Key(key));
     };
 
+    // Only one row is highlighted at a time.
+    let session = SessionId::new();
+    on.state.projects.cursor = Some(session.clone());
+    assert!(!on.state.projects.highlights(&session));
+
     press(&mut on.state, BareKey::ArrowUp);
     assert_eq!(on.state.projects.machine, Some(0));
     for _ in 0..2 {
@@ -186,6 +191,7 @@ fn a_machine_is_picked_with_the_keys() {
     }
     press(&mut on.state, BareKey::Escape);
     assert_eq!(on.state.projects.machine, None);
+    assert!(on.state.projects.highlights(&session));
 
     apply(&mut on.state, [ProjectsMessage::ToggleMachines]);
     press(&mut on.state, BareKey::ArrowDown);
