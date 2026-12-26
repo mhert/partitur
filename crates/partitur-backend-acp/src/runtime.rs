@@ -39,11 +39,13 @@
 //! more, and whatever else lies there, but keeps those of a Partitur still running, such as one
 //! started inside a session of another on the same data folder. It also removes the per-role
 //! folders and the shared file earlier versions wrote, only logging what cannot be removed.
-//! Each connection then writes its session's system-prompt text to a folder of its own in the
-//! run folder ([`session_folder`]) before its adapter starts, names it to the adapter, and
-//! removes it once it ended, so a newer connection of the same session keeps its own. A folder
-//! that cannot be prepared, or a connection's folder that cannot be written, is logged, and the
-//! session is told so with a notice once it is reported.
+//! Each connection then writes its session's text, Partitur's system text followed by its tool
+//! guide ([`crate::delivery::session_text`]), to a folder of its own in the run folder
+//! ([`session_folder`]) before its adapter starts, names it to the adapter, and removes it once
+//! it ended, so a newer connection of the same session keeps its own. A folder that cannot be
+//! prepared, or a connection's folder that cannot be written, is logged, the session is told so
+//! with a notice once it is reported, and its text reaches the agent another way
+//! ([`crate::delivery`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -69,6 +71,7 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::agent::{AgentKind, gemini};
 use crate::connection::{Open, SessionCommand, SessionStart};
+use crate::delivery::session_text;
 use crate::permissions::PermissionIds;
 
 /// Names the runtime thread and its workers, so they are recognizable in a debugger.
@@ -87,8 +90,9 @@ pub const ADAPTER_PACKAGE: &str = "@agentclientprotocol/claude-agent-acp@0.108.0
 /// The command the adapter package installs.
 pub const ADAPTER_COMMAND: &str = "claude-agent-acp";
 
-/// The file in an instructions folder that holds Partitur's tool instructions; agents such as
-/// GitHub Copilot CLI inline every plain `*.instructions.md` of the folder.
+/// The file in a connection's folder that holds the session's text, Partitur's system text
+/// followed by its tool guide; agents such as GitHub Copilot CLI inline every plain
+/// `*.instructions.md` of the folder.
 pub const INSTRUCTIONS_FILE: &str = "partitur.instructions.md";
 
 /// The sending half of the event channel every session reports through.
@@ -662,8 +666,9 @@ fn is_in_place(_file: &File, path: &Path) -> io::Result<bool> {
 compile_error!("the run folder lock needs a check that its lock file is in place on this target");
 
 /// Writes a connection's `folder` for a session opened with `setup`, creating the folder
-/// first: the setup's instructions to [`INSTRUCTIONS_FILE`], and beside them Gemini CLI's
-/// settings and policy for the setup's role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`).
+/// first: the session's text with the tool guide ([`session_text`]) to [`INSTRUCTIONS_FILE`],
+/// whichever agent runs, and beside it Gemini CLI's settings and policy for the setup's role
+/// (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`).
 /// The settings are built over the file `GEMINI_CLI_SYSTEM_SETTINGS_PATH` names in Partitur's
 /// own environment, else the platform's own Gemini CLI system settings
 /// (`gemini::base_settings_path`), when that file is there and holds a JSON object; what is
@@ -678,7 +683,7 @@ pub(crate) fn write_session_folder(folder: &Path, setup: &SessionSetup) -> io::R
     let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
     let platform = settings_in(fs::read(&path)).ok().flatten();
     let files = [
-        (INSTRUCTIONS_FILE, setup.instructions.clone()),
+        (INSTRUCTIONS_FILE, session_text(setup, true)),
         (
             gemini::SETTINGS_FILE,
             gemini::settings_content(platform.as_ref(), folder),

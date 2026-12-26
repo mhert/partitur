@@ -33,6 +33,9 @@
 //!   of its connection ([`ProcessStart::instructions`]), the process starts with that folder
 //!   named in [`INSTRUCTIONS_DIRS_VAR`], after the folders the configured environment, else
 //!   Partitur's own, already names there ([`instructions_dirs`]).
+//! - [`AgentProfile::reads_instructions_file`]: Copilot inlines the instructions file of that
+//!   folder into its system message, so a written folder brings it the session's text and
+//!   nothing else is sent.
 //! - [`AgentProfile::initialize_meta`]: the `initialize` carries the opt-in ([`opt_in`]), the
 //!   `_meta` of the client capabilities that asks Copilot for its session events.
 //!
@@ -97,6 +100,10 @@ impl AgentProfile for Copilot {
             var.to_owned(),
             instructions_dirs(configured.as_deref(), folder),
         )]
+    }
+
+    fn reads_instructions_file(&self) -> bool {
+        true
     }
 
     fn initialize_meta(&self) -> Option<two::Meta> {

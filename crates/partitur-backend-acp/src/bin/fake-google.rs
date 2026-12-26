@@ -42,14 +42,19 @@
 //!   `Antigravity ACP Server`. On start the script appends a line `ARGS <json>` with its
 //!   arguments but the script's name, as a JSON array, to the file `PARTITUR_FAKE_LOG` names.
 //!   `session/new` and `session/load` answer with the id `gm-1` and the config options `model`
-//!   and `thinking` only, no `modes`. A prompt appends `PROMPT_BLOCKS <json>`, the prompt's
-//!   content blocks as a JSON array, sends a pending tool call `t1` of kind `other` titled
-//!   `mcp_partitur_show_svg`, completes it with the text `ok` and answers `end_turn`.
+//!   and `thinking` only, no `modes`. A prompt sends a pending tool call `t1` of kind `other`
+//!   titled `mcp_partitur_show_svg`, completes it with the text `ok` and answers `end_turn`.
 //!
 //! Every script exits once its client closes stdin. When `PARTITUR_FAKE_LOG` names a file, every
 //! script appends a line `ARGS <json>` on start, as `antigravity-asks` does, and the method of
-//! each request it receives, one per line. When
-//! `PARTITUR_FAKE_AGENT_NAME` is set, its value is the agent's name in the `initialize` answer.
+//! each request it receives, one per line. After `session/new` and `session/load` it appends
+//! the request's standard `systemPrompt`, when it carries one, as `systemPrompt`, its mode and
+//! the texts of its content blocks as a JSON array, and after `session/prompt` a line
+//! `PROMPT_BLOCKS <json>`, the prompt's content blocks as a JSON array, so a test sees where a
+//! session's text arrived. When `PARTITUR_FAKE_AGENT_NAME` is set, its value is the agent's
+//! name in the `initialize` answer. No script advertises that it takes a system prompt
+//! (`agentCapabilities.sessionCapabilities.systemPrompt`), as neither agent does, unless
+//! `PARTITUR_FAKE_SYSTEM_PROMPT` is `on`.
 
 use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -60,10 +65,11 @@ use agent_client_protocol::v1::schema::{
     CurrentModeUpdate, Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest,
     LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
     PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionRequest,
-    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionId,
-    SessionMode, SessionModeState, SessionNotification, SessionUpdate, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    SessionCapabilities, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionId, SessionMode, SessionModeState, SessionNotification,
+    SessionSystemPromptCapabilities, SessionUpdate, SetSessionModeRequest, SetSessionModeResponse,
+    StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields,
+    ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client};
@@ -72,7 +78,9 @@ use serde_json::Value;
 #[path = "fake/common.rs"]
 mod common;
 
-use common::{agent_name, invalid_params, log_method, stdio};
+use common::{
+    advertises_system_prompt, agent_name, invalid_params, log_method, log_system_prompt, stdio,
+};
 
 /// The id every created session gets.
 const SESSION_ID: &str = "gm-1";
@@ -181,7 +189,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                 log_method("initialize");
                 responder.respond(
                     InitializeResponse::new(ProtocolVersion::V1)
-                        .agent_capabilities(AgentCapabilities::new().load_session(true))
+                        .agent_capabilities(capabilities())
                         .auth_methods(gemini_auth_methods())
                         .agent_info(Implementation::new(agent_name(name), version)),
                 )
@@ -189,10 +197,11 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: NewSessionRequest,
+            async move |request: NewSessionRequest,
                         responder: Responder<NewSessionResponse>,
                         _cx| {
                 log_method("session/new");
+                log_system_prompt(request.system_prompt.as_ref());
                 if script.is_antigravity() {
                     return responder.respond(
                         NewSessionResponse::new(SESSION_ID).config_options(antigravity_config()),
@@ -205,10 +214,11 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
             agent_client_protocol::on_receive_request!(),
         )
         .on_receive_request(
-            async move |_request: LoadSessionRequest,
+            async move |request: LoadSessionRequest,
                         responder: Responder<LoadSessionResponse>,
                         _cx| {
                 log_method("session/load");
+                log_system_prompt(request.system_prompt.as_ref());
                 responder.respond(LoadSessionResponse::new().config_options(antigravity_config()))
             },
             agent_client_protocol::on_receive_request!(),
@@ -233,10 +243,8 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         responder: Responder<PromptResponse>,
                         cx: ConnectionTo<Client>| {
                 log_method("session/prompt");
-                if script.is_antigravity() {
-                    let blocks = serde_json::json!(request.prompt);
-                    log_method(&format!("{PROMPT_BLOCKS_LINE}{blocks}"));
-                }
+                let blocks = serde_json::json!(request.prompt);
+                log_method(&format!("{PROMPT_BLOCKS_LINE}{blocks}"));
                 let session = request.session_id;
                 if script == Script::GeminiPermits {
                     // Waiting for the answer would block the dispatch of that very answer.
@@ -253,6 +261,19 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         })
         .await?;
     Ok(())
+}
+
+/// What the agent says it can do: it loads sessions, and it takes a system prompt in the
+/// requests that open one only when `PARTITUR_FAKE_SYSTEM_PROMPT` is `on`.
+fn capabilities() -> AgentCapabilities {
+    let capabilities = AgentCapabilities::new().load_session(true);
+    if advertises_system_prompt(false) {
+        let session =
+            SessionCapabilities::new().system_prompt(SessionSystemPromptCapabilities::new());
+        capabilities.session_capabilities(session)
+    } else {
+        capabilities
+    }
 }
 
 /// Logs the settings file [`SETTINGS_VAR`] names, and its content as one line of JSON.

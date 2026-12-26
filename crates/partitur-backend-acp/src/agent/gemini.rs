@@ -5,9 +5,9 @@
 //! `initialize` answer ([`crate::agent::for_agent`]). Gemini CLI offers its approval modes
 //! (`default`, `autoEdit`, `yolo`, and `plan` where enabled) only as the legacy session `modes`,
 //! which the v1 client shows as a `mode` config option, and it reads its instructions from
-//! memory files rather than from `_meta`. So what keeps it asking is a policy, and what brings
-//! it the instructions is a settings file, both of which Partitur writes into the folder of
-//! each session's connection. The hooks it overrides are these:
+//! memory files. So what keeps it asking is a policy, and what brings it the instructions is a
+//! settings file, both of which Partitur writes into the folder of each session's connection.
+//! The hooks it overrides are these:
 //!
 //! - [`AgentProfile::process_env`]: when the session's folder was written, the process starts
 //!   with [`SETTINGS_VAR`] naming the [`SETTINGS_FILE`] in it, which Gemini CLI then reads as
@@ -16,6 +16,9 @@
 //!   without one, the platform's own system settings file ([`base_settings_path`],
 //!   [`settings_content`]); a backend's value is not. Without a written folder the variable is
 //!   left alone.
+//! - [`AgentProfile::reads_instructions_file`]: those settings have Gemini CLI find the
+//!   folder's [`INSTRUCTIONS_FILE`] as a memory file, so a written folder brings it the
+//!   session's text and nothing else is sent.
 //! - [`AgentProfile::drops_update`]: a message whose text starts with `[MODE_UPDATE] `, which
 //!   Gemini CLI sends into its own history when its approval mode changes, is not shown.
 //! - [`AgentProfile::adapt_update`]: a thought whose text starts with `[Retry ` or whose
@@ -161,6 +164,10 @@ impl AgentProfile for Gemini {
                 (SETTINGS_VAR.to_owned(), file.to_string_lossy().into_owned())
             })
             .collect()
+    }
+
+    fn reads_instructions_file(&self) -> bool {
+        true
     }
 
     fn uninstructed_orchestrator_args(&self, args: &[String]) -> Option<Vec<String>> {

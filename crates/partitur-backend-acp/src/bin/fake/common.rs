@@ -1,5 +1,6 @@
 //! The helpers the scripted fake agents share: the line transport over stdin and stdout, the
-//! call log, the agent's name, the invalid-params error, the title of the fake tool call, and a
+//! call log, the agent's name, whether it advertises that it takes a system prompt and the log
+//! line of one it was sent, the invalid-params error, the title of the fake tool call, and a
 //! minimal MCP client that calls a tool of Partitur's loopback tool server over plain HTTP/1.1.
 //!
 //! Each binary includes this file with `#[path = "fake/common.rs"] mod common;`, so a binary
@@ -12,6 +13,7 @@ use std::io::{self, BufRead, Stdout, Write};
 use agent_client_protocol::Lines;
 use futures::channel::mpsc;
 use futures::{Sink, Stream};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -26,6 +28,43 @@ pub const AGENT_NAME_VAR: &str = "PARTITUR_FAKE_AGENT_NAME";
 /// The name the fake gives itself: the value of [`AGENT_NAME_VAR`], else `default`.
 pub fn agent_name(default: &str) -> String {
     std::env::var(AGENT_NAME_VAR).unwrap_or_else(|_| default.to_owned())
+}
+
+/// The environment variable that says whether the fake advertises, in its `initialize` answer,
+/// that it takes a system prompt in the requests that open a session: `on` or `off`. Any other
+/// value, like none at all, leaves that to the fake.
+pub const SYSTEM_PROMPT_VAR: &str = "PARTITUR_FAKE_SYSTEM_PROMPT";
+
+/// Whether the fake advertises that it takes a system prompt: what [`SYSTEM_PROMPT_VAR`] says,
+/// else `default`.
+pub fn advertises_system_prompt(default: bool) -> bool {
+    match std::env::var(SYSTEM_PROMPT_VAR).as_deref() {
+        Ok("on") => true,
+        Ok("off") => false,
+        _ => default,
+    }
+}
+
+/// Appends the standard system prompt a request opened a session with to the log, as
+/// `systemPrompt <mode> <texts>`: its mode, then the texts of its content blocks as a JSON
+/// array. A request without a system prompt logs nothing.
+pub fn log_system_prompt(prompt: Option<&impl Serialize>) {
+    let Some(prompt) = prompt else {
+        return;
+    };
+    let prompt = serde_json::to_value(prompt).unwrap_or_default();
+    let mode = prompt
+        .get("mode")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let texts: Vec<&Value> = prompt
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block.get("text"))
+        .collect();
+    log_method(&format!("systemPrompt {mode} {}", json!(texts)));
 }
 
 /// Stdin and stdout as line streams.

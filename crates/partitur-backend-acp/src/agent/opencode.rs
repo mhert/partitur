@@ -23,6 +23,8 @@
 //!   Partitur's tool server with opencode's Code Mode off, so that Partitur's tools are called
 //!   directly. A value the backend's environment, else Partitur's own, already gives the
 //!   variable is kept beneath Partitur's.
+//! - [`AgentProfile::reads_instructions_file`]: opencode reads the file its `instructions`
+//!   name, so a written folder brings it the session's text and nothing else is sent.
 //! - [`AgentProfile::asking`]: that environment keeps it asking, so no config option is switched
 //!   and no notice says it is not kept asking.
 //! - [`AgentProfile::token_place`]: opencode sends an entry's headers on, so its token goes in
@@ -138,6 +140,10 @@ impl AgentProfile for OpenCode {
             Some(start.tools),
         );
         vec![(CONFIG_CONTENT_VAR.to_owned(), content)]
+    }
+
+    fn reads_instructions_file(&self) -> bool {
+        true
     }
 
     fn asking(&self) -> Asking {

@@ -2708,9 +2708,24 @@ fn a_v1_orchestrator_proposes_children() {
 
 /// The variable naming the folders Copilot reads instructions from.
 const INSTRUCTIONS_DIRS_VAR: &str = "COPILOT_CUSTOM_INSTRUCTIONS_DIRS";
-/// What a session is told when its instructions folder could not be written.
-const UNINSTRUCTED_NOTICE: &str = "Partitur's instructions could not be written; workflows and \
-     questions will not work on agents that read them from a folder";
+/// What a session is told when its folder could not be written.
+const UNINSTRUCTED_NOTICE: &str = "Partitur's session folder could not be written; an agent that \
+     reads its instructions from that folder gets them another way, and Gemini CLI runs without \
+     Partitur's settings and policy";
+/// The variable that makes a fake agent advertise that it takes a system prompt in the requests
+/// that open a session (`on`) or not (`off`), whatever it does by itself.
+const SYSTEM_PROMPT_VAR: &str = "PARTITUR_FAKE_SYSTEM_PROMPT";
+
+/// The text of a session in `role` where the tool guide is part of it: the role's system text,
+/// a line break and its tool guide.
+fn text_with_guide(role: ToolRole) -> String {
+    with_guide(&partitur_core::system_text(role), role)
+}
+
+/// `text`, a line break and the tool guide of `role`.
+fn with_guide(text: &str, role: ToolRole) -> String {
+    format!("{text}\n{}", partitur_core::tool_guide(role))
+}
 
 /// A folder of its own under the temporary folder, not yet created.
 fn fresh_dir() -> PathBuf {
@@ -2911,10 +2926,11 @@ fn a_session_folder_holds_the_setups_instructions_while_open() {
         instructions: "the session's own text".to_owned(),
     });
     let folder = open_folder(&dir, &session);
+    // The file holds the guide too, though the agent here is one that reads no file.
     assert_eq!(
         std::fs::read_to_string(folder.join("partitur.instructions.md"))
             .expect("the session's instructions are written"),
-        "the session's own text"
+        with_guide("the session's own text", ToolRole::Child)
     );
     fake.backend
         .close_session(session)
@@ -2941,7 +2957,7 @@ fn an_ending_connection_leaves_a_newer_ones_folder() {
     assert_eq!(
         std::fs::read_to_string(open_folder(&dir, &session).join("partitur.instructions.md"))
             .expect("the newer connection's instructions stay"),
-        partitur_core::system_text(ToolRole::Plain)
+        text_with_guide(ToolRole::Plain)
     );
     remove_prepared(&root);
 }
@@ -3422,25 +3438,26 @@ fn the_tool_guard_outlives_a_running_adapter() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// What the fake agent playing `records-opening` under the name `name`, or under its own when
-/// `None`, logs when a session with `setup` is created on it, and then when one is loaded on
-/// it, as [`full_opening_log`] has it without the `cwd` and `mcpServers` lines.
-fn opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
-    let mut logged = full_opening_log(name, setup);
+/// What the fake agent playing `records-opening` with `env` added to its environment logs when
+/// a session with `setup` is created on it, and then when one is loaded on it, as
+/// [`full_opening_log`] has it without the `cwd` and `mcpServers` lines.
+fn opening_log(env: &[(&str, &str)], setup: &SessionSetup) -> Vec<String> {
+    let mut logged = full_opening_log(env, setup);
     logged.retain(|line| !line.starts_with("cwd ") && !line.starts_with("mcpServers "));
     logged
 }
 
-/// Every line the fake agent playing `records-opening` under the name `name`, or under its own
-/// when `None`, logs when a session with `setup` is created on it, and then when one is
-/// loaded on it. Its backend has an instructions folder, so that a checker can be opened.
-fn full_opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
+/// Every line the fake agent playing `records-opening` with `env` added to its environment
+/// logs when a session with `setup` is created on it, and then when one is loaded on it. Its
+/// backend has an instructions folder, so that a checker can be opened.
+fn full_opening_log(env: &[(&str, &str)], setup: &SessionSetup) -> Vec<String> {
     let log = method_log();
     let root = fresh_dir();
-    let mut env = vec![(LOG_VAR.to_owned(), log.display().to_string())];
-    if let Some(name) = name {
-        env.push((AGENT_NAME_VAR.to_owned(), name.to_owned()));
-    }
+    let mut env: Vec<(String, String)> = env
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    env.push((LOG_VAR.to_owned(), log.display().to_string()));
     let mut agent = fake_agent("records-opening", env);
     agent.instructions_dir = Some(root.join("agent-instructions"));
     let mut fake = Fake::with(only_claude(agent));
@@ -3463,27 +3480,44 @@ fn full_opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
     logged
 }
 
+/// The setup of a child session whose system text is `the child's own text`.
+fn child_setup() -> SessionSetup {
+    SessionSetup {
+        role: ToolRole::Child,
+        instructions: "the child's own text".to_owned(),
+    }
+}
+
+/// The line the fake agents log for a standard system prompt that appends `text` alone.
+fn appended(text: &str) -> String {
+    format!("systemPrompt append {}", serde_json::json!([text]))
+}
+
 #[test]
-fn a_generic_agent_is_opened_without_a_system_prompt() {
+fn claudes_adapter_is_opened_with_the_system_text() {
+    // Claude Code shows its model the tool server's instructions, so the guide is not sent
+    // a second time.
+    let append = appended("the child's own text");
     assert_eq!(
-        opening_log(Some("Other"), &SessionSetup::for_role(ToolRole::Plain)),
-        ["session/new", "session/resume"]
+        opening_log(&[], &child_setup()),
+        ["session/new", &append, "session/resume", &append]
     );
 }
 
 #[test]
-fn claudes_adapter_is_opened_with_the_sessions_text() {
-    let setup = SessionSetup {
-        role: ToolRole::Child,
-        instructions: "the child's own text".to_owned(),
-    };
-    let append = format!(
-        "systemPrompt.append {}",
-        serde_json::json!("the child's own text")
-    );
+fn an_unknown_agent_that_takes_a_system_prompt_gets_the_guide_in_it() {
+    let append = appended(&with_guide("the child's own text", ToolRole::Child));
     assert_eq!(
-        opening_log(None, &setup),
+        opening_log(&[(AGENT_NAME_VAR, "Other")], &child_setup()),
         ["session/new", &append, "session/resume", &append]
+    );
+}
+
+#[test]
+fn an_older_claude_adapter_is_opened_without_a_system_prompt() {
+    assert_eq!(
+        opening_log(&[(SYSTEM_PROMPT_VAR, "off")], &child_setup()),
+        ["session/new", "session/resume"]
     );
 }
 
@@ -3494,9 +3528,9 @@ fn claudes_adapter_keeps_an_orchestrators_bash_in_its_folder() {
         instructions: "plan".to_owned(),
     };
     let options = r#"claudeCode.options {"env":{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR":"1"}}"#;
-    let append = format!("systemPrompt.append {}", serde_json::json!("plan"));
+    let append = appended("plan");
     assert_eq!(
-        opening_log(None, &setup),
+        opening_log(&[], &setup),
         [
             "session/new",
             options,
@@ -3517,7 +3551,7 @@ fn checker_setup() -> SessionSetup {
 
 #[test]
 fn claude_opens_a_checker_with_no_tools_in_an_empty_folder() {
-    let logged = full_opening_log(None, &checker_setup());
+    let logged = full_opening_log(&[], &checker_setup());
     let options = r#"claudeCode.options {"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"false"},"persistSession":false,"settingSources":[],"strictMcpConfig":true,"tools":[]}"#;
     let lines = |method: &str| -> Vec<String> {
         let start = logged.iter().position(|line| line == method).expect(method);
@@ -4317,7 +4351,7 @@ fn a_permission_gemini_asks_for_a_tool_titled_as_partiturs_is_asked_of_the_user(
 
 /// The script and arguments of a fake Antigravity CLI started as `agy acp --process-per-session`.
 const AGY_ARGS: [&str; 3] = ["antigravity-asks", "acp", "--process-per-session"];
-/// What the fake Antigravity CLI logs a prompt's content blocks after, as one line of JSON.
+/// What the fake Google agents log a prompt's content blocks after, as one line of JSON.
 const PROMPT_BLOCKS_LINE: &str = "PROMPT_BLOCKS ";
 /// What it logs its arguments after, the script's name left out, as one line of JSON.
 const ARGS_LINE: &str = "ARGS ";
@@ -4325,7 +4359,7 @@ const ARGS_LINE: &str = "ARGS ";
 const NO_ASKING_NOTICE: &str =
     "this agent offers no default (ask) mode; permissions follow the agent's own policy";
 
-/// The content blocks of each prompt the fake Antigravity CLI logged to `log`, oldest first.
+/// The content blocks of each prompt a fake Google agent logged to `log`, oldest first.
 fn prompt_blocks(log: &Path) -> Vec<Vec<serde_json::Value>> {
     methods(log)
         .iter()
@@ -4362,13 +4396,102 @@ fn antigravitys_first_prompt_carries_the_instructions() {
     let blocks = prompt_blocks(&log);
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[0].len(), 2);
-    assert_eq!(
-        blocks[0][0]["text"],
-        partitur_core::system_text(ToolRole::Plain)
-    );
+    // Antigravity CLI reads no file of Partitur's and takes no system prompt.
+    assert_eq!(blocks[0][0]["text"], text_with_guide(ToolRole::Plain));
     assert_eq!(blocks[0][1]["text"], "hi");
     assert_eq!(blocks[1].len(), 1);
     assert_eq!(blocks[1][0]["text"], "hi");
+    assert!(!system_prompt_logged(&log));
+    remove_google_files(&log);
+}
+
+/// Whether a fake logged a standard system prompt to `log`.
+fn system_prompt_logged(log: &Path) -> bool {
+    methods(log)
+        .iter()
+        .any(|line| line.starts_with("systemPrompt"))
+}
+
+/// Loads the session `gm-1` on the fake Google agent as another session of Partitur's and
+/// waits until it is reported.
+fn load_on_google(fake: &mut Fake) -> SessionId {
+    let session = SessionId::new();
+    fake.backend
+        .load_session(
+            RequestId(2),
+            session.clone(),
+            &claude(),
+            &BackendSessionId::new("gm-1"),
+            &at(cwd()),
+            SessionSetup::for_role(ToolRole::Plain),
+        )
+        .expect("the load is queued");
+    while !matches!(fake.next(), BackendEvent::SessionLoaded { session: loaded, .. } if loaded == session)
+    {
+    }
+    session
+}
+
+#[test]
+fn an_antigravity_that_takes_a_system_prompt_gets_it_on_new_and_load() {
+    let log = method_log();
+    let on = vec![(SYSTEM_PROMPT_VAR.to_owned(), "on".to_owned())];
+    let mut fake = google_with_args(&AGY_ARGS, &log, on);
+    let (session, _) = create_on_google_as(&mut fake, ToolRole::Plain);
+    prompt_and_wait(&mut fake, &session);
+    load_on_google(&mut fake);
+    let lines = methods(&log);
+    let after = |method: &str| {
+        let at = lines.iter().position(|line| line == method).expect(method);
+        lines[at + 1].clone()
+    };
+    let append = appended(&text_with_guide(ToolRole::Plain));
+    assert_eq!(after("session/new"), append);
+    assert_eq!(after("session/load"), append);
+    // The text is in the system prompt, so the first prompt is the user's alone.
+    let blocks = prompt_blocks(&log);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].len(), 1);
+    assert_eq!(blocks[0][0]["text"], "hi");
+    remove_google_files(&log);
+}
+
+#[test]
+fn gemini_reads_the_file_and_is_sent_nothing_else() {
+    let log = method_log();
+    let mut fake = google("gemini-asks", &log, vec![]);
+    let (session, _) = create_on_gemini(&mut fake);
+    prompt_and_wait(&mut fake, &session);
+    let folder = open_folder(&instructions_beside(&log), &session);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("partitur.instructions.md"))
+            .expect("the session's text is written"),
+        text_with_guide(ToolRole::Plain)
+    );
+    let blocks = prompt_blocks(&log);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].len(), 1);
+    assert_eq!(blocks[0][0]["text"], "hi");
+    assert!(!system_prompt_logged(&log));
+    remove_google_files(&log);
+}
+
+#[test]
+fn an_unknown_v1_agent_gets_the_text_ahead_of_its_first_prompt() {
+    // Its folder is written, but nothing says that an agent of this name reads it.
+    let log = method_log();
+    let other = vec![(AGENT_NAME_VAR.to_owned(), "Other".to_owned())];
+    let mut fake = google("gemini-asks", &log, other);
+    let (session, _) = create_on_gemini(&mut fake);
+    prompt_and_wait(&mut fake, &session);
+    prompt_and_wait(&mut fake, &session);
+    let blocks = prompt_blocks(&log);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].len(), 2);
+    assert_eq!(blocks[0][0]["text"], text_with_guide(ToolRole::Plain));
+    assert_eq!(blocks[0][1]["text"], "hi");
+    assert_eq!(blocks[1].len(), 1);
+    assert!(!system_prompt_logged(&log));
     remove_google_files(&log);
 }
 
@@ -4484,6 +4607,16 @@ fn an_uninstructed_gemini_orchestrator_restarts_in_plan_mode() {
         lines.iter().filter(|line| *line == "session/new").count(),
         1
     );
+    // Without the folder Gemini CLI reads, the session's text goes ahead of its first prompt.
+    prompt_and_wait(&mut fake, &session);
+    let blocks = prompt_blocks(&log);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].len(), 2);
+    assert_eq!(
+        blocks[0][0]["text"],
+        text_with_guide(ToolRole::Orchestrator)
+    );
+    assert_eq!(blocks[0][1]["text"], "hi");
     remove_google_files(&log);
     std::fs::remove_file(blocker).expect("the blocker is removed");
 }

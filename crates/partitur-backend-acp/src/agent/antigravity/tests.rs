@@ -6,7 +6,6 @@
 )]
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::ToolRole;
 
 use super::*;
 use crate::agent::choose;
@@ -34,18 +33,6 @@ fn antigravity_is_chosen_by_any_name_naming_it() {
     assert_eq!(choose(&profiles, Some("gemini-cli")).label(), "gemini");
     assert_eq!(choose(&profiles, Some("other")).label(), "generic");
     assert_eq!(Antigravity.agent_name(), None);
-}
-
-#[test]
-fn a_new_session_is_prefaced_with_the_sessions_instructions() {
-    let setup = SessionSetup {
-        role: ToolRole::Child,
-        instructions: "the child's instructions".to_owned(),
-    };
-    assert_eq!(
-        Antigravity.prompt_preamble(&setup),
-        Some("the child's instructions".to_owned())
-    );
 }
 
 #[test]

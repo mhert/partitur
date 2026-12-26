@@ -950,12 +950,29 @@ fn only_an_uninstructed_session_is_told_so() {
         [BackendEvent::Update {
             session: reporter.session().clone(),
             update: AgentUpdate::Notice(
-                "Partitur's instructions could not be written; workflows and questions \
-                 will not work on agents that read them from a folder"
+                "Partitur's session folder could not be written; an agent that reads its \
+                 instructions from that folder gets them another way, and Gemini CLI runs \
+                 without Partitur's settings and policy"
                     .to_owned()
             ),
         }]
     );
+}
+
+#[test]
+fn a_folder_is_written_only_when_one_was_tried() {
+    assert_eq!(SessionFolder::tried(true), SessionFolder::Written);
+    assert_eq!(SessionFolder::tried(false), SessionFolder::Unwritten);
+    assert_eq!(SessionFolder::untried(false), SessionFolder::Absent);
+    assert_eq!(SessionFolder::untried(true), SessionFolder::Unwritten);
+}
+
+#[test]
+fn only_an_unwritten_folder_leaves_the_session_uninstructed() {
+    let opening = |folder| Opening::for_test(Open::New, "http://tools", folder);
+    assert!(opening(SessionFolder::Unwritten).uninstructed());
+    assert!(!opening(SessionFolder::Written).uninstructed());
+    assert!(!opening(SessionFolder::Absent).uninstructed());
 }
 
 /// The endpoint the transports of these tests are started for.

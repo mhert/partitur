@@ -31,9 +31,12 @@
 //! the event the core needs, if any ([`Ending`]).
 //!
 //! The [`Opening`] holds what opening the session needs until the client whose `initialize`
-//! the agent answered takes it, and the [`Shared`] state its handlers and command loop share
-//! carries the agent's profile once that answer named it. The adapter process itself is
-//! started by [`transport`], with an environment decided before the agent is known.
+//! the agent answered takes it, what became of the connection's folder among it
+//! ([`SessionFolder`]): written, not written, or absent because the backend has none. Only a
+//! folder that could not be written leaves the session uninstructed, which the user is told
+//! with a notice. The [`Shared`] state its handlers and command loop share carries the agent's
+//! profile once that answer named it. The adapter process itself is started by [`transport`],
+//! with an environment decided before the agent is known.
 
 use std::collections::HashMap;
 use std::future::ready;
@@ -72,9 +75,11 @@ const AGENT_MODE: &str = "https://agentclientprotocol.com/protocol/session-modes
 const ALLOW_ALL_OPTION: &str = "allow_all";
 /// The value of [`ALLOW_ALL_OPTION`] that keeps the agent asking.
 const ALLOW_ALL_OFF: &str = "off";
-/// What the user is told when Partitur's instructions folder could not be written.
-pub(crate) const UNINSTRUCTED_NOTICE: &str = "Partitur's instructions could not be written; \
-     workflows and questions will not work on agents that read them from a folder";
+/// What the user is told when the session's folder could not be written. The session's text
+/// still reaches the agent ([`crate::delivery`]); what is missing is the rest of the folder.
+pub(crate) const UNINSTRUCTED_NOTICE: &str = "Partitur's session folder could not be written; \
+     an agent that reads its instructions from that folder gets them another way, and Gemini \
+     CLI runs without Partitur's settings and policy";
 /// What the user is told when the agent offers no asking setting to switch to.
 pub(crate) const NO_DEFAULT_MODE_NOTICE: &str =
     "this agent offers no default (ask) mode; permissions follow the agent's own policy";
@@ -90,6 +95,42 @@ pub(crate) enum Open {
     New,
     /// Resumes the session the backend knows by this id.
     Load(BackendSessionId),
+}
+
+/// What became of the folder a connection's files are written to: the session's text and
+/// Gemini CLI's settings and policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionFolder {
+    /// The backend has no instructions folder, so the connection has none and misses none.
+    Absent,
+    /// The folder was written and is named to the agent.
+    Written,
+    /// The folder could not be written, or the backend's instructions folder could not be
+    /// prepared, so that none was tried. The user is told.
+    Unwritten,
+}
+
+impl SessionFolder {
+    /// The state of a folder that was tried: [`SessionFolder::Written`] when it was `written`,
+    /// else [`SessionFolder::Unwritten`].
+    pub(crate) fn tried(written: bool) -> Self {
+        if written {
+            Self::Written
+        } else {
+            Self::Unwritten
+        }
+    }
+
+    /// The state of a connection that tried no folder: [`SessionFolder::Unwritten`] when its
+    /// backend's instructions folder is `unprepared`, else [`SessionFolder::Absent`], as the
+    /// backend has none.
+    pub(crate) fn untried(unprepared: bool) -> Self {
+        if unprepared {
+            Self::Unwritten
+        } else {
+            Self::Absent
+        }
+    }
 }
 
 /// Everything needed to open one session.
@@ -474,8 +515,9 @@ pub(crate) fn notice_unless_asking(reporter: &Reporter, settings: &[(&str, &str)
     }
 }
 
-/// Tells the user, when the session's instructions folder could not be written
-/// (`uninstructed`), that agents reading their instructions from a folder miss Partitur's.
+/// Tells the user, when the session's folder could not be written (`uninstructed`), that an
+/// agent reading its instructions from the folder gets them another way and that Gemini CLI
+/// misses Partitur's settings and policy.
 pub(crate) fn notice_if_uninstructed(reporter: &Reporter, uninstructed: bool) {
     if uninstructed {
         reporter.update(AgentUpdate::Notice(UNINSTRUCTED_NOTICE.to_owned()));
@@ -634,9 +676,9 @@ pub(crate) struct Opening {
     pub(crate) tools: ToolEndpoint,
     /// What the session is opened with: the tools it is offered and its instructions.
     pub(crate) setup: Arc<SessionSetup>,
-    /// Whether the session's instructions could not be written to a folder, which the user is
-    /// told once the session is reported.
-    pub(crate) uninstructed: bool,
+    /// What became of the connection's folder, which decides how the session's text reaches the
+    /// agent ([`crate::delivery`]).
+    pub(crate) folder: SessionFolder,
     /// The session's commands, until a client takes them.
     commands: Mutex<Option<mpsc::UnboundedReceiver<SessionCommand>>>,
     /// How the command loop ended, once it did.
@@ -645,15 +687,15 @@ pub(crate) struct Opening {
 
 impl Opening {
     /// The opening of the session `request` asks for, as `open` says, in `cwd`, with the tools
-    /// at `tools` and the instructions of `setup`, and its `commands`; `uninstructed` when its
-    /// instructions folder could not be written.
+    /// at `tools` and the instructions of `setup`, and its `commands`; `folder` says what became
+    /// of the connection's folder.
     pub(crate) fn new(
         request: RequestId,
         open: Open,
         cwd: PathBuf,
         tools: ToolEndpoint,
         setup: Arc<SessionSetup>,
-        uninstructed: bool,
+        folder: SessionFolder,
         commands: mpsc::UnboundedReceiver<SessionCommand>,
     ) -> Self {
         Self {
@@ -662,10 +704,17 @@ impl Opening {
             cwd,
             tools,
             setup,
-            uninstructed,
+            folder,
             commands: Mutex::new(Some(commands)),
             ending: Mutex::new(None),
         }
+    }
+
+    /// Whether the session's folder could not be written, which the user is told once the
+    /// session is reported, and which an orchestrator's agent may be started again for
+    /// ([`crate::agent::restart_args`]).
+    pub(crate) fn uninstructed(&self) -> bool {
+        self.folder == SessionFolder::Unwritten
     }
 
     /// Takes the session's commands.
@@ -693,9 +742,10 @@ impl Opening {
     }
 
     /// The opening of a plain session as `open` says, in `/work` with the tools at `tools_url`
-    /// and the token `token`, whose commands the test hands to the loop itself.
+    /// and the token `token`, its folder as `folder` says, whose commands the test hands to the
+    /// loop itself.
     #[cfg(test)]
-    pub(crate) fn for_test(open: Open, tools_url: &str, uninstructed: bool) -> Self {
+    pub(crate) fn for_test(open: Open, tools_url: &str, folder: SessionFolder) -> Self {
         Self {
             request: RequestId(7),
             open,
@@ -705,7 +755,7 @@ impl Opening {
                 token: "token".to_owned(),
             },
             setup: Arc::new(SessionSetup::for_role(ToolRole::Plain)),
-            uninstructed,
+            folder,
             commands: Mutex::new(None),
             ending: Mutex::new(None),
         }

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use partitur_core::{SessionSetup, ToolEndpoint, ToolRole, workflow};
+use partitur_core::{ToolEndpoint, ToolRole, workflow};
 
 use super::copilot::{Copilot, EXCLUDED_FOR_ORCHESTRATOR, INSTRUCTIONS_DIRS_VAR};
 use super::generic::Generic;
@@ -369,31 +369,57 @@ fn a_profile_may_match_names_loosely() {
 }
 
 #[test]
-fn a_profile_has_no_preamble_and_no_args_notice_by_default() {
+fn a_profile_has_no_args_notice_by_default() {
     for profile in PROFILES
         .iter()
         .filter(|profile| profile.label() != "antigravity")
     {
-        assert_eq!(
-            profile.prompt_preamble(&SessionSetup::for_role(ToolRole::Plain)),
-            None
-        );
-        assert_eq!(profile.args_notice(&[]), None);
+        assert_eq!(profile.args_notice(&[]), None, "{}", profile.label());
     }
 }
 
 #[test]
-fn antigravity_is_chosen_by_a_name_containing_it_and_has_both() {
+fn antigravity_is_chosen_by_a_name_containing_it_and_notes_its_arguments() {
     for name in ["Antigravity ACP Server", "antigravity", "My ANTIGRAVITY"] {
         assert_eq!(for_agent(Some(name)).label(), "antigravity", "{name}");
     }
-    let profile = for_agent(Some("antigravity"));
-    assert!(
-        profile
-            .prompt_preamble(&SessionSetup::for_role(ToolRole::Plain))
-            .is_some()
-    );
-    assert!(profile.args_notice(&[]).is_some());
+    assert!(for_agent(Some("antigravity")).args_notice(&[]).is_some());
+}
+
+#[test]
+fn a_profile_reads_the_instructions_file_exactly_when_its_environment_names_the_folder() {
+    // One unusual word, so the check depends neither on separators nor on JSON escaping.
+    let folder = "partitur-folder-of-the-session";
+    let (config, tools) = (instructed(), tools());
+    let start = ProcessStart {
+        config: &config,
+        role: ToolRole::Plain,
+        tools: &tools,
+        instructions: Some(Path::new(folder)),
+        inherited: &|_| None,
+    };
+    for profile in PROFILES {
+        let names = profile
+            .process_env(&start)
+            .iter()
+            .any(|(_, value)| value.contains(folder));
+        assert_eq!(
+            profile.reads_instructions_file(),
+            names,
+            "{}",
+            profile.label()
+        );
+    }
+}
+
+#[test]
+fn only_claude_shows_its_model_a_servers_instructions() {
+    let showing: Vec<_> = PROFILES
+        .iter()
+        .filter(|profile| profile.shows_server_instructions())
+        .map(|profile| profile.label())
+        .collect();
+    assert_eq!(showing, ["claude"]);
 }
 
 #[test]

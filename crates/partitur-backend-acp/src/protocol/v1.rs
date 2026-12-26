@@ -8,7 +8,11 @@
 //! `session/load`, both with Partitur's MCP tool server registered (unless the profile says
 //! otherwise, [`crate::agent::AgentProfile::registers_tools_in_session`]) and no `_meta`,
 //! reports it to the core and executes the session's commands until the runtime drops them or
-//! the agent goes away.
+//! the agent goes away. Whether the agent takes a system prompt it reads from the `initialize`
+//! answer ([`takes_system_prompt`]: it advertises
+//! `agentCapabilities.sessionCapabilities.systemPrompt`) and hands to the session loop; a text
+//! the loop then gives it for the system prompt goes into the standard `systemPrompt` of both
+//! requests, as one text block in append mode.
 //!
 //! Everything the agent reports is translated by [`translate`] into the v2 values the v2 path
 //! reads, and goes through the same gate, profile, session state and permission bookkeeping. A
@@ -69,6 +73,7 @@
 //! another v1 agent gets every prompt at once.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v1;
@@ -233,11 +238,12 @@ impl ConnectTo<Agent> for V1Client {
                 tracing::debug!(profile = profile.label(), "agent profile");
                 *lock(&shared.profile) = profile;
                 if let Some(args) =
-                    restart_args(profile, opening.setup.role, opening.uninstructed, &args)
+                    restart_args(profile, opening.setup.role, opening.uninstructed(), &args)
                 {
                     opening.end(Ending::Restart(args));
                     return Ok(());
                 }
+                let takes = takes_system_prompt(&initialized);
                 let commands = opening.commands()?;
                 let v1 = V1 {
                     cx,
@@ -245,7 +251,7 @@ impl ConnectTo<Agent> for V1Client {
                     folded,
                     config,
                 };
-                let ending = drive(v1, &shared, &opening, commands, profile, &args).await?;
+                let ending = drive(v1, &shared, &opening, commands, profile, &args, takes).await?;
                 opening.end(ending);
                 Ok(())
             })
@@ -259,6 +265,45 @@ impl ConnectTo<Agent> for V1Client {
 /// known ([`crate::agent::initialize_meta`]).
 pub(crate) fn initialize_request(agent: Option<AgentKind>) -> one::InitializeRequest {
     translate_initialize(&crate::protocol::v2::initialize_request(agent))
+}
+
+/// Whether the agent that answered `initialize` with `initialized` takes a system prompt in
+/// the requests that open a session: it advertises
+/// `agentCapabilities.sessionCapabilities.systemPrompt`.
+fn takes_system_prompt(initialized: &one::InitializeResponse) -> bool {
+    let session = &initialized.agent_capabilities.session_capabilities;
+    session.system_prompt.is_some()
+}
+
+/// The standard `systemPrompt` that has the agent append `text`, as one text block, to its own
+/// instructions.
+fn appended(text: String) -> one::SystemPrompt {
+    one::SystemPrompt::new(vec![one::ContentBlock::from(text)])
+}
+
+/// The request creating a session in `cwd` with `servers`, with `system_prompt` appended to the
+/// agent's own when there is one.
+fn new_session_request(
+    cwd: PathBuf,
+    servers: Vec<one::McpServer>,
+    system_prompt: Option<String>,
+) -> one::NewSessionRequest {
+    one::NewSessionRequest::new(cwd)
+        .mcp_servers(servers)
+        .system_prompt(system_prompt.map(appended))
+}
+
+/// The request loading the session `id` in `cwd` with `servers` and `system_prompt`: an agent
+/// knows a session's MCP servers and its system prompt only from the request that opens it.
+fn load_session_request(
+    id: one::SessionId,
+    cwd: PathBuf,
+    servers: Vec<one::McpServer>,
+    system_prompt: Option<String>,
+) -> one::LoadSessionRequest {
+    one::LoadSessionRequest::new(id, cwd)
+        .mcp_servers(servers)
+        .system_prompt(system_prompt.map(appended))
 }
 
 /// The session's id as a v1 agent knows it.
@@ -303,17 +348,18 @@ impl Protocol for V1 {
             open,
             cwd,
             mcp_servers,
+            system_prompt,
         } = request;
         let servers = translate_servers(&mcp_servers);
         let (id, config, modes) = match open {
             Open::New => {
-                let request = one::NewSessionRequest::new(cwd).mcp_servers(servers);
+                let request = new_session_request(cwd, servers, system_prompt);
                 let response = self.cx.send_request(request).block_task().await?;
                 (response.session_id, response.config_options, response.modes)
             }
             Open::Load(id) => {
                 let id = one::SessionId::new(id.as_str().to_owned());
-                let request = one::LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers);
+                let request = load_session_request(id.clone(), cwd, servers, system_prompt);
                 let response = self.cx.send_request(request).block_task().await?;
                 (id, response.config_options, response.modes)
             }
@@ -473,6 +519,50 @@ mod tests {
                     .headers(vec![one::HttpHeader::new("Authorization", "Bearer abc")])
             )]
         );
+    }
+
+    #[test]
+    fn both_opening_requests_carry_the_system_prompt_as_one_appended_text() {
+        let cwd = PathBuf::from("/work");
+        let text = || Some("the session's text".to_owned());
+        let new = new_session_request(cwd.clone(), Vec::new(), text());
+        let load =
+            load_session_request(one::SessionId::new("b-1"), cwd.clone(), Vec::new(), text());
+        let expected = serde_json::json!({
+            "mode": "append",
+            "content": [{"type": "text", "text": "the session's text"}],
+        });
+        assert_eq!(
+            serde_json::to_value(&new).unwrap()["systemPrompt"],
+            expected
+        );
+        let load = serde_json::to_value(&load).unwrap();
+        assert_eq!(load["systemPrompt"], expected);
+        assert_eq!(load["sessionId"], "b-1");
+        // Without a text the requests carry no system prompt at all.
+        let new = new_session_request(cwd.clone(), Vec::new(), None);
+        let load = load_session_request(one::SessionId::new("b-1"), cwd, Vec::new(), None);
+        assert_eq!((new.system_prompt, load.system_prompt), (None, None));
+    }
+
+    #[test]
+    fn an_agent_takes_a_system_prompt_when_it_advertises_one() {
+        let answer = |session: Option<one::SessionCapabilities>| {
+            let answer = one::InitializeResponse::new(ProtocolVersion::V1);
+            match session {
+                Some(session) => answer.agent_capabilities(
+                    one::AgentCapabilities::new().session_capabilities(session),
+                ),
+                None => answer,
+            }
+        };
+        let advertised = one::SessionCapabilities::new()
+            .system_prompt(one::SessionSystemPromptCapabilities::new());
+        assert!(takes_system_prompt(&answer(Some(advertised))));
+        assert!(!takes_system_prompt(&answer(Some(
+            one::SessionCapabilities::new()
+        ))));
+        assert!(!takes_system_prompt(&answer(None)));
     }
 
     #[test]

@@ -9,13 +9,17 @@
 //! session is opened on that process.
 //!
 //! The v2 client takes the agent's profile from its `initialize` answer ([`for_agent`]) and
-//! calls its hooks, so what differs for one agent is its profile's. It creates or resumes the
-//! session with Partitur's MCP tool server registered (unless the profile says otherwise) and
-//! the `_meta` the profile opens
-//! sessions with ([`crate::agent::AgentProfile::session_meta`]), the history of a resumed
-//! session replayed from the start. Updates the profile drops ([`dropped`]) never reach the
-//! gate, and every notification of a method v2 does not define is forwarded as the v2 update its
-//! profile reads in it, if any ([`crate::agent::AgentProfile::vendor_notification`]).
+//! calls its hooks, so what differs for one agent is its profile's. It reads from the same
+//! answer whether the agent takes a system prompt ([`takes_system_prompt`]: it advertises
+//! `capabilities.session.systemPrompt`) and hands that to the session loop. It creates or
+//! resumes the session with Partitur's MCP tool server registered (unless the profile says
+//! otherwise), the `_meta` the profile opens sessions with
+//! ([`crate::agent::AgentProfile::session_meta`]) and, when the loop gives it a text for the
+//! system prompt, the standard `systemPrompt` holding that text as one text block in append
+//! mode, on `session/new` and on `session/resume` alike; the history of a resumed session is
+//! replayed from the start. Updates the profile drops ([`dropped`]) never reach the gate, and
+//! every notification of a method v2 does not define is forwarded as the v2 update its profile
+//! reads in it, if any ([`crate::agent::AgentProfile::vendor_notification`]).
 //!
 //! A session in [`ToolRole::Checker`] works in the empty `work` folder under its session's
 //! folder, which goes with the session. Without a session folder it is not opened, and its
@@ -37,7 +41,7 @@ use agent_client_protocol::v2::schema::{
     InitializeRequest, InitializeResponse, McpServer, NewSessionRequest, PromptRequest, ReplayFrom,
     ReplayFromStart, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigOption, SessionConfigOptionValue,
-    SetSessionConfigOptionRequest, UpdateSessionNotification,
+    SetSessionConfigOptionRequest, SystemPrompt, UpdateSessionNotification,
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
@@ -46,8 +50,9 @@ use tokio::sync::mpsc;
 
 use crate::agent::{AgentKind, dropped, for_agent, initialize_meta, restart_args, start_args};
 use crate::connection::{
-    Ending, Gate, Open, Opening, SessionCommand, SessionStart, Shared, ask_permission,
-    ending_event, follow, forward, forward_vendor, list_widget_tools, settle_refusal, transport,
+    Ending, Gate, Open, Opening, SessionCommand, SessionFolder, SessionStart, Shared,
+    ask_permission, ending_event, follow, forward, forward_vendor, list_widget_tools,
+    settle_refusal, transport,
 };
 use crate::permissions::{Answer, PermissionIds};
 use crate::protocol::v1::V1Client;
@@ -81,27 +86,48 @@ fn serves_widgets(response: &InitializeResponse) -> bool {
     widgets.is_some_and(|widgets| !widgets.is_null())
 }
 
-/// The request creating a session in `cwd`, with `servers` and `meta`, the profile's
+/// Whether the agent that answered `initialize` with `initialized` takes a system prompt in
+/// the requests that open a session: it advertises `capabilities.session.systemPrompt`.
+fn takes_system_prompt(initialized: &InitializeResponse) -> bool {
+    let session = initialized.capabilities.session.as_ref();
+    session.is_some_and(|session| session.system_prompt.is_some())
+}
+
+/// The standard `systemPrompt` that has the agent append `text`, as one text block, to its own
+/// instructions.
+fn appended(text: String) -> SystemPrompt {
+    SystemPrompt::new(vec![ContentBlock::from(text)])
+}
+
+/// The request creating a session in `cwd`, with `servers`, with `system_prompt` appended to
+/// the agent's own when there is one, and `meta`, the profile's
 /// [`crate::agent::AgentProfile::session_meta`].
 fn new_session_request(
     cwd: PathBuf,
     servers: Vec<McpServer>,
+    system_prompt: Option<String>,
     meta: Option<schema::Meta>,
 ) -> NewSessionRequest {
-    NewSessionRequest::new(cwd).mcp_servers(servers).meta(meta)
+    NewSessionRequest::new(cwd)
+        .mcp_servers(servers)
+        .system_prompt(system_prompt.map(appended))
+        .meta(meta)
 }
 
 /// The request resuming the session `id` in `cwd` with its history replayed from the start,
-/// with `servers`: an agent knows a session's MCP servers only from the request that opens it.
-/// It carries `meta`, the profile's [`crate::agent::AgentProfile::session_meta`].
+/// with `servers` and `system_prompt`: an agent knows a session's MCP servers and its system
+/// prompt only from the request that opens it. It carries `meta`, the profile's
+/// [`crate::agent::AgentProfile::session_meta`].
 fn resume_session_request(
     id: schema::SessionId,
     cwd: PathBuf,
     servers: Vec<McpServer>,
+    system_prompt: Option<String>,
     meta: Option<schema::Meta>,
 ) -> ResumeSessionRequest {
     ResumeSessionRequest::new(id, cwd)
         .mcp_servers(servers)
+        .system_prompt(system_prompt.map(appended))
         .meta(meta)
         .replay_from(ReplayFrom::Start(ReplayFromStart::new()))
 }
@@ -175,19 +201,20 @@ impl ConnectTo<Agent> for V2Client {
                 tracing::debug!(profile = profile.label(), "agent profile");
                 *lock(&shared.profile) = profile;
                 if let Some(args) =
-                    restart_args(profile, opening.setup.role, opening.uninstructed, &args)
+                    restart_args(profile, opening.setup.role, opening.uninstructed(), &args)
                 {
                     opening.end(Ending::Restart(args));
                     return Ok(());
                 }
                 lock(&shared.gate).widgets = serves_widgets(&initialized);
+                let takes = takes_system_prompt(&initialized);
                 let commands = opening.commands()?;
                 let v2 = V2 {
                     cx,
                     shared: Arc::clone(&shared),
                     setup: Arc::clone(&opening.setup),
                 };
-                let ending = drive(v2, &shared, &opening, commands, profile, &args).await?;
+                let ending = drive(v2, &shared, &opening, commands, profile, &args, takes).await?;
                 opening.end(ending);
                 Ok(())
             })
@@ -255,7 +282,7 @@ const CHECKER_WORK_FOLDER: &str = "work";
 /// connection when the runtime opened this one. Its permission requests take their ids from
 /// `permission_ids`. The session is opened with the tool server at `tools`, and when
 /// `uninstructed`, the backend's instructions folder not prepared, the user is told its
-/// instructions could not be written, and no folder is written for the connection: its run
+/// session folder could not be written, and no folder is written for the connection: its run
 /// folder would hold no lock, so another Partitur preparing the folder could remove it at
 /// any time.
 ///
@@ -263,7 +290,9 @@ const CHECKER_WORK_FOLDER: &str = "work";
 /// connection's own in this process's run folder (`sessions/<process id>/`,
 /// [`session_folder`]) before the adapter starts, which is named to it, and that folder is
 /// removed once the connection ended. A folder that cannot be written is
-/// logged, names nothing to the adapter, and tells the user as `uninstructed` does.
+/// logged, names nothing to the adapter, and tells the user as `uninstructed` does. What
+/// became of the folder ([`SessionFolder`]) goes to the session loop with the [`Opening`]: a
+/// backend without an instructions folder has none, and its session is told nothing.
 ///
 /// The connection starts with ACP v2; an agent that answers with v1 continues on the same
 /// process with the v1 client. When either client ends the connection with
@@ -292,15 +321,17 @@ pub(crate) async fn run_session(
         .as_deref()
         .filter(|_| !uninstructed)
         .map(|dir| session_folder(dir, session, reporter.generation()));
-    let written = match &folder {
-        Some(folder) => write_connection_folder(folder, &setup).await,
-        None => true,
+    let state = folder_state(folder.as_deref(), &setup, uninstructed).await;
+    // Only a folder that was written is named to the agent.
+    let instructions: Option<Arc<Path>> = match state {
+        SessionFolder::Written => folder.as_deref().map(Arc::from),
+        SessionFolder::Unwritten | SessionFolder::Absent => None,
     };
     // A checker works in an empty folder of its own below the session's folder, which goes
     // with it. Without the session's folder it is not opened at all.
     let mut cwd = cwd;
     if role == ToolRole::Checker {
-        let work = checker_folder(folder.as_deref().filter(|_| written)).await;
+        let work = checker_folder(instructions.as_deref()).await;
         let Some(work) = work else {
             if let Some(folder) = folder {
                 remove_connection_folder(folder).await;
@@ -313,7 +344,6 @@ pub(crate) async fn run_session(
         };
         cwd = work;
     }
-    let instructions: Option<Arc<Path>> = folder.as_deref().filter(|_| written).map(Arc::from);
     let setup = Arc::new(setup);
     let gate: Arc<Mutex<Gate>> = Arc::default();
     let v2 = Arc::new(Shared::new(
@@ -328,11 +358,11 @@ pub(crate) async fn run_session(
         cwd,
         tools,
         Arc::clone(&setup),
-        uninstructed || !written,
+        state,
         commands,
     ));
     // An agent known before it starts is started with what it would be started again with.
-    let mut args = start_args(&config, role, opening.uninstructed, &config.args)
+    let mut args = start_args(&config, role, opening.uninstructed(), &config.args)
         .unwrap_or_else(|| config.args.clone());
     let mut restarts = Restarts::default();
     let result = loop {
@@ -378,6 +408,20 @@ pub(crate) async fn run_session(
     let ended = opening.tools.redacted(&format!("{result:?}"));
     tracing::info!(%session, result = %ended, "ACP session ended");
     reporter.retire(|live| ending_event(request, session.clone(), live, result));
+}
+
+/// What became of the connection's `folder`: one that is there is written for a session opened
+/// with `setup` ([`write_connection_folder`]). Without one the backend has no instructions
+/// folder, unless `uninstructed` says that it has one which could not be prepared.
+async fn folder_state(
+    folder: Option<&Path>,
+    setup: &SessionSetup,
+    uninstructed: bool,
+) -> SessionFolder {
+    match folder {
+        Some(folder) => SessionFolder::tried(write_connection_folder(folder, setup).await),
+        None => SessionFolder::untried(uninstructed),
+    }
 }
 
 /// Writes the files of a session opened with `setup` to the connection's `folder` on a
@@ -441,11 +485,12 @@ impl Protocol for V2 {
             open,
             cwd,
             mcp_servers,
+            system_prompt,
         } = request;
+        let meta = lock(&self.shared.profile).session_meta(&self.setup);
         Ok(match open {
             Open::New => {
-                let meta = lock(&self.shared.profile).session_meta(&self.setup);
-                let request = new_session_request(cwd, mcp_servers, meta);
+                let request = new_session_request(cwd, mcp_servers, system_prompt, meta);
                 let response = self.cx.send_request(request).block_task().await?;
                 Opened {
                     id: response.session_id,
@@ -454,8 +499,8 @@ impl Protocol for V2 {
             }
             Open::Load(id) => {
                 let id = schema::SessionId::new(id.as_str().to_owned());
-                let meta = lock(&self.shared.profile).session_meta(&self.setup);
-                let request = resume_session_request(id.clone(), cwd, mcp_servers, meta);
+                let request =
+                    resume_session_request(id.clone(), cwd, mcp_servers, system_prompt, meta);
                 let response = self.cx.send_request(request).block_task().await?;
                 Opened {
                     id,
@@ -582,10 +627,10 @@ mod tests {
         let id = schema::SessionId::new("b-1");
 
         assert_eq!(
-            new_session_request(cwd.clone(), servers.clone(), None).mcp_servers,
+            new_session_request(cwd.clone(), servers.clone(), None, None).mcp_servers,
             servers
         );
-        let resume = resume_session_request(id.clone(), cwd.clone(), servers.clone(), None);
+        let resume = resume_session_request(id.clone(), cwd.clone(), servers.clone(), None, None);
         assert_eq!(resume.mcp_servers, servers);
         assert_eq!(
             resume.replay_from,
@@ -606,14 +651,60 @@ mod tests {
         };
         let expected = Claude.session_meta(&setup);
         let id = || schema::SessionId::new("b-1");
-        let new = new_session_request(cwd.clone(), Vec::new(), expected.clone());
-        let resume = resume_session_request(id(), cwd.clone(), Vec::new(), expected.clone());
+        let new = new_session_request(cwd.clone(), Vec::new(), None, expected.clone());
+        let resume = resume_session_request(id(), cwd.clone(), Vec::new(), None, expected.clone());
         assert!(expected.is_some());
         assert_eq!(new.meta, expected);
         assert_eq!(resume.meta, expected);
-        let new = new_session_request(cwd.clone(), Vec::new(), None);
-        let resume = resume_session_request(id(), cwd, Vec::new(), None);
+        let new = new_session_request(cwd.clone(), Vec::new(), None, None);
+        let resume = resume_session_request(id(), cwd, Vec::new(), None, None);
         assert_eq!((new.meta, resume.meta), (None, None));
+    }
+
+    #[test]
+    fn both_opening_requests_carry_the_system_prompt_as_one_appended_text() {
+        let cwd = PathBuf::from("/work");
+        let id = || schema::SessionId::new("b-1");
+        let text = || Some("the session's text".to_owned());
+        let new = new_session_request(cwd.clone(), Vec::new(), text(), None);
+        let resume = resume_session_request(id(), cwd.clone(), Vec::new(), text(), None);
+        let expected = serde_json::json!({
+            "mode": "append",
+            "content": [{"type": "text", "text": "the session's text"}],
+        });
+        assert_eq!(
+            serde_json::to_value(&new).unwrap()["systemPrompt"],
+            expected
+        );
+        assert_eq!(
+            serde_json::to_value(&resume).unwrap()["systemPrompt"],
+            expected
+        );
+        // Without a text the requests carry no system prompt at all.
+        let new = new_session_request(cwd.clone(), Vec::new(), None, None);
+        let resume = resume_session_request(id(), cwd, Vec::new(), None, None);
+        assert_eq!((new.system_prompt, resume.system_prompt), (None, None));
+    }
+
+    #[test]
+    fn an_agent_takes_a_system_prompt_when_it_advertises_one() {
+        let answer = |session: Option<schema::SessionCapabilities>| {
+            let answer =
+                InitializeResponse::new(ProtocolVersion::V2, Implementation::new("a", "1"));
+            match session {
+                Some(session) => {
+                    answer.capabilities(schema::AgentCapabilities::new().session(session))
+                }
+                None => answer,
+            }
+        };
+        let advertised = schema::SessionCapabilities::new()
+            .system_prompt(schema::SessionSystemPromptCapabilities::new());
+        assert!(takes_system_prompt(&answer(Some(advertised))));
+        assert!(!takes_system_prompt(&answer(Some(
+            schema::SessionCapabilities::new()
+        ))));
+        assert!(!takes_system_prompt(&answer(None)));
     }
 
     #[test]

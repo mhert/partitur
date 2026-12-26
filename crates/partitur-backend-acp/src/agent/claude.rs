@@ -7,19 +7,21 @@
 //! - [`AgentProfile::process_env`]: the process starts with [`THINKING_DISPLAY_VAR`] set
 //!   from the configured [`crate::runtime::ThinkingDisplay`], which tells the adapter how to
 //!   report reasoning.
-//! - [`AgentProfile::session_meta`]: every `session/new` and `session/resume` carries the
-//!   `_meta` that appends the session's system-prompt text, the instructions of its
-//!   [`SessionSetup`], to the adapter's own system prompt, `systemPrompt.append`. It must be an
-//!   object with `append`: a plain string would replace the whole prompt. The adapter keeps nothing between processes, so
-//!   every opening request sends it. An orchestrator's also carries
-//!   `_meta.claudeCode.options.env` with [`MAINTAIN_WORKING_DIR_VAR`] set, which the adapter
-//!   hands to Claude Code's process: its Bash goes back to the session's folder after each
-//!   command, so a `cd` never carries over to the next command, which the allowlist or the
-//!   checker judged for that folder.
+//! - [`AgentProfile::session_meta`]: the `session/new` and `session/resume` of an orchestrator
+//!   carry `_meta.claudeCode.options.env` with [`MAINTAIN_WORKING_DIR_VAR`] set, which the
+//!   adapter hands to Claude Code's process: its Bash goes back to the session's folder after
+//!   each command, so a `cd` never carries over to the next command, which the allowlist or the
+//!   checker judged for that folder. The adapter keeps nothing between processes, so every
+//!   opening request sends it.
 //!   A session in [`ToolRole::Checker`] gets instead `_meta.claudeCode.options` with no built-in
 //!   tools, no setting sources, strict MCP configuration, no session file kept
 //!   (`persistSession: false`) and the account's claude.ai connector servers switched off
-//!   (`ENABLE_CLAUDEAI_MCP_SERVERS=false`), and no system prompt.
+//!   (`ENABLE_CLAUDEAI_MCP_SERVERS=false`). A plain session and a child get no `_meta`. The
+//!   session's text is not in it: it goes in the standard `systemPrompt` of those requests,
+//!   which the adapter advertises ([`crate::delivery`]).
+//! - [`AgentProfile::shows_server_instructions`]: Claude Code shows its model the instructions
+//!   a tool server sends, so it reads Partitur's tool guide there and its text is the system
+//!   text alone.
 //! - [`AgentProfile::checks_commands`]: Claude Code is the one agent that can be opened as a
 //!   command checker.
 //! - [`AgentProfile::full_command_line`]: the `command` of its Bash call is the whole command
@@ -79,38 +81,34 @@ impl AgentProfile for Claude {
     }
 
     fn session_meta(&self, setup: &SessionSetup) -> Option<two::Meta> {
-        if setup.role == ToolRole::Checker {
+        let options = match setup.role {
             // No built-in tool, no user, project or local settings, no MCP server beyond the
             // ones named in the request (strict) and none from the account's claude.ai
             // connectors: the checker reads untrusted text and can do nothing. Claude Code
             // keeps no session file of it either.
-            return Some(two::Meta::from_iter([(
-                "claudeCode".to_owned(),
-                serde_json::json!({ "options": {
-                    "tools": [],
-                    "settingSources": [],
-                    "strictMcpConfig": true,
-                    "persistSession": false,
-                    "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" },
-                } }),
-            )]));
-        }
-        let mut meta = two::Meta::from_iter([(
-            "systemPrompt".to_owned(),
-            serde_json::json!({ "append": setup.instructions }),
-        )]);
-        if setup.role == ToolRole::Orchestrator {
+            ToolRole::Checker => serde_json::json!({
+                "tools": [],
+                "settingSources": [],
+                "strictMcpConfig": true,
+                "persistSession": false,
+                "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" },
+            }),
             // Claude Code's Bash keeps its folder between commands: a `cd` into a folder the
             // orchestrator may write would make the next allowlisted `git status` run the
             // configuration of a repository planted there. Back to its folder after each one.
-            meta.insert(
-                CLAUDE_META.to_owned(),
-                serde_json::json!({ "options": {
-                    "env": { MAINTAIN_WORKING_DIR_VAR: "1" },
-                } }),
-            );
-        }
-        Some(meta)
+            ToolRole::Orchestrator => serde_json::json!({
+                "env": { MAINTAIN_WORKING_DIR_VAR: "1" },
+            }),
+            ToolRole::Plain | ToolRole::Child => return None,
+        };
+        Some(two::Meta::from_iter([(
+            CLAUDE_META.to_owned(),
+            serde_json::json!({ "options": options }),
+        )]))
+    }
+
+    fn shows_server_instructions(&self) -> bool {
+        true
     }
 
     fn adapt_update(&self, update: two::SessionUpdate) -> two::SessionUpdate {

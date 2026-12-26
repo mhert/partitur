@@ -4,13 +4,12 @@
 //! [`Antigravity`] is the [`AgentProfile`] of an agent whose name in its `initialize` answer
 //! contains `antigravity`, whatever its case ([`crate::agent::for_agent`]; the answer is
 //! expected to name it `Antigravity ACP Server`). Antigravity CLI reads no memory file Partitur
-//! can point it at and takes no `_meta` for instructions, and it offers no mode over ACP. So
-//! what it gets is text, and what keeps its orchestrator from acting is its own plan mode. The
-//! hooks it overrides are these:
+//! can point it at, and it offers no mode over ACP. So it gets the session's text as any agent
+//! without Partitur's file does ([`crate::delivery`]): in the standard `systemPrompt` when its
+//! `initialize` answer advertises that, else ahead of the first prompt of each session it
+//! creates, and ahead of none of a session it loads, whose history already holds it. And what
+//! keeps its orchestrator from acting is its own plan mode. The hooks it overrides are these:
 //!
-//! - [`AgentProfile::prompt_preamble`]: the session's instructions
-//!   ([`partitur_core::SessionSetup::instructions`]) are put ahead of the first prompt of each
-//!   session it creates, and ahead of none of a session it loads, whose history already holds them.
 //! - [`AgentProfile::orchestrator_restart_args`]: an orchestrator's agent is started again with
 //!   `--mode plan` in place of any other `--mode`, so that it cannot edit files or run
 //!   commands; it is not restarted when the last mode its arguments select is `plan`. Were `--mode` not
@@ -40,12 +39,12 @@
 //! - That the arguments `--process-per-session` and `--mode plan` exist as named, and that
 //!   `--process-per-session` is what lets Partitur's HTTP tool server reach it.
 //! - That a plan mode keeps the agent from editing files and running commands.
-//! - That the instructions put into the first prompt are kept when the agent compacts its
-//!   history, and that the titles of its MCP tool calls are the ones [`antigravity_tool_name`]
-//!   reads.
+//! - Whether its `initialize` answer advertises the system prompt capability, that a text put
+//!   ahead of the first prompt is kept when the agent compacts its history, and that the titles
+//!   of its MCP tool calls are the ones [`antigravity_tool_name`] reads.
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::{SessionSetup, TOOL_SERVER};
+use partitur_core::TOOL_SERVER;
 
 use super::{AgentProfile, last_selection, partiturs_tool_names, without_flag};
 
@@ -70,10 +69,6 @@ impl AgentProfile for Antigravity {
 
     fn matches_name(&self, name: &str) -> bool {
         name.to_ascii_lowercase().contains(NAME)
-    }
-
-    fn prompt_preamble(&self, setup: &SessionSetup) -> Option<String> {
-        Some(setup.instructions.clone())
     }
 
     fn orchestrator_restart_args(&self, args: &[String]) -> Option<Vec<String>> {

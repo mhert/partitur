@@ -29,10 +29,8 @@
 //! than to be shown, such as Gemini CLI's `[MODE_UPDATE]` message, is dropped by
 //! [`AgentProfile::drops_update`] before the profile adapts any update.
 //!
-//! Two hooks serve an agent that takes no `_meta` for its instructions or needs a flag:
-//! [`AgentProfile::prompt_preamble`] is text put ahead of the first prompt of a session the
-//! agent creates, and [`AgentProfile::args_notice`] a notice about the arguments the agent was
-//! started with.
+//! One hook serves an agent that needs a flag: [`AgentProfile::args_notice`] is a notice about
+//! the arguments the agent was started with.
 //!
 //! Both protocol clients hand every notification they have no typed handler for, whatever its
 //! method, to [`AgentProfile::vendor_notification`], so the protocol code names no agent's
@@ -54,12 +52,14 @@
 //! command it runs, does inherit opencode's `OPENCODE_CONFIG_CONTENT` with the session's
 //! tools token and Gemini CLI's `GEMINI_CLI_SYSTEM_SETTINGS_PATH`.
 //!
-//! A session's system-prompt text comes from the core, in its [`SessionSetup`]. An agent that
-//! takes it in the requests opening the session gets it there
-//! ([`AgentProfile::session_meta`]); one that reads it from a file gets the folder the runtime
-//! wrote it to for the session's connection ([`ProcessStart::instructions`]), named in its
-//! process environment; one that takes neither gets it ahead of its first prompt
-//! ([`AgentProfile::prompt_preamble`]).
+//! A session's text comes from the core: the system text in its [`SessionSetup`] and its role's
+//! tool guide. Which channel carries it is one rule's to say ([`crate::delivery`]), and a
+//! profile answers two questions for it. [`AgentProfile::reads_instructions_file`] says the
+//! agent reads the file the runtime wrote for the session's connection, whose folder
+//! ([`ProcessStart::instructions`]) its process environment names.
+//! [`AgentProfile::shows_server_instructions`] says the agent shows its model what a tool
+//! server sends as its instructions, where Partitur's sends the guide, so that the agent's text
+//! is the system text alone. [`AgentProfile::session_meta`] carries no text.
 
 pub(crate) mod antigravity;
 pub(crate) mod claude;
@@ -247,9 +247,24 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
     }
 
     /// The `_meta` of `session/new` and `session/resume` for a session opened with `setup`
-    /// (Claude's `systemPrompt.append` with the setup's instructions).
+    /// (Claude's `claudeCode.options` for an orchestrator and for a command checker).
     fn session_meta(&self, _setup: &SessionSetup) -> Option<two::Meta> {
         None
+    }
+
+    /// Whether the agent reads Partitur's instructions file from the folder its process
+    /// environment names ([`ProcessStart::instructions`]), so that a written folder brings it
+    /// the session's text and nothing else is sent. GitHub Copilot CLI, opencode and Gemini CLI
+    /// do.
+    fn reads_instructions_file(&self) -> bool {
+        false
+    }
+
+    /// Whether the agent shows its model the instructions a tool server sends in its
+    /// `initialize` answer, where Partitur's sends the tool guide, so that the session's text
+    /// is sent without the guide. Only Claude Code is known to.
+    fn shows_server_instructions(&self) -> bool {
+        false
     }
 
     /// Whether the update is the agent's own bookkeeping rather than anything to show, and is
@@ -310,12 +325,6 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
     /// `None` when `args` already keep it from them, or when this agent needs nothing beyond
     /// [`AgentProfile::orchestrator_restart_args`].
     fn uninstructed_orchestrator_args(&self, _args: &[String]) -> Option<Vec<String>> {
-        None
-    }
-
-    /// The instructions of a session opened with `setup`, if this agent gets them as text ahead
-    /// of the first prompt of a session it creates, as it has no `_meta` to take them in.
-    fn prompt_preamble(&self, _setup: &SessionSetup) -> Option<String> {
         None
     }
 

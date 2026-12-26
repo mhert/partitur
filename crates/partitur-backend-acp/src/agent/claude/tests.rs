@@ -41,27 +41,26 @@ fn claude_is_chosen_by_its_adapters_name() {
 }
 
 #[test]
-fn session_meta_appends_the_sessions_instructions() {
-    let setup = SessionSetup {
-        role: partitur_core::ToolRole::Child,
-        instructions: "X".into(),
-    };
-    let meta = Claude.session_meta(&setup).unwrap();
-    assert_eq!(meta["systemPrompt"], json!({"append": "X"}));
-    assert_eq!(meta.len(), 1);
+fn a_plain_session_and_a_child_get_no_session_meta() {
+    for role in [ToolRole::Plain, ToolRole::Child] {
+        let setup = SessionSetup {
+            role,
+            instructions: "X".into(),
+        };
+        assert_eq!(Claude.session_meta(&setup), None, "{role:?}");
+    }
 }
 
 #[test]
 fn an_orchestrators_bash_goes_back_to_its_folder_after_every_command() {
     let setup = SessionSetup {
-        role: partitur_core::ToolRole::Orchestrator,
+        role: ToolRole::Orchestrator,
         instructions: "X".into(),
     };
     let meta = Claude.session_meta(&setup).unwrap();
     assert_eq!(
         serde_json::Value::Object(meta),
         json!({
-            "systemPrompt": {"append": "X"},
             "claudeCode": {"options": {
                 "env": {"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"},
             }},
@@ -70,15 +69,8 @@ fn an_orchestrators_bash_goes_back_to_its_folder_after_every_command() {
 }
 
 #[test]
-fn a_plain_session_keeps_its_bash_folder() {
-    let setup = SessionSetup::for_role(partitur_core::ToolRole::Plain);
-    let meta = Claude.session_meta(&setup).unwrap();
-    assert!(!meta.contains_key("claudeCode"));
-}
-
-#[test]
 fn a_checker_session_is_opened_without_tools_or_settings() {
-    let setup = SessionSetup::for_role(partitur_core::ToolRole::Checker);
+    let setup = SessionSetup::for_role(ToolRole::Checker);
     let meta = Claude.session_meta(&setup).unwrap();
     assert_eq!(
         serde_json::Value::Object(meta),
@@ -93,6 +85,24 @@ fn a_checker_session_is_opened_without_tools_or_settings() {
 }
 
 #[test]
+fn no_sessions_meta_holds_its_text() {
+    for role in [
+        ToolRole::Plain,
+        ToolRole::Orchestrator,
+        ToolRole::Child,
+        ToolRole::Checker,
+    ] {
+        let setup = SessionSetup {
+            role,
+            instructions: "the session's text".into(),
+        };
+        let meta = serde_json::Value::Object(Claude.session_meta(&setup).unwrap_or_default());
+        assert!(meta.get("systemPrompt").is_none(), "{role:?}");
+        assert!(!meta.to_string().contains("the session's text"), "{role:?}");
+    }
+}
+
+#[test]
 fn only_claude_checks_commands() {
     assert!(Claude.checks_commands());
     assert!(!Generic.checks_commands());
@@ -100,7 +110,7 @@ fn only_claude_checks_commands() {
 
 #[test]
 fn generic_sends_no_session_meta() {
-    let setup = SessionSetup::for_role(partitur_core::ToolRole::Orchestrator);
+    let setup = SessionSetup::for_role(ToolRole::Orchestrator);
     assert!(Generic.session_meta(&setup).is_none());
 }
 

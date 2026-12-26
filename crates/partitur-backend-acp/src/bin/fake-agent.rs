@@ -114,9 +114,11 @@
 //!   asked to initialize, so a test sees how often the agent was started, and with which
 //!   arguments.
 //! - `records-opening`: like `happy`, but on `session/new` and `session/resume` it appends the
-//!   method to the file `PARTITUR_FAKE_LOG` names and, when the request's
-//!   `_meta.systemPrompt.append` is a string, `systemPrompt.append` and that string as JSON
-//!   after it, so a test sees which tool instructions the session was opened with.
+//!   method to the file `PARTITUR_FAKE_LOG` names, then `cwd` with the request's folder,
+//!   `mcpServers` with the number of its servers, `claudeCode.options` with the options its
+//!   `_meta` sets for Claude Code, sorted by key and as JSON, when it sets any, and, when the
+//!   request carries a standard `systemPrompt`, `systemPrompt`, its mode and the texts of its
+//!   content blocks as a JSON array, so a test sees what the session was opened with.
 //! - `answers-late`: a turn streams `AgentMessageChunk("working…")`, ends with `idle` and
 //!   `end_turn` a moment later, and only then answers the prompt, the way GitHub Copilot CLI
 //!   answers a prompt only once its session is idle.
@@ -128,7 +130,10 @@
 //! so a test sees which extension requests the agent received. When `PARTITUR_FAKE_AGENT_NAME`
 //! is set, every script gives its value as the agent's name in the `initialize` answer
 //! instead of [`CLAUDE_ADAPTER_NAME`], the name of Claude Code's adapter, so a test sees what
-//! an agent named `Copilot`, or one Partitur has no profile for, gets over v2.
+//! an agent named `Copilot`, or one Partitur has no profile for, gets over v2. Every script
+//! advertises in its `initialize` answer that it takes a system prompt in the requests that
+//! open a session (`capabilities.session.systemPrompt`), as Claude Code's adapter does, unless
+//! `PARTITUR_FAKE_SYSTEM_PROMPT` is `off`, as an adapter older than that capability.
 
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -144,9 +149,9 @@ use agent_client_protocol::v2::schema::{
     RequestPermissionSubject, RequiresActionStateUpdate, ResumeSessionRequest,
     ResumeSessionResponse, RunningStateUpdate, SessionCapabilities, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOption, SessionConfigValueId, SessionId,
-    SessionUpdate, SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StateUpdate,
-    StopReason, ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolKind,
-    UpdateSessionNotification, UsageUpdate, UserMessage,
+    SessionSystemPromptCapabilities, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StateUpdate, StopReason, SystemPrompt, ToolCallContent,
+    ToolCallStatus, ToolCallUpdate, ToolKind, UpdateSessionNotification, UsageUpdate, UserMessage,
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, UntypedMessage};
@@ -156,7 +161,10 @@ use tokio::sync::Notify;
 #[path = "fake/common.rs"]
 mod common;
 
-use common::{McpClient, Tools, agent_name, invalid_params, log_method, stdio, tool_title};
+use common::{
+    McpClient, Tools, advertises_system_prompt, agent_name, invalid_params, log_method,
+    log_system_prompt, stdio, tool_title,
+};
 
 /// The name the agent gives itself unless `PARTITUR_FAKE_AGENT_NAME` names another: that of
 /// Claude Code's ACP adapter.
@@ -406,6 +414,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         request.cwd.as_ref(),
                         request.mcp_servers.len(),
                         request.meta.as_ref(),
+                        request.system_prompt.as_ref(),
                     );
                 }
                 let id = SessionId::new(session_id(script));
@@ -428,6 +437,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         request.cwd.as_ref(),
                         request.mcp_servers.len(),
                         request.meta.as_ref(),
+                        request.system_prompt.as_ref(),
                     );
                 }
                 resume(&cx, script, &request, responder)
@@ -476,13 +486,15 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
 }
 
 /// Logs the opening `method`, then `cwd <folder>`, `mcpServers <count>`, and, when its `meta`
-/// sets `claudeCode.options`, `claudeCode.options <json>` and, when it appends to the system
-/// prompt, `systemPrompt.append` with the appended text as JSON, each on one line.
+/// sets `claudeCode.options`, `claudeCode.options <json>` and, when the request carries a
+/// standard `system_prompt`, `systemPrompt <mode> <texts>` ([`log_system_prompt`]), each on
+/// one line.
 fn record_opening(
     method: &str,
     cwd: &std::path::Path,
     servers: usize,
     meta: Option<&serde_json::Map<String, Value>>,
+    system_prompt: Option<&SystemPrompt>,
 ) {
     log_method(method);
     log_method(&format!("cwd {}", cwd.display()));
@@ -493,26 +505,26 @@ fn record_opening(
             options.as_object().into_iter().flatten().collect();
         log_method(&format!("claudeCode.options {}", json!(sorted)));
     }
-    let append = meta.and_then(|meta| {
-        let append = meta.get("systemPrompt")?.get("append")?;
-        append.as_str()
-    });
-    if let Some(append) = append {
-        log_method(&format!("systemPrompt.append {}", json!(append)));
-    }
+    log_system_prompt(system_prompt);
 }
 
-/// The answer to `initialize`: the agent's name, and the widgets under the `widgets` scripts.
-/// Under `records-args` the request is logged.
+/// The answer to `initialize`: the agent's name, that it takes a system prompt in the requests
+/// that open a session unless `PARTITUR_FAKE_SYSTEM_PROMPT` is `off`, and the widgets under the
+/// `widgets` scripts. Under `records-args` the request is logged.
 fn initialized(script: Script, request: &InitializeRequest) -> InitializeResponse {
     if script == Script::RecordsArgs {
         log_method("initialize");
     }
+    let session = if advertises_system_prompt(true) {
+        SessionCapabilities::new().system_prompt(SessionSystemPromptCapabilities::new())
+    } else {
+        SessionCapabilities::new()
+    };
     let response = InitializeResponse::new(
         request.protocol_version,
         Implementation::new(agent_name(CLAUDE_ADAPTER_NAME), env!("CARGO_PKG_VERSION")),
     )
-    .capabilities(AgentCapabilities::new().session(SessionCapabilities::new()));
+    .capabilities(AgentCapabilities::new().session(session));
     if script.serves_widgets() {
         response.meta(meta("partitur", json!({"widgets": 1})))
     } else {

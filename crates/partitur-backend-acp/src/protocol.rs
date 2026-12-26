@@ -28,11 +28,13 @@
 //! agent's, or at once when the agent's turn already ended; then it cancels the agent's turn.
 //! Any other agent gets every prompt at once.
 //!
-//! An agent whose profile has a [`AgentProfile::prompt_preamble`] for the session's setup gets it
-//! as its own text block ahead of the first prompt actually sent on a session created, not
-//! loaded, here; a held prompt carries it only if it is the first one sent. Right after the
-//! session is reported, the profile's [`AgentProfile::args_notice`] for the arguments the agent
-//! was started with is reported as a notice.
+//! How the session's text reaches the agent is one rule's to say ([`delivery`]), which the loop
+//! asks once and only acts on. A text for the system prompt goes into the request that opens
+//! the session ([`OpenSession::system_prompt`]), whether it creates or resumes it. A text for
+//! the first prompt goes out as its own text block ahead of the first prompt actually sent; a
+//! held prompt carries it only if it is the first one sent. Otherwise nothing is sent. Right
+//! after the session is reported, the profile's [`AgentProfile::args_notice`] for the arguments
+//! the agent was started with is reported as a notice.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -50,6 +52,7 @@ use crate::connection::{
     notice_if_uninstructed, notice_unless_asking, open_gate, opened, respond_permission,
     settle_refusal,
 };
+use crate::delivery::{Delivery, delivery};
 use crate::map::map_prompt;
 use crate::permissions::Answer;
 use crate::runtime::{Reporter, lock};
@@ -58,7 +61,7 @@ pub(crate) mod v1;
 pub(crate) mod v2;
 
 /// What opening a session asks of the agent: to create or to resume it, in a folder, with
-/// MCP servers.
+/// MCP servers and, for an agent that takes one, a system prompt.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct OpenSession {
     /// Whether to create or resume.
@@ -67,6 +70,9 @@ pub(crate) struct OpenSession {
     pub(crate) cwd: PathBuf,
     /// The MCP servers the session is opened with.
     pub(crate) mcp_servers: Vec<McpServer>,
+    /// The text the agent appends to its own system prompt, as one text block of the request's
+    /// standard `systemPrompt`; `None` sends no `systemPrompt`.
+    pub(crate) system_prompt: Option<String>,
 }
 
 /// What the agent answered to opening a session, in v2 values.
@@ -161,8 +167,10 @@ pub(crate) fn mcp_servers(tools: &ToolEndpoint, place: TokenPlace) -> Vec<McpSer
 }
 
 /// The connection's main task, once the agent with `profile` answered `initialize`: opens the
-/// session as `opening` says, with its tool server registered if the profile says so, keeps it
-/// asking as the profile says, reports it, then runs its commands.
+/// session as `opening` says, with its tool server registered if the profile says so and its
+/// text where [`delivery`] says, keeps it asking as the profile says, reports it, then runs its
+/// commands. `takes_system_prompt` says the agent's `initialize` answer advertised the system
+/// prompt capability.
 ///
 /// # Errors
 ///
@@ -174,6 +182,7 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
     mut commands: mpsc::UnboundedReceiver<SessionCommand>,
     profile: &dyn AgentProfile,
     args: &[String],
+    takes_system_prompt: bool,
 ) -> Result<Ending, agent_client_protocol::Error> {
     let open = opening.open.clone();
     let role = opening.setup.role;
@@ -186,10 +195,18 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
     } else {
         Vec::new()
     };
+    let folder = opening.folder;
+    let sent = delivery(profile, folder, takes_system_prompt, &open, &opening.setup);
+    let (system_prompt, preamble) = match sent {
+        Delivery::SystemPrompt(text) => (Some(text), None),
+        Delivery::FirstPrompt(text) => (None, Some(text)),
+        Delivery::File | Delivery::Nothing => (None, None),
+    };
     let request = OpenSession {
         open: open.clone(),
         cwd: opening.cwd.clone(),
         mcp_servers: servers,
+        system_prompt,
     };
     let Opened { id, config } = protocol.open(request).await?;
     // Notifications that arrive between the response and this point are dropped as not yet
@@ -212,16 +229,12 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
     if !ensured {
         notice_unless_asking(&shared.reporter, &settings);
     }
-    notice_if_uninstructed(&shared.reporter, opening.uninstructed);
+    notice_if_uninstructed(&shared.reporter, opening.uninstructed());
     if let Some(notice) = profile.args_notice(args) {
         shared
             .reporter
             .update(AgentUpdate::Notice(notice.to_owned()));
     }
-    let preamble = match opening.open {
-        Open::New => profile.prompt_preamble(&opening.setup),
-        Open::Load(_) => None,
-    };
     let prompter = Prompter {
         protocol,
         gate: Arc::clone(&shared.gate),
@@ -360,14 +373,16 @@ mod tests {
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
     use partitur_core::{
         AgentUpdate, BackendEvent, BackendSessionId, ConfigId, ConfigValueId, PermissionId,
-        PromptContent, SessionId, StopReason,
+        PromptContent, SessionId, SessionSetup, StopReason,
     };
 
     use super::*;
     use crate::agent::copilot::Copilot;
+    use crate::agent::gemini::Gemini;
     use crate::agent::generic::Generic;
     use crate::agent::opencode::OpenCode;
-    use crate::connection::{NO_DEFAULT_MODE_NOTICE, UNINSTRUCTED_NOTICE};
+    use crate::connection::{NO_DEFAULT_MODE_NOTICE, SessionFolder, UNINSTRUCTED_NOTICE};
+    use crate::delivery::session_text;
     use crate::map::map_config_options;
     use crate::runtime::Connections;
 
@@ -594,13 +609,14 @@ mod tests {
         )]
     }
 
-    /// Runs [`drive`] over `protocol` for a session opened as `opening`, on `profile`, on the
-    /// commands `commands`, then the tasks it spawned; gives how it ended and what it reported.
+    /// Runs [`drive`] over `protocol` for a session opened as `opening`, on `profile`, which
+    /// takes a system prompt when `takes_system_prompt`, on the commands `commands`, then the
+    /// tasks it spawned; gives how it ended and what it reported.
     fn run(
         protocol: &Recording,
         opening: &Opening,
         profile: &dyn AgentProfile,
-        args: &[String],
+        takes_system_prompt: bool,
         commands: mpsc::UnboundedReceiver<SessionCommand>,
     ) -> (Result<Ending, Error>, Vec<BackendEvent>, SessionId) {
         let (_connections, reporter, mut inbox) = reporter();
@@ -615,7 +631,8 @@ mod tests {
             opening,
             commands,
             profile,
-            args,
+            &[],
+            takes_system_prompt,
         ));
         for task in protocol.tasks() {
             runtime.block_on(task).unwrap();
@@ -629,7 +646,7 @@ mod tests {
             config: asking_config(),
             ..Recording::default()
         };
-        let opening = Opening::for_test(Open::New, "http://tools", true);
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Unwritten);
         let (commands, inbox) = mpsc::unbounded_channel();
         let model = (ConfigId::new("model"), ConfigValueId::new("opus"));
         commands
@@ -650,7 +667,7 @@ mod tests {
             })
             .unwrap();
         drop(commands);
-        let (ending, events, session) = run(&protocol, &opening, &Generic, &[], inbox);
+        let (ending, events, session) = run(&protocol, &opening, &Generic, true, inbox);
         assert_eq!(ending.unwrap(), Ending::Closed);
         let id = schema::SessionId::new(ID);
         assert_eq!(
@@ -660,6 +677,7 @@ mod tests {
                     open: Open::New,
                     cwd: PathBuf::from("/work"),
                     mcp_servers: mcp_servers(&opening.tools, TokenPlace::Url),
+                    system_prompt: Some(text()),
                 }),
                 Sent::Config("mode".to_owned(), "default".to_owned()),
                 Sent::Config("model".to_owned(), "opus".to_owned()),
@@ -691,14 +709,14 @@ mod tests {
     #[test]
     fn drive_holds_prompts_as_the_profile_says() {
         let protocol = Recording::default();
-        let opening = Opening::for_test(Open::New, "http://tools", false);
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Written);
         let (commands, inbox) = mpsc::unbounded_channel();
         for text in ["a", "b"] {
             let prompt = vec![PromptContent::Text(text.to_owned())];
             commands.send(SessionCommand::Prompt(prompt)).unwrap();
         }
         drop(commands);
-        let (ending, events, session) = run(&protocol, &opening, &Copilot, &[], inbox);
+        let (ending, events, session) = run(&protocol, &opening, &Copilot, false, inbox);
         assert_eq!(ending.unwrap(), Ending::Closed);
         let prompts: Vec<Sent> = protocol
             .sent()
@@ -719,17 +737,19 @@ mod tests {
             config: asking_config(),
             ..Recording::default()
         };
-        let opening = Opening::for_test(Open::New, "http://tools", false);
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Written);
         let (commands, inbox) = mpsc::unbounded_channel();
         drop(commands);
-        let (ending, events, session) = run(&protocol, &opening, &OpenCode, &[], inbox);
+        let (ending, events, session) = run(&protocol, &opening, &OpenCode, true, inbox);
         assert_eq!(ending.unwrap(), Ending::Closed);
+        // Its file carries the session's text, so the request carries none.
         assert_eq!(
             protocol.sent(),
             [Sent::Open(OpenSession {
                 open: Open::New,
                 cwd: PathBuf::from("/work"),
                 mcp_servers: Vec::new(),
+                system_prompt: None,
             })]
         );
         // Only the session's report: no option switched, no notice.
@@ -747,31 +767,29 @@ mod tests {
     #[test]
     fn a_profile_that_ensures_asking_gets_no_notice_without_options() {
         let protocol = Recording::default();
-        let opening = Opening::for_test(Open::New, "http://tools", false);
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Written);
         let (commands, inbox) = mpsc::unbounded_channel();
         drop(commands);
-        let (_ending, events, _session) = run(&protocol, &opening, &OpenCode, &[], inbox);
+        let (_ending, events, _session) = run(&protocol, &opening, &OpenCode, false, inbox);
         // The session's report alone, with no notice after it.
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0], BackendEvent::SessionCreated { .. }));
     }
 
-    /// A profile with a preamble, an arguments notice, and prompts held when `hold`.
-    struct Prefaced {
+    /// The profile of an agent Partitur does not know, which neither reads the instructions
+    /// file nor shows a server's instructions, with an arguments notice, and its prompts held
+    /// when `hold`.
+    struct Unknown {
         hold: bool,
     }
 
-    impl AgentProfile for Prefaced {
+    impl AgentProfile for Unknown {
         fn label(&self) -> &'static str {
-            "prefaced"
+            "unknown"
         }
 
         fn holds_prompts(&self) -> bool {
             self.hold
-        }
-
-        fn prompt_preamble(&self, _setup: &partitur_core::SessionSetup) -> Option<String> {
-            Some("P".to_owned())
         }
 
         fn args_notice(&self, args: &[String]) -> Option<&'static str> {
@@ -779,71 +797,119 @@ mod tests {
         }
     }
 
-    /// The prompts [`drive`] sent for `open`, on `profile`, after prompts `a` and `b`.
-    fn prompts_sent(
-        open: Open,
+    /// The text of the plain session [`Opening::for_test`] opens, with its tool guide.
+    fn text() -> String {
+        session_text(&SessionSetup::for_role(ToolRole::Plain), true)
+    }
+
+    /// What [`drive`] asked of the protocol for the session `opening` opens, on `profile`,
+    /// which takes a system prompt when `takes_system_prompt`, after prompts `a` and `b`, each
+    /// answered once it went out; and what it reported.
+    fn driven(
+        opening: &Opening,
         profile: &dyn AgentProfile,
-    ) -> (Vec<Vec<ContentBlock>>, Vec<BackendEvent>) {
+        takes_system_prompt: bool,
+    ) -> (Vec<Sent>, Vec<BackendEvent>) {
         let protocol = Recording::default();
-        let opening = Opening::for_test(open, "http://tools", false);
         let (commands, inbox) = mpsc::unbounded_channel();
         for text in ["a", "b"] {
             let prompt = vec![PromptContent::Text(text.to_owned())];
             commands.send(SessionCommand::Prompt(prompt)).unwrap();
         }
         drop(commands);
-        let (_ending, events, _session) = run(&protocol, &opening, profile, &[], inbox);
-        let mut sent = Vec::new();
-        for _ in 0..2 {
-            let prompts: Vec<_> = protocol
-                .sent()
-                .into_iter()
-                .filter_map(|sent| match sent {
-                    Sent::Prompt(prompt) => Some(prompt),
-                    _ => None,
-                })
-                .collect();
-            sent = prompts;
-            protocol.answer();
+        let (_ending, events, _session) =
+            run(&protocol, opening, profile, takes_system_prompt, inbox);
+        // A held prompt goes out once the one before is answered.
+        protocol.answer();
+        protocol.answer();
+        (protocol.sent(), events)
+    }
+
+    /// The prompts among `sent`, oldest first.
+    fn prompts_of(sent: &[Sent]) -> Vec<Vec<ContentBlock>> {
+        sent.iter()
+            .filter_map(|sent| match sent {
+                Sent::Prompt(prompt) => Some(prompt.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The system prompt the session among `sent` was opened with.
+    fn system_prompt_of(sent: &[Sent]) -> Option<String> {
+        sent.iter().find_map(|sent| match sent {
+            Sent::Open(request) => request.system_prompt.clone(),
+            _ => None,
+        })
+    }
+
+    /// An opening that loads a session.
+    fn load() -> Open {
+        Open::Load(BackendSessionId::new(ID))
+    }
+
+    #[test]
+    fn a_created_sessions_first_prompt_carries_the_text_when_no_system_prompt_is_taken() {
+        assert_eq!(Unknown { hold: false }.label(), "unknown");
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Absent);
+        let (sent, _events) = driven(&opening, &Unknown { hold: false }, false);
+        assert_eq!(system_prompt_of(&sent), None);
+        assert_eq!(
+            prompts_of(&sent),
+            [
+                vec![ContentBlock::from(text()), ContentBlock::from("a")],
+                said("b")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loaded_session_gets_no_text_when_no_system_prompt_is_taken() {
+        let opening = Opening::for_test(load(), "http://tools", SessionFolder::Absent);
+        let (sent, _events) = driven(&opening, &Unknown { hold: false }, false);
+        assert_eq!(system_prompt_of(&sent), None);
+        assert_eq!(prompts_of(&sent), [said("a"), said("b")]);
+    }
+
+    #[test]
+    fn held_prompts_carry_the_text_only_once() {
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Absent);
+        let (sent, _events) = driven(&opening, &Unknown { hold: true }, false);
+        assert_eq!(
+            prompts_of(&sent),
+            [
+                vec![ContentBlock::from(text()), ContentBlock::from("a")],
+                said("b")
+            ]
+        );
+    }
+
+    #[test]
+    fn an_agent_that_takes_a_system_prompt_gets_the_text_in_it_on_new_and_load() {
+        for open in [Open::New, load()] {
+            let opening = Opening::for_test(open, "http://tools", SessionFolder::Absent);
+            let (sent, _events) = driven(&opening, &Unknown { hold: false }, true);
+            assert_eq!(system_prompt_of(&sent), Some(text()));
+            assert_eq!(prompts_of(&sent), [said("a"), said("b")]);
         }
-        (sent, events)
     }
 
     #[test]
-    fn a_new_sessions_first_prompt_carries_the_preamble() {
-        assert_eq!(Prefaced { hold: false }.label(), "prefaced");
-        let (sent, _events) = prompts_sent(Open::New, &Prefaced { hold: false });
-        assert_eq!(
-            sent,
-            [
-                vec![ContentBlock::from("P"), ContentBlock::from("a")],
-                said("b")
-            ]
-        );
-    }
-
-    #[test]
-    fn a_loaded_session_gets_no_preamble() {
-        let open = Open::Load(BackendSessionId::new(ID));
-        let (sent, _events) = prompts_sent(open, &Prefaced { hold: false });
-        assert_eq!(sent, [said("a"), said("b")]);
-    }
-
-    #[test]
-    fn held_prompts_carry_the_preamble_only_once() {
-        let (sent, _events) = prompts_sent(Open::New, &Prefaced { hold: true });
-        assert_eq!(
-            sent,
-            [
-                vec![ContentBlock::from("P"), ContentBlock::from("a")],
-                said("b")
-            ]
-        );
+    fn an_agent_that_reads_its_written_file_is_sent_nothing_else() {
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Written);
+        let (sent, _events) = driven(&opening, &Gemini, true);
+        assert_eq!(system_prompt_of(&sent), None);
+        assert_eq!(prompts_of(&sent), [said("a"), said("b")]);
+        // Without the folder the same agent gets the text in its system prompt.
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Unwritten);
+        let (sent, _events) = driven(&opening, &Gemini, true);
+        assert_eq!(system_prompt_of(&sent), Some(text()));
     }
 
     #[test]
     fn the_args_notice_follows_the_report() {
-        let (_sent, events) = prompts_sent(Open::New, &Prefaced { hold: false });
+        let opening = Opening::for_test(Open::New, "http://tools", SessionFolder::Absent);
+        let (_sent, events) = driven(&opening, &Unknown { hold: false }, false);
         let notices: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -864,9 +930,9 @@ mod tests {
             exited: true,
             ..Recording::default()
         };
-        let opening = Opening::for_test(Open::Load(BackendSessionId::new(ID)), "http://t", false);
+        let opening = Opening::for_test(load(), "http://t", SessionFolder::Absent);
         let (_commands, inbox) = mpsc::unbounded_channel();
-        let (ending, events, session) = run(&protocol, &opening, &Generic, &[], inbox);
+        let (ending, events, session) = run(&protocol, &opening, &Generic, false, inbox);
         assert_eq!(ending.unwrap(), Ending::AgentExited);
         assert!(matches!(
             &events[0],

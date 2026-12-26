@@ -2,6 +2,7 @@
 
 mod agent;
 mod connection;
+mod delivery;
 mod map;
 mod permissions;
 mod protocol;

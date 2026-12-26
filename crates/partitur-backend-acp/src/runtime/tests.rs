@@ -8,7 +8,7 @@
 use futures::StreamExt;
 use partitur_core::Machine;
 use partitur_core::testing::{at, at_host};
-use partitur_core::{SessionFailure, ToolRole};
+use partitur_core::{SessionFailure, ToolRole, tool_guide};
 
 use super::*;
 
@@ -1035,9 +1035,10 @@ fn a_session_folder_is_written_and_removed() {
         instructions: "the session's text".to_owned(),
     };
     write_session_folder(&folder, &setup).unwrap();
+    // The file holds the system text and the role's tool guide, whichever agent reads it.
     assert_eq!(
         fs::read_to_string(folder.join(INSTRUCTIONS_FILE)).unwrap(),
-        "the session's text"
+        format!("the session's text\n{}", tool_guide(ToolRole::Child))
     );
     remove_session_folder(&folder).unwrap();
     assert!(!folder.exists());
