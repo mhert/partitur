@@ -21,7 +21,8 @@ use crate::machine_path::{MachinePath, WrongMachine};
 use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::session::{BranchMode, TitleSource};
-use crate::tool_call::{PartiturTool, ToolRole, tool_instructions};
+use crate::system_text::system_text;
+use crate::tool_call::{PartiturTool, ToolRole};
 
 /// What a tool call does, used to pick an icon and a permission wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -666,24 +667,25 @@ pub enum BackendError {
     UnknownSession(SessionId),
 }
 
-/// What a session is opened with: the tools it is offered and the text appended to its
-/// system prompt.
+/// What a session is opened with: the tools it is offered and its system text, which the
+/// backend hands its agent on every open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSetup {
     /// The tools the session is offered.
     pub role: ToolRole,
-    /// The text appended to the session's system prompt.
+    /// The session's system text: what Partitur is, the session's role and how to write
+    /// links. It is empty for a command checker.
     pub instructions: String,
 }
 
 impl SessionSetup {
-    /// The setup of a session in `role` with nothing but the role's
-    /// [tool instructions](tool_instructions).
+    /// The setup of a session in `role` with the role's [system text](system_text). A child's
+    /// then names no orchestrator: the app builds a child's setup with its parent.
     #[must_use]
     pub fn for_role(role: ToolRole) -> Self {
         Self {
             role,
-            instructions: tool_instructions(role),
+            instructions: system_text(role),
         }
     }
 }
@@ -695,7 +697,7 @@ impl SessionSetup {
 /// is used as `Box<dyn Backend>`.
 pub trait Backend: Send {
     /// Asks the configured backend `backend` to start a new session working in `cwd`;
-    /// `setup` picks the tools the session is offered and the text its system prompt gets.
+    /// `setup` picks the tools the session is offered and carries its system text.
     ///
     /// # Errors
     ///
@@ -710,7 +712,7 @@ pub trait Backend: Send {
     ) -> Result<(), BackendError>;
 
     /// Asks the configured backend `backend` to resume a session it created earlier;
-    /// `setup` picks the tools the session is offered and the text its system prompt gets.
+    /// `setup` picks the tools the session is offered and carries its system text.
     ///
     /// # Errors
     ///
@@ -817,12 +819,19 @@ mod tests {
     }
 
     #[test]
-    fn a_setup_for_a_role_carries_the_roles_tool_instructions() {
+    fn a_setup_for_a_role_carries_the_roles_system_text() {
         assert_eq!(
             SessionSetup::for_role(ToolRole::Orchestrator),
             SessionSetup {
                 role: ToolRole::Orchestrator,
-                instructions: tool_instructions(ToolRole::Orchestrator),
+                instructions: system_text(ToolRole::Orchestrator),
+            }
+        );
+        assert_eq!(
+            SessionSetup::for_role(ToolRole::Checker),
+            SessionSetup {
+                role: ToolRole::Checker,
+                instructions: String::new(),
             }
         );
     }

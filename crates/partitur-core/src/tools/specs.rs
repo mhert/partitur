@@ -1,12 +1,12 @@
 //! The facts about each of Partitur's own tools, one exhaustive `match` on [`ToolName`] each:
-//! its name on the wire, its signature and descriptions, how a session learns when to use it,
+//! its name on the wire, its descriptions, how a session learns when to use it,
 //! and, for every role, whether a session
 //! in it is offered the tool or refused it with which text. A refusal text is what a session
 //! hears when its call reaches the core although its role is not offered the tool.
 //!
 //! What a tool says about itself and the sentence on when to use it are files under
 //! `prompts/tools/`, which [`text!`] compiles in; a tool's `match` arm names its files. The
-//! signatures, the refusals and the notes on where a tool is promoted instead stay here.
+//! refusals and the notes on where a tool is promoted instead stay here.
 
 use super::{Access, Guidance, ToolName, ToolSpec};
 use crate::text::text;
@@ -110,12 +110,11 @@ impl ToolName {
         }
     }
 
-    /// What the tool server and the preamble say about the tool.
+    /// What the tool server and the tool guide say about the tool.
     #[must_use]
     pub fn spec(self) -> ToolSpec {
-        let (signature, description, orchestrator_description) = self.descriptions();
+        let (description, orchestrator_description) = self.descriptions();
         ToolSpec {
-            signature,
             description,
             orchestrator_description,
             guidance: self.guidance(),
@@ -132,7 +131,9 @@ impl ToolName {
             | Self::ListChildren
             | Self::CancelChild
             | Self::GetChildResult
-            | Self::ConfigureChildren => Elsewhere("the orchestrator's preamble"),
+            | Self::ConfigureChildren => Elsewhere(
+                "an orchestrator's role text; the tool server loads them with the session",
+            ),
             Self::RequestReview => {
                 Elsewhere("the <partitur-review> block, sent only when reviews are on")
             }
@@ -149,76 +150,31 @@ impl ToolName {
         }
     }
 
-    /// The tool's signature, its description and what an orchestrator is told instead. A
-    /// description is a file under `prompts/tools/`, named `<tool>.md`, and what an orchestrator
-    /// is told instead is `<tool>.orchestrator.md`.
-    fn descriptions(self) -> (&'static str, &'static str, Option<&'static str>) {
+    /// The tool's description and what an orchestrator is told instead. A description is a
+    /// file under `prompts/tools/`, named `<tool>.md`, and what an orchestrator is told instead
+    /// is `<tool>.orchestrator.md`.
+    fn descriptions(self) -> (&'static str, Option<&'static str>) {
         match self {
-            Self::ProposeChildren => (
-                "propose_children(children: [{repository, prompt, title, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?}])",
-                text!("tools/propose_children.md"),
-                None,
-            ),
-            Self::SendToChild => (
-                "send_to_child(session_id, prompt, decision?)",
-                text!("tools/send_to_child.md"),
-                None,
-            ),
-            Self::ListChildren => ("list_children()", text!("tools/list_children.md"), None),
-            Self::CancelChild => (
-                "cancel_child(session_id)",
-                text!("tools/cancel_child.md"),
-                None,
-            ),
-            Self::GetChildResult => (
-                "get_child_result(session_id)",
-                text!("tools/get_child_result.md"),
-                None,
-            ),
-            Self::ConfigureChildren => (
-                "configure_children(children: [{session_id, backend?, model?, effort?, review?}])",
-                text!("tools/configure_children.md"),
-                None,
-            ),
-            Self::ProposeSession => (
-                "propose_session(title, prompt, repository?, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?)",
-                text!("tools/propose_session.md"),
-                None,
-            ),
-            Self::ListSessions => ("list_sessions()", text!("tools/list_sessions.md"), None),
-            Self::ReadSession => (
-                "read_session(session_id, page?)",
-                text!("tools/read_session.md"),
-                None,
-            ),
+            Self::ProposeChildren => (text!("tools/propose_children.md"), None),
+            Self::SendToChild => (text!("tools/send_to_child.md"), None),
+            Self::ListChildren => (text!("tools/list_children.md"), None),
+            Self::CancelChild => (text!("tools/cancel_child.md"), None),
+            Self::GetChildResult => (text!("tools/get_child_result.md"), None),
+            Self::ConfigureChildren => (text!("tools/configure_children.md"), None),
+            Self::ProposeSession => (text!("tools/propose_session.md"), None),
+            Self::ListSessions => (text!("tools/list_sessions.md"), None),
+            Self::ReadSession => (text!("tools/read_session.md"), None),
             Self::RenameSession => (
-                "rename_session(title, session_id?)",
                 text!("tools/rename_session.md"),
                 Some(text!("tools/rename_session.orchestrator.md")),
             ),
-            Self::ProposeTitle => (
-                "propose_title(title)",
-                text!("tools/propose_title.md"),
-                None,
-            ),
-            Self::RequestReview => (
-                "request_review(summary)",
-                text!("tools/request_review.md"),
-                None,
-            ),
-            Self::ReportWorkspace => (
-                "report_workspace(branch, repository?, worktree?)",
-                text!("tools/report_workspace.md"),
-                None,
-            ),
-            Self::ShowSvg => ("show_svg(svg)", text!("tools/show_svg.md"), None),
-            Self::ShowHtml => ("show_html(html)", text!("tools/show_html.md"), None),
-            Self::ShowImage => ("show_image(path)", text!("tools/show_image.md"), None),
-            Self::AskUser => (
-                "ask_user(question, options)",
-                text!("tools/ask_user.md"),
-                None,
-            ),
+            Self::ProposeTitle => (text!("tools/propose_title.md"), None),
+            Self::RequestReview => (text!("tools/request_review.md"), None),
+            Self::ReportWorkspace => (text!("tools/report_workspace.md"), None),
+            Self::ShowSvg => (text!("tools/show_svg.md"), None),
+            Self::ShowHtml => (text!("tools/show_html.md"), None),
+            Self::ShowImage => (text!("tools/show_image.md"), None),
+            Self::AskUser => (text!("tools/ask_user.md"), None),
         }
     }
 }

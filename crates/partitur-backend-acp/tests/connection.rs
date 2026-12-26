@@ -2941,7 +2941,7 @@ fn an_ending_connection_leaves_a_newer_ones_folder() {
     assert_eq!(
         std::fs::read_to_string(open_folder(&dir, &session).join("partitur.instructions.md"))
             .expect("the newer connection's instructions stay"),
-        partitur_core::tool_instructions(ToolRole::Plain)
+        partitur_core::system_text(ToolRole::Plain)
     );
     remove_prepared(&root);
 }
@@ -4364,7 +4364,7 @@ fn antigravitys_first_prompt_carries_the_instructions() {
     assert_eq!(blocks[0].len(), 2);
     assert_eq!(
         blocks[0][0]["text"],
-        partitur_core::tool_instructions(ToolRole::Plain)
+        partitur_core::system_text(ToolRole::Plain)
     );
     assert_eq!(blocks[0][1]["text"], "hi");
     assert_eq!(blocks[1].len(), 1);

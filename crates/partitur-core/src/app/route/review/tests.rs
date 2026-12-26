@@ -1166,7 +1166,7 @@ mod request {
     }
 
     #[test]
-    fn a_childs_instructions_follow_its_role_preamble() {
+    fn a_childs_instructions_follow_its_title_note() {
         let mut family = family();
         let child = family.child.clone();
         family
@@ -1179,9 +1179,9 @@ mod request {
 
         let prompt = first_prompt(&mut family, &child);
 
-        let role = prompt.find("<partitur-orchestrator>").unwrap();
+        let note = prompt.find("Your session is titled").unwrap();
         let review = prompt.find("<partitur-review>").unwrap();
-        assert!(role < review, "{prompt}");
+        assert!(note < review, "{prompt}");
         assert!(prompt.ends_with("</partitur-review>\n\nDo it"), "{prompt}");
     }
 

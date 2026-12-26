@@ -27,11 +27,11 @@ use crate::context::SessionContext;
 use crate::host::NotConnected;
 use crate::ids::BackendId;
 use crate::instructions::{SkippedInstruction, inject};
-use crate::orchestrator::{child_block, preamble};
+use crate::orchestrator::project_block;
 use crate::project::Project;
 use crate::record::TranscriptRecord;
 use crate::session::{Session, split_skill};
-use crate::tool_call::session_instructions;
+use crate::system_text::child_system_text;
 
 use super::reviews::{review_instructions, review_note};
 use super::titles::child_title_note;
@@ -96,12 +96,10 @@ pub(super) fn prompt_start(
 /// What the first prompt of a session is composed with besides its own text
 /// ([`compose_prompt`]).
 pub(super) struct InstructionParts<'a> {
-    /// The session's project, which an orchestrator's preamble describes.
+    /// The session's project, which an orchestrator's project block describes.
     pub(super) project: &'a Project,
     /// The session's latest context; `None` when none was read, which counts as an empty one.
     pub(super) context: Option<&'a SessionContext>,
-    /// The title of the session's parent, `None` when it has none or it is not known.
-    pub(super) parent_title: Option<&'a str>,
 }
 
 /// What a prompt sends and which instruction files it had to skip ([`compose_prompt`]).
@@ -122,11 +120,11 @@ pub(super) struct Composed {
 /// once, and its error is returned; the body is the prompt's text, after the
 /// [review instructions](review_instructions) of the session's mode and a blank line unless
 /// the session is an orchestrator; a mode without review instructions adds nothing. An
-/// orchestrator's text is its [`preamble`], a blank line and the body; a child's is its
-/// [title note](child_title_note), a blank line, the [block](child_block) that names its
-/// parent by `parent_title`, a blank line and the body; any other session's is the body. The
-/// context's instruction files are [put before](inject) that text, and the files it skipped
-/// are returned.
+/// orchestrator's text is its [project block](project_block), a blank line and the body; a
+/// child's is its [title note](child_title_note), a blank line and the body; any other
+/// session's is the body. No role is among them: a session reads its role in its system text
+/// ([`setup_of`]). The context's instruction files are [put before](inject) that text, and the
+/// files it skipped are returned.
 ///
 /// The text is sent unless it is empty, followed by the prompt's attachments in order.
 pub(super) fn compose_prompt<'a>(
@@ -144,14 +142,9 @@ pub(super) fn compose_prompt<'a>(
             _ => prompt.text,
         };
         let text = if session.role.is_orchestrator() {
-            format!("{}\n\n{body}", preamble(parts.project, &context))
-        } else if let Some(parent) = session.role.parent() {
-            format!(
-                "{}\n\n{}\n\n{}",
-                child_title_note(&session.title),
-                child_block(parent, parts.parent_title),
-                body
-            )
+            format!("{}\n\n{body}", project_block(parts.project, &context))
+        } else if session.role.parent().is_some() {
+            format!("{}\n\n{body}", child_title_note(&session.title))
         } else {
             body
         };
@@ -179,19 +172,16 @@ pub(super) fn prompt_sent(session: &mut Session) {
     session.review_note = false;
 }
 
-/// What `session`'s backend session is opened with: a child's tool instructions are followed
-/// by the block naming its parent, by `parent_title` when that is known; every other session
-/// gets its role's tool instructions alone, and `parent_title` is not used.
+/// What `session`'s backend session is opened with: a child's system text names its parent, by
+/// `parent_title` when that is known ([`child_system_text`]); every other session gets its
+/// role's system text, and `parent_title` is not used.
 pub(super) fn setup_of(session: &Session, parent_title: Option<&str>) -> SessionSetup {
     let role = session.tool_role();
     match session.role.parent() {
-        Some(parent) => {
-            let block = child_block(parent, parent_title);
-            SessionSetup {
-                role,
-                instructions: session_instructions(role, Some(&block)),
-            }
-        }
+        Some(parent) => SessionSetup {
+            role,
+            instructions: child_system_text(parent, parent_title),
+        },
         None => SessionSetup::for_role(role),
     }
 }

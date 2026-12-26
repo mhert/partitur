@@ -49,6 +49,7 @@ mod session;
 mod settings;
 mod split_draft;
 mod store;
+mod system_text;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod text;
@@ -156,9 +157,10 @@ pub use settings::{
 };
 pub use split_draft::{Blocker, SplitDraft};
 pub use store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
+pub use system_text::system_text;
 pub use tool_call::{
     PartiturTool, PeerTool, SessionTool, ToolAnswer, ToolCall, ToolEndpoint, ToolEndpoints,
-    ToolReply, ToolRole, tool_instructions,
+    ToolReply, ToolRole,
 };
 pub use tool_notes::ToolNotes;
 pub use tools::{Access, Guidance, ToolName, ToolSpec, tool_guide};

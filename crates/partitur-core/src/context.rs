@@ -55,7 +55,7 @@ impl SessionContext {
 pub(crate) enum Wanted {
     /// An instruction file of the chain, applying with this scope.
     Instructions(InstructionScope),
-    /// The `AGENTS.md` of the repository at this path, for an orchestrator's preamble.
+    /// The `AGENTS.md` of the repository at this path, for an orchestrator's project block.
     RepositoryNote(MachinePath),
     /// This workflow module's configuration file.
     WorkflowConfig(ModuleId),

@@ -7,6 +7,7 @@
 
 use serde_json::{Value, json};
 
+use super::guide::tools_block;
 use super::*;
 use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
@@ -202,17 +203,6 @@ fn only_rename_tells_an_orchestrator_something_else() {
     {
         let spec = name.spec();
         assert_eq!(spec.description_for(Orchestrator), spec.description);
-    }
-}
-
-#[test]
-fn signatures_start_with_the_name() {
-    for name in ToolName::ALL {
-        let signature = name.spec().signature;
-        assert!(
-            signature.starts_with(&format!("{}(", name.as_str())),
-            "{signature}"
-        );
     }
 }
 

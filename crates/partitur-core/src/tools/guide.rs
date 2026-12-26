@@ -4,8 +4,8 @@
 //! offered whose guidance is a [`Guidance::When`] sentence, in listing order, under a line that
 //! names the tool server. An agent sees a tool's full description only once it looks the tool
 //! up, so this block is what tells it the tool exists and when to use it. The tools promoted
-//! elsewhere (the orchestration tools in the preamble, `request_review` in the review block,
-//! `propose_title` in a child's first prompt) are left out.
+//! elsewhere (the orchestration tools in an orchestrator's role text, `request_review` in the
+//! review block, `propose_title` in a child's first prompt) are left out.
 //!
 //! The workflow modules' blocks follow, one `<partitur-workflow>` block per module, an
 //! orchestrator's with what each module tells an orchestrator on top. A command checker is
@@ -22,7 +22,7 @@ const HEADER: &str = text!("guide/header.md");
 
 /// The `<partitur-tools>` block for a session in `role`.
 #[must_use]
-pub(crate) fn tools_block(role: ToolRole) -> String {
+pub(super) fn tools_block(role: ToolRole) -> String {
     offered(role)
         .filter_map(|tool: ToolName| match tool.spec().guidance {
             Guidance::When(text) => Some(format!("- {text}")),

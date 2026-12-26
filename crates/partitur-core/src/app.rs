@@ -1474,7 +1474,7 @@ impl App {
     /// Blank text does nothing. The first prompt is kept whole,
     /// with the skill it starts with, and leaves the title alone. The prompt that goes to the
     /// backend carries the session's instruction chain as long as the session
-    /// has not received it, and an orchestrator's also carries its preamble between the
+    /// has not received it, and an orchestrator's also carries its project block between the
     /// instructions and the text; each instruction file that cannot be read is reported in a
     /// notice. The transcript records the text as typed.
     ///
@@ -1680,7 +1680,7 @@ impl App {
     /// [superseded](Self::supersede_proposals) as well.
     ///
     /// The prompt goes to the attached backend session (with the instructions and an
-    /// orchestrator's preamble as [`submit_prompt`](Self::submit_prompt) describes), or waits
+    /// orchestrator's project block as [`submit_prompt`](Self::submit_prompt) describes), or waits
     /// for the backend session to be created or loaded, and while a model change waits for the
     /// agent's answer, for the new model's options or the refusal. A prompt that carries the
     /// instructions also waits for the session's files, which it asks the files port for, so
@@ -3114,7 +3114,7 @@ impl App {
     }
 
     /// Sends `prompt` to the session's attached backend session as [`compose_prompt`] composes
-    /// it, from the session's project, its latest context and its parent's title when the
+    /// it, from the session's project and its latest context when the
     /// instructions are due, and marks the [prompt as sent](prompt_sent). Returns the
     /// instruction files that had to be skipped; the caller saves the session.
     fn send_prompt(
@@ -3127,7 +3127,6 @@ impl App {
             Ok(InstructionParts {
                 project: self.project(&session.project)?,
                 context: self.context_of(id),
-                parent_title: self.sessions.parent_title(session),
             })
         })?;
         self.backend.prompt(id.clone(), content)?;

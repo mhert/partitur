@@ -1504,13 +1504,14 @@ pub(crate) fn disk_chain(
     disk_context(project, &session).chain
 }
 
-/// The preamble of an orchestrator of `project` working in `cwd`, from the disk as it is now.
-pub(crate) fn disk_preamble(project: &Project, cwd: &MachinePath) -> String {
+/// The project block of an orchestrator of `project` working in `cwd`, from the disk as it is
+/// now.
+pub(crate) fn disk_project_block(project: &Project, cwd: &MachinePath) -> String {
     let mut session = stored_session(project, "orchestrator", 0);
     session.role = crate::session::Role::Orchestrator;
     session.scope = Scope::Project;
     session.cwd = cwd.clone();
-    crate::orchestrator::preamble(project, &disk_context(project, &session))
+    crate::orchestrator::project_block(project, &disk_context(project, &session))
 }
 
 /// Lets the files fake answer every read the app asked for, as the UI does once the port

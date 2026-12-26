@@ -834,7 +834,7 @@ fn a_child_at_its_gate_reports_that_it_waits_then_its_next_result() {
 
     let reported = prompts(&fixture.backend, &orchestrator);
     assert_eq!(reported.len(), 1);
-    // The orchestrator's first prompt starts with its preamble.
+    // The orchestrator's first prompt starts with its project block.
     assert!(
         reported[0].contains("\n\nchild waits · "),
         "{}",

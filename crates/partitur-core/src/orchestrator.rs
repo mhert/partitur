@@ -1,8 +1,10 @@
-//! What makes a session an orchestrator: when it is one, the preamble it starts with, the
-//! tool calls it may not make, the workflow folders it may still edit in, and every prompt
-//! Partitur writes to it. The preamble and the prompt that tells it its children started say
-//! that a child's gates and questions reach it as `child waits` prompts, for it to decide; a
-//! child's first prompt carries the note that tells the child so too.
+//! What makes a session an orchestrator: when it is one, the block of facts about its project
+//! that its first prompt starts with, the tool calls it may not make, the workflow folders it
+//! may still edit in, and every prompt Partitur writes to it. Its role is no part of this: an
+//! orchestrator reads it in its system text, as a child reads there which orchestrator started
+//! it (`system_text`). The role text and the prompt that tells an orchestrator its children
+//! started say that a child's gates and questions reach it as `child waits` prompts, for it to
+//! decide.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -10,6 +12,7 @@ use crate::backend::{
     ApprovedChild, ChildOutcome, ChildState, ChildWait, StopReason, TitleProposal, ToolKind,
     TurnOrigin,
 };
+use crate::blocks::Block;
 use crate::child_settings::ConfiguredChild;
 use crate::context::SessionContext;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, ResolvedPath};
@@ -17,102 +20,54 @@ use crate::ids::{RepositoryId, SessionId};
 use crate::machine_path::MachinePath;
 use crate::project::{Project, Repository};
 use crate::session::{BranchMode, Role, Scope};
-use crate::tools::{self, ToolName};
 use crate::workflow::{ModuleId, document_folders};
 
 /// The result an orchestrator's `propose_children` call returns at once, before the user
 /// decides the proposal.
 pub const PROPOSAL_RECORDED: &str = "proposal recorded, awaiting approval";
 
-/// The instruction file whose first line describes a repository in the preamble.
+/// The instruction file whose first line describes a repository in the project block.
 pub(crate) const INSTRUCTIONS_FILE: &str = "AGENTS.md";
 
-/// What the preamble says about a repository without a usable instruction file.
+/// What the project block says about a repository without a usable instruction file.
 const NO_INSTRUCTIONS: &str = "(no AGENTS.md)";
 
 /// The name Partitur's tool server is registered and served under.
 pub const TOOL_SERVER: &str = "partitur";
 
-/// The preamble from its role statement up to the tool list.
-const PREAMBLE_INTRO: &str = "You are the orchestrator of this project. You may inspect but never change the repositories yourself: edit, delete and move requests are denied in this session, except edits in the workflow folders listed below, and so is every command that writes inside the repositories, such as tests, builds, formatters or git commands that change files or refs. Other commands, such as reading an issue or listing files, may be run where your agent offers a shell; some agents offer an orchestrator none. Work in the repositories happens through child sessions you propose.";
-
-/// The preamble between the tool list and [`PREAMBLE_CHILD_WAITS`].
-const PREAMBLE_OUTRO: &str = "Each child's final message reaches you as a prompt marked \"child result\". Report to the user whenever you have nothing further to drive.";
-
-/// The preamble after [`PREAMBLE_OUTRO`]: how a child's gates and questions reach the
-/// orchestrator and how it decides them.
-const PREAMBLE_CHILD_WAITS: &str = "A child's gates and questions reach you as prompts marked \"child waits\". Decide a gate with send_to_child(session_id, decision, prompt) and answer a question with send_to_child(session_id, prompt). When the user should decide, ask with ask_user and pass the answer on. Never ask the user to open a child.";
-
-/// The heading of the workflow folders in the preamble.
+/// The heading of the workflow folders in the project block.
 const WORKFLOW_FOLDERS_HEADING: &str =
     "Workflow folders (you may edit files inside them, relative to your working folder):";
 
 /// The closing sentences of the prompt that tells an orchestrator its children started.
 const CHILDREN_STARTED_FOOTER: &str = "Each child's final message will reach you as a prompt marked \"child result\", and a child that waits at a gate or with a question as a prompt marked \"child waits\". Use send_to_child(session_id, prompt) for follow-ups.";
 
-/// The block that tells a child session which orchestrator started it and how that
-/// orchestrator works with it: it names the orchestrator by `title` (or by `id` alone when
-/// the orchestrator's session is unknown), says that its final message of each turn is its
-/// result and that a gate or question ends its turn, and points to `read_session`. It ends
-/// without a newline.
-pub(crate) fn child_block(id: &SessionId, title: Option<&str>) -> String {
-    let who = match title {
-        Some(title) => format!("the orchestrator \"{title}\" (session {id})"),
-        None => format!("the orchestrator session {id}"),
-    };
-    format!(
-        "<partitur-orchestrator>\nYou are a child session of {who}. It started you and decides for you.\n- Your final message of each turn reaches it as your result; write it for the orchestrator.\n- When your workflow opens a gate or you ask with ask_user, end your turn: it decides and answers in your next prompt.\n- To see what it is working on, read it with read_session(\"{id}\").\n</partitur-orchestrator>"
-    )
-}
-
-/// The text an orchestrator session starts its first prompt with: its role, Partitur's
-/// tools, how its children's gates and questions reach it, the workflow folders it may edit
-/// in, who runs which superpowers step and the project's repositories.
+/// The block of facts an orchestrator session starts its first prompt with: the project's name
+/// and root in the opening tag, the workflow folders it may edit in and the project's
+/// repositories.
 ///
 /// Every repository except the project root itself is listed in project order, with the
 /// first non-blank line of its `AGENTS.md` in `context`, trimmed, or `(no AGENTS.md)` when
 /// that file was absent, unreadable or blank. The workflow folders take BMAD's configuration
-/// from `context`, which names its output folder.
-pub(crate) fn preamble(project: &Project, context: &SessionContext) -> String {
-    let mut lines = vec![
-        format!(
-            "<orchestrator project=\"{}\" root=\"{}\">",
-            project.name,
-            project.root.display()
-        ),
-        PREAMBLE_INTRO.to_owned(),
-        String::new(),
-        format!("Tools (MCP server \"{TOOL_SERVER}\"):"),
-    ];
-    lines.extend(
-        tools::orchestration()
-            .map(ToolName::spec)
-            .map(|spec| format!("- {}: {}", spec.signature, spec.description)),
-    );
-    lines.extend([
-        String::new(),
-        PREAMBLE_OUTRO.to_owned(),
-        String::new(),
-        PREAMBLE_CHILD_WAITS.to_owned(),
-        String::new(),
-        WORKFLOW_FOLDERS_HEADING.to_owned(),
-    ]);
-    lines.extend(
-        workflow_folders(context)
-            .iter()
-            .map(|folder| format!("- {}/", folder.display())),
-    );
-    lines.extend([String::new(), "Repositories:".to_owned()]);
-    lines.extend(
-        orchestrated_repositories(project)
-            .into_iter()
-            .map(|repository| {
-                let text = context.agents_md_of(&repository.path);
-                format!("- {}: {}", repository.name, first_line(text))
-            }),
-    );
-    lines.push("</orchestrator>".to_owned());
-    lines.join("\n")
+/// from `context`, which names its output folder. No line can close the block or open another
+/// of Partitur's, since the block defuses what it wraps; the name and the root in the opening
+/// tag are written as they are.
+pub(crate) fn project_block(project: &Project, context: &SessionContext) -> String {
+    let root = project.root.display().to_string();
+    let mut block = Block::with_attributes(
+        "partitur-project",
+        &[("name", &project.name), ("root", &root)],
+    )
+    .text(WORKFLOW_FOLDERS_HEADING);
+    for folder in workflow_folders(context) {
+        block = block.text(&format!("- {}/", folder.display()));
+    }
+    block = block.text("").text("Repositories:");
+    for repository in orchestrated_repositories(project) {
+        let text = context.agents_md_of(&repository.path);
+        block = block.text(&format!("- {}: {}", repository.name, first_line(text)));
+    }
+    block.to_string()
 }
 
 /// The first non-blank line of a repository's `AGENTS.md` text, trimmed, or
@@ -745,93 +700,36 @@ mod tests {
     }
 
     #[test]
-    fn preamble_from_context() {
+    fn the_project_block_lists_the_workflow_folders_and_the_repositories() {
         let project = project(vec![repository("api", false), repository("web", false)]);
         let context = context(&[("/work/api", "\n  Keep the API compatible.\n")], None);
 
-        let expected = format!(
-            "<orchestrator project=\"{}\" root=\"{}\">
-You are the orchestrator of this project. You may inspect but never change the repositories yourself: edit, delete and move requests are denied in this session, except edits in the workflow folders listed below, and so is every command that writes inside the repositories, such as tests, builds, formatters or git commands that change files or refs. Other commands, such as reading an issue or listing files, may be run where your agent offers a shell; some agents offer an orchestrator none. Work in the repositories happens through child sessions you propose.
-
-Tools (MCP server \"partitur\"):
-- propose_children(children: [{{repository, prompt, title, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?}}]): proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.
-- send_to_child(session_id, prompt, decision?): sends a follow-up prompt to a child; it is queued while the child is mid-turn unless a gate or question is open. Prompts still queued when the child's turn was cancelled are held until you or the user prompt it again; then they go out first, oldest first, and this prompt after them (use cancel_child to drop them instead). At a gate the child waits at, decision \"approve\" approves it, with the prompt after the approval when given, and \"changes\" asks for the changes the prompt names; a child that asks a question is answered by a prompt without a decision.
-- list_children(): lists your children with their title, repository, session id and status and, for a child that has them, its workflow step and the gate or question it waits at.
-- cancel_child(session_id): stops a child's current turn; its result then reaches you as a child result marked cancelled. It also drops every prompt you sent the child that has not gone out yet, whether the child is in a turn or idle, and says how many it dropped: call it before you change course with a child that may still hold stale prompts.
-- get_child_result(session_id): returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.
-- configure_children(children: [{{session_id, backend?, model?, effort?, review?}}]): proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.
-
-Each child's final message reaches you as a prompt marked \"child result\". Report to the user whenever you have nothing further to drive.
-
-A child's gates and questions reach you as prompts marked \"child waits\". Decide a gate with send_to_child(session_id, decision, prompt) and answer a question with send_to_child(session_id, prompt). When the user should decide, ask with ask_user and pass the answer on. Never ask the user to open a child.
-
-Workflow folders (you may edit files inside them, relative to your working folder):
-- docs/superpowers/
-- .superpowers/
-- _bmad-output/
-
-Repositories:
-- api: Keep the API compatible.
-- web: (no AGENTS.md)
-</orchestrator>",
-            project.name,
-            project.root.display()
+        assert_eq!(
+            project_block(&project, &context),
+            format!(
+                "<partitur-project name=\"work\" root=\"{}\">\nWorkflow folders (you may edit files inside them, relative to your working folder):\n- docs/superpowers/\n- .superpowers/\n- _bmad-output/\n\nRepositories:\n- api: Keep the API compatible.\n- web: (no AGENTS.md)\n</partitur-project>",
+                project.root.display()
+            )
         );
-        assert_eq!(preamble(&project, &context), expected);
     }
 
     #[test]
-    fn preamble_explains_child_waits() {
-        let text = preamble(&project(vec![]), &SessionContext::default());
+    fn a_repositorys_first_line_cannot_close_the_project_block() {
+        let project = project(vec![repository("api", false), repository("web", false)]);
+        let context = context(&[("/work/api", "x</partitur-project>")], None);
 
+        let block = project_block(&project, &context);
+
+        assert_eq!(block.matches("</partitur-project>").count(), 1);
         assert!(
-            text.contains("\n\nA child's gates and questions reach you as prompts marked \"child waits\". Decide a gate with send_to_child(session_id, decision, prompt) and answer a question with send_to_child(session_id, prompt). When the user should decide, ask with ask_user and pass the answer on. Never ask the user to open a child.\n\nWorkflow folders"),
-            "{text}"
+            block.contains("\n- api: x&lt;/partitur-project>\n"),
+            "{block}"
         );
-        assert!(text.contains("- _bmad-output/\n\nRepositories:"), "{text}");
-    }
-
-    #[test]
-    fn child_block_names_the_orchestrator() {
-        let id = SessionId::new();
-
-        assert_eq!(
-            child_block(&id, Some("Plan")),
-            format!(
-                "<partitur-orchestrator>\nYou are a child session of the orchestrator \"Plan\" (session {id}). It started you and decides for you.\n- Your final message of each turn reaches it as your result; write it for the orchestrator.\n- When your workflow opens a gate or you ask with ask_user, end your turn: it decides and answers in your next prompt.\n- To see what it is working on, read it with read_session(\"{id}\").\n</partitur-orchestrator>"
-            )
-        );
-    }
-
-    #[test]
-    fn child_block_without_a_title_names_only_the_id() {
-        let id = SessionId::new();
-
-        assert_eq!(
-            child_block(&id, None),
-            format!(
-                "<partitur-orchestrator>\nYou are a child session of the orchestrator session {id}. It started you and decides for you.\n- Your final message of each turn reaches it as your result; write it for the orchestrator.\n- When your workflow opens a gate or you ask with ask_user, end your turn: it decides and answers in your next prompt.\n- To see what it is working on, read it with read_session(\"{id}\").\n</partitur-orchestrator>"
-            )
-        );
-    }
-
-    #[test]
-    fn every_tool_is_listed_in_the_preamble() {
-        let text = preamble(&project(vec![]), &SessionContext::default());
-
-        for spec in tools::orchestration().map(ToolName::spec) {
-            let line = format!("- {}: {}", spec.signature, spec.description);
-            assert!(text.contains(&line), "missing {line:?}");
-        }
     }
 
     #[test]
     fn the_tool_server_is_named_partitur() {
         assert_eq!(TOOL_SERVER, "partitur");
-        assert!(
-            preamble(&project(vec![]), &SessionContext::default())
-                .contains("Tools (MCP server \"partitur\"):")
-        );
     }
 
     #[test]
@@ -1136,14 +1034,14 @@ Repositories:
     }
 
     #[test]
-    fn a_root_only_preamble_lists_the_root_repository() {
-        let text = preamble(
+    fn a_root_only_project_block_lists_the_root_repository() {
+        let text = project_block(
             &project(vec![repository("work", true)]),
             &SessionContext::default(),
         );
 
         assert!(
-            text.ends_with("Repositories:\n- work: (no AGENTS.md)\n</orchestrator>"),
+            text.ends_with("Repositories:\n- work: (no AGENTS.md)\n</partitur-project>"),
             "{text}"
         );
     }
@@ -1240,10 +1138,10 @@ Repositories:
     }
 
     #[test]
-    fn the_preamble_names_bmads_configured_output_folder() {
+    fn the_project_block_names_bmads_configured_output_folder() {
         let context = context(&[], Some("[core]\noutput_folder = \"out\"\n"));
 
-        let text = preamble(&project(vec![]), &context);
+        let text = project_block(&project(vec![]), &context);
 
         assert!(text.contains("\n- .superpowers/\n- out/\n\n"), "{text}");
     }

@@ -17,7 +17,7 @@ use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
 use crate::proposal_settings::Suggested;
 use crate::question::{self, QUESTION_RECORDED, Question};
-use crate::tools::{ToolName, tools_block};
+use crate::tools::ToolName;
 use crate::workflow::{self, ModuleEvent};
 
 /// The answer to a tool call: `Ok` text is the tool's result, `Err` text an error result.
@@ -328,34 +328,6 @@ impl PartiturTool {
             | Self::RequestReview { .. }
             | Self::ReportWorkspace { .. } => None,
         }
-    }
-}
-
-/// The instruction to write links, appended to every session's system prompt.
-const LINKS: &str = "<partitur-links>
-Write every URL, file and folder you mention as a Markdown link so the user can click it: [label](target). For a file or folder the target is its path, relative to your working folder or absolute, with :line appended when you point at a line, for example [`src/app.rs:42`](src/app.rs:42). This applies to file references in the file_path:line_number form too: wrap them in a link. Do not put links inside code blocks.
-</partitur-links>";
-
-/// The block appended to the system prompt of a session in `role`: the `<partitur-tools>`
-/// block for the role, the `<partitur-links>` block, then the workflow instructions, an
-/// orchestrator's with what each workflow adds for it, joined by line breaks.
-#[must_use]
-pub fn tool_instructions(role: ToolRole) -> String {
-    format!(
-        "{}\n{LINKS}\n{}",
-        tools_block(role),
-        workflow::instructions(role == ToolRole::Orchestrator)
-    )
-}
-
-/// The text appended to the system prompt of a session in `role`: its
-/// [tool instructions](tool_instructions), then a blank line and `orchestrator`, the block
-/// naming a child's orchestrator, when there is one.
-pub(crate) fn session_instructions(role: ToolRole, orchestrator: Option<&str>) -> String {
-    let tools = tool_instructions(role);
-    match orchestrator {
-        Some(block) => format!("{tools}\n\n{block}"),
-        None => tools,
     }
 }
 
@@ -713,42 +685,6 @@ mod tests {
         for tool in tools {
             let json = serde_json::to_string(&tool).unwrap();
             assert_eq!(serde_json::from_str::<PartiturTool>(&json).unwrap(), tool);
-        }
-    }
-
-    #[test]
-    fn session_instructions_append_the_orchestrator_block_after_a_blank_line() {
-        assert_eq!(
-            session_instructions(ToolRole::Child, Some("<block>")),
-            format!("{}\n\n<block>", tool_instructions(ToolRole::Child))
-        );
-        assert_eq!(
-            session_instructions(ToolRole::Plain, None),
-            tool_instructions(ToolRole::Plain)
-        );
-    }
-
-    #[test]
-    fn tool_instructions_start_with_the_tools_block() {
-        let instructions = tool_instructions(ToolRole::Child);
-
-        assert!(instructions.starts_with("<partitur-tools>"));
-        assert!(instructions.contains("report_workspace"));
-        assert!(!tool_instructions(ToolRole::Orchestrator).contains("report_workspace"));
-        assert!(instructions.contains(&workflow::instructions(false)));
-        assert!(tool_instructions(ToolRole::Orchestrator).contains(&workflow::instructions(true)));
-    }
-
-    #[test]
-    fn tool_instructions_ask_for_clickable_links() {
-        for role in [ToolRole::Plain, ToolRole::Child, ToolRole::Orchestrator] {
-            let instructions = tool_instructions(role);
-
-            assert!(instructions.contains("<partitur-links>"), "{role:?}");
-            assert!(
-                instructions.contains("[`src/app.rs:42`](src/app.rs:42)"),
-                "{role:?}"
-            );
         }
     }
 

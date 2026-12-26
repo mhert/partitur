@@ -702,7 +702,6 @@ fn approving_a_sibling_starts_a_top_level_session_with_the_note() {
     );
     let sent = prompts(&fixture.backend, &sibling);
     assert_eq!(sent, [format!("{note}\n\nDo the rest")]);
-    assert!(!sent[0].contains("<partitur-orchestrator>"));
     assert!(!sent[0].contains("Your session is titled"));
 }
 

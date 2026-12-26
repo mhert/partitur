@@ -21,7 +21,7 @@ use crate::app::test_support::{
     project_dir, prompts, rejected, saved, send, settle_store, store_with, stored_session,
     superpowers, tree_node, try_load_on, try_load_unmarked_on, two_children,
 };
-use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
+use crate::app::test_support::{answer_files, disk_chain, disk_project_block};
 use crate::archive::Archived;
 use crate::backend::SessionFailure;
 use crate::backend::{
@@ -5922,7 +5922,7 @@ fn a_project_session_in_a_two_repository_project_is_an_orchestrator() {
 }
 
 #[test]
-fn the_first_orchestrator_prompt_carries_the_preamble_after_the_global_instructions() {
+fn the_first_orchestrator_prompt_carries_the_project_block_after_the_global_instructions() {
     let dir = project_dir(&["api", "web"]);
     fs::write(dir.path().join("AGENTS.md"), "global rules").unwrap();
     fs::write(dir.path().join("api/AGENTS.md"), "Keep the API compatible.").unwrap();
@@ -5946,7 +5946,7 @@ fn the_first_orchestrator_prompt_carries_the_preamble_after_the_global_instructi
 
     let text = inject(
         &chain,
-        &format!("{}\n\nPlan it", disk_preamble(&opened, &opened.root)),
+        &format!("{}\n\nPlan it", disk_project_block(&opened, &opened.root)),
     );
     assert_eq!(first, prompt_call(&session, &text));
     assert_eq!(last_call(&fixture.backend), prompt_call(&session, "Next"));
@@ -10204,13 +10204,9 @@ fn newest_setup(backend: &RecordingBackend, session: &SessionId) -> crate::Sessi
         .unwrap()
 }
 
-/// The system-prompt text of a child of the orchestrator `parent` titled `title`.
+/// The system text of a child of the orchestrator `parent` titled `title`.
 fn child_instructions(parent: &SessionId, title: Option<&str>) -> String {
-    format!(
-        "{}\n\n{}",
-        crate::tool_call::tool_instructions(ToolRole::Child),
-        crate::orchestrator::child_block(parent, title)
-    )
+    crate::system_text::child_system_text(parent, title)
 }
 
 #[test]
@@ -10269,7 +10265,7 @@ fn a_plain_session_is_opened_with_its_roles_instructions() {
         newest_setup(&fixture.backend, &session),
         crate::SessionSetup {
             role: ToolRole::Plain,
-            instructions: crate::tool_call::tool_instructions(ToolRole::Plain),
+            instructions: crate::system_text(ToolRole::Plain),
         }
     );
 }
@@ -10782,7 +10778,7 @@ mod inline_rules {
     use super::*;
     use crate::app::reviews::review_instructions;
     use crate::app::test_support::{attached_session, last_prompt, repository};
-    use crate::orchestrator::{child_block, preamble};
+    use crate::orchestrator::project_block;
     use crate::review::ReviewMode;
 
     #[test]
@@ -11001,11 +10997,10 @@ mod inline_rules {
     }
 
     #[test]
-    fn a_childs_first_prompt_is_its_note_its_block_its_review_instructions_and_the_text() {
+    fn a_childs_first_prompt_is_its_note_its_review_instructions_and_the_text() {
         for mode in [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd] {
             let Family {
                 mut fixture,
-                parent,
                 child,
                 project,
                 ..
@@ -11019,18 +11014,18 @@ mod inline_rules {
                 &opened,
                 opened.repositories.iter().find(|r| r.id.as_str() == "api"),
             );
-            let orchestrator = fixture.app.session(&parent).unwrap().title.clone();
             let instructions = review_instructions(mode)
                 .map(|instructions| format!("{instructions}\n\n"))
                 .unwrap_or_default();
             let expected = format!(
-                "Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.\n\n{}\n\n{instructions}Add the endpoint",
-                child_block(&parent, Some(&orchestrator))
+                "Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.\n\n{instructions}Add the endpoint"
             );
 
             let sent = first_text(&mut fixture, &child, "Add the endpoint");
 
             assert_eq!(sent, inject(&chain, &expected), "{mode:?}");
+            assert!(!sent.contains("partitur-orchestrator"), "{sent}");
+            assert!(!sent.contains("You are a child session"), "{sent}");
         }
     }
 
@@ -11073,9 +11068,13 @@ mod inline_rules {
                 sent_orchestrator,
                 inject(
                     &context.chain,
-                    &format!("{}\n\nPlan it", preamble(&opened, &context))
+                    &format!("{}\n\nPlan it", project_block(&opened, &context))
                 ),
                 "{mode:?}"
+            );
+            assert!(
+                !sent_orchestrator.contains("You are the orchestrator"),
+                "{sent_orchestrator}"
             );
         }
     }

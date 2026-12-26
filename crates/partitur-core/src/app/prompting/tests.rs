@@ -10,10 +10,11 @@ use crate::archive::Archived;
 use crate::backend::SentAttachment;
 use crate::ids::SessionId;
 use crate::instructions::{InstructionChain, InstructionFile, InstructionScope};
-use crate::orchestrator::{child_block, preamble};
+use crate::orchestrator::project_block;
 use crate::review::ReviewMode;
 use crate::session::Role;
-use crate::tool_call::{ToolRole, session_instructions};
+use crate::system_text::child_system_text;
+use crate::tool_call::ToolRole;
 
 /// A session of a project at `/work/shop`, the instructions sent to its agent when `injected`.
 fn session(injected: bool) -> Session {
@@ -259,7 +260,6 @@ fn a_plain_first_prompt_is_the_instructions_the_review_instructions_and_the_text
             Ok(InstructionParts {
                 project: &project,
                 context: Some(&context),
-                parent_title: Some("never named"),
             })
         })
         .unwrap();
@@ -275,7 +275,7 @@ fn a_plain_first_prompt_is_the_instructions_the_review_instructions_and_the_text
 }
 
 #[test]
-fn an_orchestrators_first_prompt_is_the_instructions_the_preamble_and_the_text_alone() {
+fn an_orchestrators_first_prompt_is_the_instructions_its_project_block_and_the_text_alone() {
     for mode in MODES {
         let orchestrator = due_session(Role::Orchestrator, mode);
         let project = project_at("/work/shop", "shop");
@@ -285,17 +285,16 @@ fn an_orchestrators_first_prompt_is_the_instructions_the_preamble_and_the_text_a
             Ok(InstructionParts {
                 project: &project,
                 context: Some(&context),
-                parent_title: None,
             })
         })
         .unwrap();
 
+        let block = project_block(&project, &context);
+        assert!(block.starts_with("<partitur-project name=\"shop\" root="));
+        assert!(block.ends_with("\n</partitur-project>"));
         assert_eq!(
             composed.content,
-            sent(&instructed(&format!(
-                "{}\n\nPlan it",
-                preamble(&project, &context)
-            ))),
+            sent(&instructed(&format!("{block}\n\nPlan it"))),
             "{mode:?}"
         );
         assert_eq!(composed.skipped, vec![skipped()]);
@@ -303,12 +302,32 @@ fn an_orchestrators_first_prompt_is_the_instructions_the_preamble_and_the_text_a
 }
 
 #[test]
-fn a_childs_first_prompt_is_its_title_note_its_block_the_review_instructions_and_the_text() {
+fn an_orchestrators_first_prompt_holds_no_role() {
+    let orchestrator = due_session(Role::Orchestrator, ReviewMode::None);
+    let project = project_at("/work/shop", "shop");
+
+    let composed = compose_prompt(&orchestrator, prompt("Plan it"), || {
+        Ok(InstructionParts {
+            project: &project,
+            context: None,
+        })
+    })
+    .unwrap();
+
+    let Some(PromptContent::Text(text)) = composed.content.first() else {
+        panic!("the first prompt has no text");
+    };
+    assert!(!text.contains("You are the orchestrator"), "{text}");
+    assert!(!text.contains("partitur-role"), "{text}");
+    assert!(text.ends_with("</partitur-project>\n\nPlan it"), "{text}");
+}
+
+#[test]
+fn a_childs_first_prompt_is_its_title_note_the_review_instructions_and_the_text() {
     for mode in MODES {
-        let parent = SessionId::new();
         let mut child = due_session(
             Role::Child {
-                parent: parent.clone(),
+                parent: SessionId::new(),
             },
             mode,
         );
@@ -320,14 +339,12 @@ fn a_childs_first_prompt_is_its_title_note_its_block_the_review_instructions_and
             Ok(InstructionParts {
                 project: &project,
                 context: Some(&context),
-                parent_title: Some("Plan"),
             })
         })
         .unwrap();
 
         let expected = format!(
-            "Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.\n\n{}\n\n{}Add the endpoint",
-            child_block(&parent, Some("Plan")),
+            "Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.\n\n{}Add the endpoint",
             review_block(mode)
         );
         assert_eq!(composed.content, sent(&instructed(&expected)), "{mode:?}");
@@ -335,11 +352,10 @@ fn a_childs_first_prompt_is_its_title_note_its_block_the_review_instructions_and
 }
 
 #[test]
-fn a_child_whose_parent_is_not_known_gets_the_block_without_its_title() {
-    let parent = SessionId::new();
+fn a_childs_first_prompt_names_no_orchestrator() {
     let child = due_session(
         Role::Child {
-            parent: parent.clone(),
+            parent: SessionId::new(),
         },
         ReviewMode::None,
     );
@@ -349,16 +365,16 @@ fn a_child_whose_parent_is_not_known_gets_the_block_without_its_title() {
         Ok(InstructionParts {
             project: &project,
             context: None,
-            parent_title: None,
         })
     })
     .unwrap();
 
-    let expected = format!(
-        "Your session is titled \"shop\". If your work drifts from that title, propose a new one with propose_title.\n\n{}\n\nGo",
-        child_block(&parent, None)
+    assert_eq!(
+        composed.content,
+        sent(
+            "Your session is titled \"shop\". If your work drifts from that title, propose a new one with propose_title.\n\nGo"
+        )
     );
-    assert_eq!(composed.content, sent(&expected));
 }
 
 #[test]
@@ -369,7 +385,6 @@ fn a_first_prompt_without_a_context_gets_no_instructions_and_skips_nothing() {
         Ok(InstructionParts {
             project: &project,
             context: None,
-            parent_title: None,
         })
     })
     .unwrap();
@@ -386,7 +401,6 @@ fn an_empty_first_prompt_without_instructions_sends_the_attachments_alone() {
         Ok(InstructionParts {
             project: &project,
             context: None,
-            parent_title: None,
         })
     })
     .unwrap();
@@ -430,7 +444,7 @@ fn a_plain_session_and_an_orchestrator_are_opened_with_their_roles_instructions(
 }
 
 #[test]
-fn a_child_is_opened_with_the_block_that_names_its_orchestrator() {
+fn a_child_is_opened_with_the_system_text_that_names_its_orchestrator() {
     let parent = SessionId::new();
     let child = due_session(
         Role::Child {
@@ -444,14 +458,15 @@ fn a_child_is_opened_with_the_block_that_names_its_orchestrator() {
             setup_of(&child, title),
             SessionSetup {
                 role: ToolRole::Child,
-                instructions: session_instructions(
-                    ToolRole::Child,
-                    Some(&child_block(&parent, title))
-                ),
+                instructions: child_system_text(&parent, title),
             },
             "{title:?}"
         );
     }
+    assert_ne!(
+        child_system_text(&parent, Some("Plan")),
+        child_system_text(&parent, None)
+    );
 }
 
 #[test]

@@ -4,7 +4,8 @@
 //! A [`Block`] is the one way such a block is written. It defuses every text it is given, so no
 //! caller decides which of its strings somebody else wrote, and none can forget one: a session's
 //! title, a line of a repository's `AGENTS.md` or a child's message cannot close the block they
-//! sit in or open one of their own.
+//! sit in or open one of their own. What stands inside the opening tag, its attributes, is
+//! written as it is.
 //!
 //! [`defuse`] replaces the `<` of what looks like a tag of Partitur's with `&lt;` and changes
 //! nothing else, so code in a child's answer stays readable. A tag of Partitur's is a `<`, then
@@ -13,7 +14,7 @@
 //! in a lower-cased copy, whose letters can sit at other byte offsets. A line break after the
 //! `<` ends the search: no agent reads a tag across lines.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 /// What the name of a tag of Partitur's starts with.
 const TAG_STARTS: [&str; 2] = ["partitur-", "child-message"];
@@ -23,6 +24,8 @@ const TAG_STARTS: [&str; 2] = ["partitur-", "child-message"];
 pub(crate) struct Block {
     /// The tag's name, without brackets.
     tag: &'static str,
+    /// The attributes of the opening tag, each as ` name="value"`.
+    attributes: String,
     /// The texts between the tags, each already defused and on a line of its own.
     texts: Vec<String>,
 }
@@ -30,8 +33,21 @@ pub(crate) struct Block {
 impl Block {
     /// An empty block with the tag `tag`.
     pub(crate) fn new(tag: &'static str) -> Self {
+        Self::with_attributes(tag, &[])
+    }
+
+    /// An empty block whose opening tag is `<tag name="value" …>`, with one pair per entry of
+    /// `attributes` in their order. The values are written as they are.
+    pub(crate) fn with_attributes(tag: &'static str, attributes: &[(&str, &str)]) -> Self {
+        let attributes = attributes
+            .iter()
+            .fold(String::new(), |mut all, (name, value)| {
+                let _ = write!(all, " {name}=\"{value}\"");
+                all
+            });
         Self {
             tag,
+            attributes,
             texts: Vec::new(),
         }
     }
@@ -44,10 +60,11 @@ impl Block {
     }
 }
 
-/// The opening tag, the texts and the closing tag, each on a line of its own.
+/// The opening tag with its attributes, the texts and the closing tag, each on a line of its
+/// own.
 impl fmt::Display for Block {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "<{}>", self.tag)?;
+        writeln!(f, "<{}{}>", self.tag, self.attributes)?;
         for text in &self.texts {
             writeln!(f, "{text}")?;
         }
@@ -149,6 +166,19 @@ mod tests {
         assert_eq!(
             Block::new("partitur-note").to_string(),
             "<partitur-note>\n</partitur-note>"
+        );
+    }
+
+    #[test]
+    fn an_opening_tag_carries_its_attributes_as_they_are() {
+        let block = Block::with_attributes(
+            "partitur-project",
+            &[("name", "shop"), ("root", "/work/<shop>")],
+        )
+        .text("x");
+        assert_eq!(
+            block.to_string(),
+            "<partitur-project name=\"shop\" root=\"/work/<shop>\">\nx\n</partitur-project>"
         );
     }
 

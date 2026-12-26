@@ -1,8 +1,8 @@
-//! Partitur's own tools, keyed by [`ToolName`]: every tool's name on the wire, the call as the
-//! orchestrator's preamble shows it, its description and whether a session in a given role is
-//! offered it or refused it, with which text. The tool server lists and accepts a tool by these,
-//! and the preamble lists the orchestration tools from them. The workflow reporting tools are not
-//! among them: each workflow module describes its own (`WorkflowModule::tools`).
+//! Partitur's own tools, keyed by [`ToolName`]: every tool's name on the wire, its description,
+//! how a session learns when to use it and whether a session in a given role is offered it or
+//! refused it, with which text. The tool server lists and accepts a tool by these. The workflow
+//! reporting tools are not among them: each workflow module describes its own
+//! (`WorkflowModule::tools`).
 //!
 //! Every fact about a tool is an exhaustive `match` on its [`ToolName`] (in `specs`), so a new
 //! tool does not compile until each of them is written. This is the description of the tools,
@@ -19,7 +19,6 @@ mod parse;
 mod specs;
 
 pub use guide::tool_guide;
-pub(crate) use guide::tools_block;
 pub use listing::{ListedTool, listing};
 pub use parse::{ArgumentsError, parse};
 
@@ -93,24 +92,22 @@ pub enum Access {
     Refused(&'static str),
 }
 
-/// How a session learns when to use a tool. An agent sees a tool's description only once it
-/// looks the tool up, so each tool is named in its system prompt or somewhere else it reads.
+/// How a session learns when to use a tool. An agent may see a tool's description only once it
+/// looks the tool up, so each tool is named in the tool guide or somewhere else the session
+/// reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Guidance {
-    /// One sentence, "When …, call <tool> …", in the `<partitur-tools>` block of the system
-    /// prompt of every session whose role is offered the tool.
+    /// One sentence, "When …, call <tool> …", in the `<partitur-tools>` block of the tool
+    /// guide of every session whose role is offered the tool.
     When(&'static str),
     /// The tool is promoted elsewhere; the text says where, for the reader of the code.
     Elsewhere(&'static str),
 }
 
-/// What the tool server and the preamble say about one of Partitur's own tools.
+/// What the tool server and the tool guide say about one of Partitur's own tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolSpec {
-    /// The call as the preamble shows it: the name and its parameters. Only the orchestration
-    /// tools' signatures reach the preamble; the others are kept for completeness.
-    pub signature: &'static str,
-    /// What the tool does, as one sentence fragment following the signature.
+    /// What the tool does, as `tools/list` describes it.
     pub description: &'static str,
     /// What the tool does as an orchestrator is told, when that differs from
     /// [`description`](Self::description).
@@ -144,8 +141,8 @@ impl ToolName {
     }
 
     /// Whether the tool is an orchestration tool, which means one offered to an orchestrator
-    /// and to no other role. Every such tool is listed in the orchestrator's preamble and before
-    /// the workflow tools, so a future orchestrator-only tool lands there too.
+    /// and to no other role. Every such tool is listed before the workflow tools and loads with
+    /// the session, so a future orchestrator-only tool does so too.
     #[must_use]
     pub fn is_orchestration(self) -> bool {
         self.is_offered_to(ToolRole::Orchestrator)
@@ -161,8 +158,8 @@ pub fn offered(role: ToolRole) -> impl Iterator<Item = ToolName> {
         .filter(move |tool| tool.is_offered_to(role))
 }
 
-/// The orchestration tools, in listing order. The preamble lists them, and the tool server
-/// lists them before the workflow tools.
+/// The orchestration tools, in listing order. The tool server lists them before the workflow
+/// tools and marks them to load with the session.
 pub fn orchestration() -> impl Iterator<Item = ToolName> {
     ToolName::ALL
         .into_iter()
