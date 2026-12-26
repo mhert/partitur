@@ -9,7 +9,7 @@ use partitur_core::{
     FilesAnswer, FilesError, FilesQuery, FilesRequestId, GitAnswer, GitError, GitQuery,
     GitRequestId, GitStep, Hunk, LineKind, PartiturTool, PeerTool, PermissionId,
     PermissionOptionId, ProjectId, PromptContent, RequestId, SessionFailure, SessionId,
-    SessionSetup, StopReason, ToolCallId, ToolContent, ToolKind, ToolRole,
+    SessionSetup, StopReason, ToolCallId, ToolKind, ToolRole,
 };
 use quinn::ConnectionError;
 use thiserror::Error;
@@ -672,7 +672,7 @@ async fn a_report_that_cannot_be_sent_is_left_out() {
             title: None,
             kind: None,
             status: None,
-            content: Some(vec![ToolContent::Diff {
+            content: Some(vec![partitur_core::ToolContent::Diff {
                 path: OsStr::from_bytes(b"/w/\xff").into(),
                 old: None,
                 new: String::new(),
