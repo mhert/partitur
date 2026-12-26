@@ -50,7 +50,7 @@ use crate::address::{Dialer, Failed, NetAddress, Resolver, Unreachable, system_r
 use crate::code::{Binding, PairingCode, Side, proof, proves};
 use crate::endpoint::{
     CLOSING_LIMIT, ConnectError, Protocol, laptop_config, laptop_tls, peer_certificate, provider,
-    refused_by_the_host,
+    refused_by_the_host, without_words,
 };
 use crate::frame::{FrameError, MAX_PAIRING, encode, read};
 use crate::identity::{Certificate, Identity};
@@ -327,18 +327,13 @@ impl Talk {
 }
 
 /// Why the connection to `address` ended with `error`.
-fn lost(address: &NetAddress, mut error: ConnectionError) -> PairError {
+fn lost(address: &NetAddress, error: ConnectionError) -> PairError {
     if refused_by_the_host(&error) {
         return PairError::NoCode;
     }
-    match &mut error {
-        ConnectionError::ConnectionClosed(close) => close.reason.clear(),
-        ConnectionError::ApplicationClosed(close) => close.reason.clear(),
-        _ => {}
-    }
     PairError::Connection {
         address: address.clone(),
-        error,
+        error: without_words(error),
     }
 }
 

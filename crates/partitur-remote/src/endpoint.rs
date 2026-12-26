@@ -65,6 +65,17 @@ pub(crate) fn refused_by_the_host(error: &ConnectionError) -> bool {
     }
 }
 
+/// `error` without what the other side said when it closed the connection. As long as that side has
+/// not proved who it is, its words are a stranger's, and the user must not read them.
+pub(crate) fn without_words(mut error: ConnectionError) -> ConnectionError {
+    match &mut error {
+        ConnectionError::ConnectionClosed(close) => close.reason.clear(),
+        ConnectionError::ApplicationClosed(close) => close.reason.clear(),
+        _ => {}
+    }
+    error
+}
+
 /// What a connection is for, as the laptop names it in the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protocol {
@@ -316,6 +327,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Waker};
 
+    use quinn::{ApplicationClose, ConnectionClose};
     use rustls::{NamedGroup, RootCertStore};
     use tokio::task::JoinSet;
 
@@ -333,6 +345,31 @@ mod tests {
         assert!(!tls.session_storage.can_cache());
         assert!(!tls.session_storage.put(vec![1], vec![2]));
         assert_eq!(tls.session_storage.get(&[1]), None);
+    }
+
+    #[test]
+    fn a_strangers_words_are_dropped() {
+        let words = "pay\n\u{202e}here";
+        let closings = [
+            ConnectionError::ConnectionClosed(ConnectionClose {
+                error_code: TransportErrorCode::crypto(40),
+                frame_type: None,
+                reason: words.into(),
+            }),
+            ConnectionError::ApplicationClosed(ApplicationClose {
+                error_code: NOT_PAIRED,
+                reason: words.into(),
+            }),
+        ];
+        for closing in closings {
+            assert!(closing.to_string().contains("pay"), "{closing}");
+            let code = refused_by_the_host(&closing);
+
+            let left = without_words(closing);
+
+            assert!(!left.to_string().contains("pay"), "{left}");
+            assert_eq!(refused_by_the_host(&left), code);
+        }
     }
 
     #[test]

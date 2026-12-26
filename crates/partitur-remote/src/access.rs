@@ -90,7 +90,7 @@ impl FromStr for LaptopName {
 
 /// Whether `character` is a control character, or one that ends the line or changes the direction
 /// of the text without being one.
-fn breaks_the_line(character: char) -> bool {
+pub(crate) fn breaks_the_line(character: char) -> bool {
     character.is_control()
         || matches!(
             character,

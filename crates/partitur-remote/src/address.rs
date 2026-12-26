@@ -31,7 +31,7 @@ use thiserror::Error;
 use tokio::net::lookup_host;
 use tokio::time::{Instant, timeout_at};
 
-use crate::endpoint::{SERVER_NAME, laptop_endpoint};
+use crate::endpoint::{SERVER_NAME, laptop_endpoint, without_words};
 
 /// The port a host listens on, and is reached at, unless another one is named.
 pub const DEFAULT_PORT: u16 = 7411;
@@ -158,7 +158,8 @@ pub(crate) enum Failed {
     Unreachable(Unreachable),
     /// Nothing answered in time.
     Silent,
-    /// Something answered, and the handshake failed.
+    /// Something answered, and the handshake failed. What it said is left out, since nobody knows who
+    /// it is.
     Refused(ConnectionError),
 }
 
@@ -228,7 +229,9 @@ impl Dialer {
             self.deadline.min(Instant::now() + EACH)
         };
         let connected = timeout_at(until, connecting).await;
-        Some(connected.map_or(Err(Failed::Silent), |done| done.map_err(Failed::Refused)))
+        Some(connected.map_or(Err(Failed::Silent), |done| {
+            done.map_err(|error| Failed::Refused(without_words(error)))
+        }))
     }
 
     fn connecting(&mut self, to: SocketAddr) -> Result<Connecting, Unreachable> {
