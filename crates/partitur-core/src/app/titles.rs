@@ -18,6 +18,7 @@ use crate::backend::TitleProposal;
 use crate::ids::{RepositoryId, SessionId};
 use crate::peers::one_line;
 use crate::session::{Session, TitleSource, title_from_prompt};
+use crate::text::fill;
 
 /// The error result of `rename_session` with a blank title.
 pub(super) const NO_RENAME_TITLE: &str = "rename_session needs a title";
@@ -37,11 +38,10 @@ pub(super) fn renamed_answer(old: &str, title: &str) -> String {
     format!("renamed \"{old}\" to \"{title}\"")
 }
 
-/// The note a child's first prompt starts with: its title, and when to propose another.
+/// What the note a child's first prompt starts with says: its title, and when to propose
+/// another.
 pub(super) fn child_title_note(title: &str) -> String {
-    format!(
-        "Your session is titled \"{title}\". If your work drifts from that title, propose a new one with propose_title."
-    )
+    fill!("first-prompt/child-title.md", title = title)
 }
 
 /// `title` on one line, every run of whitespace one space, cut like a title derived from a

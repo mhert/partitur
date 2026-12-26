@@ -372,7 +372,7 @@ pub use prompting::RESUME_PROMPT;
 use prompting::{
     Composed, InstructionParts, PromptStart, closed_notice, compose_prompt, first_prompt,
     held_back, needs_instructions, prompt_refusal, prompt_sent, prompt_start, record_first_prompt,
-    setup_of, skipped_notice, user_records,
+    recorded_prompt, setup_of, skipped_notice, user_records,
 };
 use requests::{Opening, Request, Requests, opening};
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
@@ -1687,8 +1687,10 @@ impl App {
     /// it takes them as they are now. Each instruction file that cannot be read is reported in
     /// a notice, and the session becomes [`Running`](Status::Running).
     ///
-    /// The session's first turn, whatever starts it, records `text` whole as its first prompt,
-    /// together with the skill it starts with ([`record_first_prompt`]). A turn is the first
+    /// The session's first turn, whatever starts it, keeps its prompt whole as the session's
+    /// first prompt, together with the skill it starts with ([`record_first_prompt`]): the
+    /// prompt as `records` keep it ([`recorded_prompt`]), which for a prompt of Partitur's is
+    /// `text` without the tags it is sent in, else `text`. A turn is the first
     /// while the session has no first prompt and its transcript holds nothing but notices
     /// ([`first_prompt`]). A session whose transcript already has a conversation (one saved
     /// before first prompts were kept, or whose first prompt was attachments only) keeps an
@@ -1707,7 +1709,8 @@ impl App {
         origin: TurnOrigin,
         closing: Option<Closing>,
     ) -> Result<(), AppError> {
-        let first = first_prompt(self.session(id)?, &text, || self.has_history(id))?;
+        let kept = recorded_prompt(records).unwrap_or(&text);
+        let first = first_prompt(self.session(id)?, kept, || self.has_history(id))?;
         let prompt = QueuedPrompt { text, attachments };
         if needs_instructions(self.session(id)?) {
             self.read_context(id)?;

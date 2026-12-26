@@ -278,12 +278,28 @@ fn a_large_file_starts_folded_and_every_file_of_a_huge_diff() {
 #[test]
 fn the_note_of_a_mode_is_its_instructions_or_the_off_note() {
     assert_eq!(review_instructions(ReviewMode::None), None);
-    assert_eq!(review_note(ReviewMode::None), REVIEWS_OFF_NOTE);
+    assert_eq!(review_note(ReviewMode::None), reviews_off_note());
+    assert_eq!(
+        reviews_off_note(),
+        "<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>"
+    );
     for mode in [ReviewMode::EachUnit, ReviewMode::AtEnd] {
         let instructions = review_instructions(mode).unwrap();
         assert!(instructions.starts_with("<partitur-review>"));
+        assert!(instructions.ends_with("call request_review again.</partitur-review>"));
+        assert!(!instructions.contains('\n'), "{instructions}");
         assert_eq!(review_note(mode), instructions);
     }
+    assert!(
+        review_instructions(ReviewMode::EachUnit)
+            .unwrap()
+            .starts_with("<partitur-review>Commit each finished")
+    );
+    assert!(
+        review_instructions(ReviewMode::AtEnd)
+            .unwrap()
+            .starts_with("<partitur-review>When all the work is done and committed")
+    );
     assert_ne!(
         review_instructions(ReviewMode::EachUnit),
         review_instructions(ReviewMode::AtEnd)

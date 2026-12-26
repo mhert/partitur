@@ -11018,7 +11018,7 @@ mod inline_rules {
                 .map(|instructions| format!("{instructions}\n\n"))
                 .unwrap_or_default();
             let expected = format!(
-                "Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.\n\n{instructions}Add the endpoint"
+                "<partitur-note>Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.</partitur-note>\n\n{instructions}Add the endpoint"
             );
 
             let sent = first_text(&mut fixture, &child, "Add the endpoint");

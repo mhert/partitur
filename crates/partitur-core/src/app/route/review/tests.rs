@@ -1179,9 +1179,15 @@ mod request {
 
         let prompt = first_prompt(&mut family, &child);
 
-        let note = prompt.find("Your session is titled").unwrap();
+        let note = prompt
+            .find("<partitur-note>Your session is titled")
+            .unwrap();
         let review = prompt.find("<partitur-review>").unwrap();
         assert!(note < review, "{prompt}");
+        assert!(
+            prompt.contains("propose_title.</partitur-note>\n\n<partitur-review>Commit each"),
+            "{prompt}"
+        );
         assert!(prompt.ends_with("</partitur-review>\n\nDo it"), "{prompt}");
     }
 

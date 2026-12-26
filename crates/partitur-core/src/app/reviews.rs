@@ -2,6 +2,9 @@
 //! reviewed session gets, the review it waits at, the review the tab shows, its past reviews
 //! and which files of a diff start folded.
 //!
+//! The instructions and the note that reviews are off are each a `<partitur-review>` block on
+//! one line, whose sentences are files under `prompts/first-prompt/`.
+//!
 //! The Review tab is offered for a session that is reviewed or has reviews from before, never
 //! for an orchestrator. It shows the review the tab's load is for, else the open one, else the
 //! latest. The UI asks [`needs_load`] whether the review shown has a load yet: it may open, or
@@ -17,10 +20,12 @@
 use super::AppError;
 use super::review_tab::Shown;
 use super::sessions::Sessions;
+use crate::blocks::Block;
 use crate::git::{Diff, FileDiff};
 use crate::ids::{ReviewId, SessionId};
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 use crate::session::Session;
+use crate::text::text;
 use crate::transcript::{ReviewEvent, Transcript};
 use crate::view_model::{PastReview, ReviewContent, ReviewView};
 use crate::workflow::Decider;
@@ -53,32 +58,34 @@ const COLLAPSE_FILE_LINES: usize = 5_000;
 /// When the diff has more changed lines than this, every file starts folded.
 const COLLAPSE_DIFF_LINES: usize = 20_000;
 
-/// The instructions of a session that reviews after each unit.
-const EACH_UNIT_INSTRUCTIONS: &str = "<partitur-review>Commit each finished, coherent piece of work, then call request_review with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>";
-
-/// The instructions of a session that reviews at the end.
-const AT_END_INSTRUCTIONS: &str = "<partitur-review>When all the work is done and committed, call request_review once with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>";
-
 /// What the next prompt of a session whose reviews were turned off after its instructions
 /// went out starts with.
-pub(crate) const REVIEWS_OFF_NOTE: &str = "<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>";
-
-/// What the next prompt of a session whose review mode changed to `mode` after its
-/// instructions went out starts with: the instructions of the new mode, or
-/// [`REVIEWS_OFF_NOTE`].
-pub(super) fn review_note(mode: ReviewMode) -> &'static str {
-    review_instructions(mode).unwrap_or(REVIEWS_OFF_NOTE)
+pub(crate) fn reviews_off_note() -> String {
+    review_block(text!("first-prompt/review-off.md"))
 }
 
-/// The instructions a session reviewed as `mode` gets with its first prompt; `None` when it
-/// is not reviewed.
+/// What the next prompt of a session whose review mode changed to `mode` after its
+/// instructions went out starts with: the instructions of the new mode, or the
+/// [note that reviews are off](reviews_off_note).
+pub(super) fn review_note(mode: ReviewMode) -> String {
+    review_instructions(mode).unwrap_or_else(reviews_off_note)
+}
+
+/// The instructions a session reviewed as `mode` gets with its first prompt: after each unit
+/// or at the end. `None` when it is not reviewed.
 #[must_use]
-pub fn review_instructions(mode: ReviewMode) -> Option<&'static str> {
-    match mode {
-        ReviewMode::None => None,
-        ReviewMode::EachUnit => Some(EACH_UNIT_INSTRUCTIONS),
-        ReviewMode::AtEnd => Some(AT_END_INSTRUCTIONS),
-    }
+pub fn review_instructions(mode: ReviewMode) -> Option<String> {
+    let instructions = match mode {
+        ReviewMode::None => return None,
+        ReviewMode::EachUnit => text!("first-prompt/review-each-unit.md"),
+        ReviewMode::AtEnd => text!("first-prompt/review-at-end.md"),
+    };
+    Some(review_block(instructions))
+}
+
+/// `text` as a `<partitur-review>` block on one line.
+fn review_block(text: &str) -> String {
+    Block::new("partitur-review").text(text).to_inline()
 }
 
 /// A review of a session with what the tab shows of it.

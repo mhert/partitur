@@ -497,7 +497,7 @@ fn assert_prompted_with_instructions(
         [inject(
             &disk_chain(project, Some(repository)),
             &format!(
-                "Your session is titled \"{}\". If your work drifts from that title, propose a new one with propose_title.\n\n{}",
+                "<partitur-note>Your session is titled \"{}\". If your work drifts from that title, propose a new one with propose_title.</partitur-note>\n\n{}",
                 child.title, child.prompt
             )
         )]

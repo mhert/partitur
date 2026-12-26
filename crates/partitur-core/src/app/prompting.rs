@@ -16,13 +16,14 @@
 //! What is sent and recorded: the content of a prompt, [`compose_prompt`], what a sent prompt
 //! marks on the session, [`prompt_sent`], what a backend session is opened with, [`setup_of`],
 //! why a session takes no user prompt, [`prompt_refusal`], the records of a user turn,
-//! [`user_records`], the first prompt of a session, [`first_prompt`] and
+//! [`user_records`], the first prompt of a session, [`recorded_prompt`], [`first_prompt`] and
 //! [`record_first_prompt`], the notices of a closed connection, [`closed_notice`], and of a
 //! skipped instruction file, [`skipped_notice`], and the prompt that resumes an interrupted
 //! session, [`RESUME_PROMPT`].
 
 use super::{AppError, QueuedPrompt};
 use crate::backend::{PromptContent, SentAttachment, SessionSetup};
+use crate::blocks::Block;
 use crate::context::SessionContext;
 use crate::host::NotConnected;
 use crate::ids::BackendId;
@@ -121,7 +122,8 @@ pub(super) struct Composed {
 /// [review instructions](review_instructions) of the session's mode and a blank line unless
 /// the session is an orchestrator; a mode without review instructions adds nothing. An
 /// orchestrator's text is its [project block](project_block), a blank line and the body; a
-/// child's is its [title note](child_title_note), a blank line and the body; any other
+/// child's is its [title note](child_title_note) as a `<partitur-note>` block on one line, a
+/// blank line and the body; any other
 /// session's is the body. No role is among them: a session reads its role in its system text
 /// ([`setup_of`]). The context's instruction files are [put before](inject) that text, and the
 /// files it skipped are returned.
@@ -144,7 +146,8 @@ pub(super) fn compose_prompt<'a>(
         let text = if session.role.is_orchestrator() {
             format!("{}\n\n{body}", project_block(parts.project, &context))
         } else if session.role.parent().is_some() {
-            format!("{}\n\n{body}", child_title_note(&session.title))
+            let note = Block::new("partitur-note").text(&child_title_note(&session.title));
+            format!("{}\n\n{body}", note.to_inline())
         } else {
             body
         };
@@ -227,6 +230,19 @@ pub(super) fn user_records(text: &str, sent: &[SentAttachment]) -> Vec<Transcrip
         records.push(TranscriptRecord::UserAttachments(sent.to_vec()));
     }
     records
+}
+
+/// The prompt of a turn as its `records` keep it: the text of the first of them that records
+/// a prompt's text, whoever wrote the prompt. `None` when none does, as for a child's result.
+/// A prompt of Partitur's is recorded without the tags it is sent in, so this is what a session
+/// keeps as its first prompt.
+pub(super) fn recorded_prompt(records: &[TranscriptRecord]) -> Option<&str> {
+    records.iter().find_map(|record| match record {
+        TranscriptRecord::UserText(text)
+        | TranscriptRecord::OrchestratorPrompt(text)
+        | TranscriptRecord::PartiturPrompt(text) => Some(text.as_str()),
+        _ => None,
+    })
 }
 
 /// The first prompt a turn started with `text` gives `session`: `text` when the turn is its

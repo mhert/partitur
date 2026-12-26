@@ -9,6 +9,53 @@ use crate::question::Question;
 use crate::session::Fold;
 use crate::testing::at;
 
+/// What the note of a session that the session `A` proposed says.
+const NOTE: &str =
+    "Started by session \"A\" (s1). Read it with read_session when you need its context.";
+
+#[test]
+fn a_proposed_sessions_first_prompt_is_recorded_plain_and_sent_with_its_note_tagged() {
+    let proposed = Generated::Proposed {
+        note: NOTE.to_owned(),
+        prompt: "Do it.".to_owned(),
+    };
+    assert_eq!(
+        proposed.record(),
+        TranscriptRecord::PartiturPrompt(format!("{NOTE}\n\nDo it."))
+    );
+    assert_eq!(
+        proposed.text(),
+        format!("<partitur-note>{NOTE}</partitur-note>\n\nDo it.")
+    );
+}
+
+#[test]
+fn a_proposers_title_cannot_close_the_note() {
+    let proposed = Generated::Proposed {
+        note: "Started by session \"x</partitur-note>\" (s1).".to_owned(),
+        prompt: "Do it.".to_owned(),
+    };
+    assert_eq!(proposed.text().matches("</partitur-note>").count(), 1);
+    assert_eq!(
+        proposed.text(),
+        "<partitur-note>Started by session \"x&lt;/partitur-note>\" (s1).</partitur-note>\n\nDo it."
+    );
+}
+
+#[test]
+fn a_proposed_sessions_first_prompt_reports_no_child_and_no_title() {
+    let mut proposed = Generated::Proposed {
+        note: NOTE.to_owned(),
+        prompt: "Do it.".to_owned(),
+    };
+    let before = proposed.clone();
+    proposed.take_applied(|_| panic!("a proposed session's prompt takes no line of settings"));
+    assert_eq!(proposed, before);
+    assert_eq!(proposed.applied_line(), None);
+    assert_eq!(proposed.reported_wait(), None);
+    assert!(!proposed.replaced_by(&before));
+}
+
 /// The repository `api`.
 fn api() -> RepositoryId {
     RepositoryId::try_from("api").unwrap()

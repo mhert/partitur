@@ -9,7 +9,7 @@ use crate::machine_path::{Machine, MachinePath};
 use crate::testing::at;
 use std::sync::Arc;
 
-use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
+use crate::app::reviews::{review_instructions, reviews_off_note};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
     backend_id, call_propose, call_send_to_child, call_tool, connect_pc, decision, deferred,
@@ -511,15 +511,16 @@ fn the_next_prompt_carries_the_new_review_instructions() {
     );
     assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
     finish(&mut family.fixture, &child, "Done.");
-    assert!(last_prompt(&family.fixture.backend, &child).starts_with(each_unit));
+    assert!(last_prompt(&family.fixture.backend, &child).starts_with(&each_unit));
     finish(&mut family.fixture, &child, "Done.");
-    assert!(!last_prompt(&family.fixture.backend, &child).starts_with(each_unit));
+    assert!(!last_prompt(&family.fixture.backend, &child).starts_with(&each_unit));
 
     apply(&mut family, settings("claude", None, None));
     finish(&mut family.fixture, &child, "Done.");
-    assert!(last_prompt(&family.fixture.backend, &child).starts_with(REVIEWS_OFF_NOTE));
+    let off = reviews_off_note();
+    assert!(last_prompt(&family.fixture.backend, &child).starts_with(&off));
     finish(&mut family.fixture, &child, "Done.");
-    assert!(!last_prompt(&family.fixture.backend, &child).starts_with(REVIEWS_OFF_NOTE));
+    assert!(!last_prompt(&family.fixture.backend, &child).starts_with(&off));
     assert!(!family.fixture.app.session(&child).unwrap().review_note);
 }
 
@@ -548,7 +549,7 @@ fn fresh_instructions_carry_the_review_block_and_clear_the_note() {
     answer_files(&mut family.fixture);
 
     let prompt = last_prompt(&family.fixture.backend, &child);
-    assert_eq!(prompt.matches(at_end).count(), 1);
+    assert_eq!(prompt.matches(&at_end).count(), 1);
     assert!(!family.fixture.app.session(&child).unwrap().review_note);
 }
 
@@ -565,7 +566,7 @@ fn superseding_the_review_releases_a_queued_follow_up() {
 
     assert_eq!(deferred(&family.fixture.app, &child), 0);
     let prompt = last_prompt(&family.fixture.backend, &child);
-    assert!(prompt.starts_with(REVIEWS_OFF_NOTE), "{prompt}");
+    assert!(prompt.starts_with(&reviews_off_note()), "{prompt}");
     assert!(prompt.ends_with("Also add tests"), "{prompt}");
     assert_eq!(status(&family.fixture.app, &child), Status::Running);
 }

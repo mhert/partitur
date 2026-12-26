@@ -228,12 +228,15 @@ impl Approved {
     }
 
     /// The first prompt of an approved session proposed with `prompt`: the prompt from its
-    /// orchestrator for a child; for a sibling, Partitur's prompt of the note, a blank line
-    /// and `prompt`.
+    /// orchestrator for a child; for a sibling, Partitur's prompt of a proposed session, which
+    /// carries the note and `prompt`.
     pub(super) fn first_prompt(&self, prompt: &str) -> Generated {
         match self {
             Self::Children => Generated::FromOrchestrator(prompt.to_owned()),
-            Self::Siblings { note } => Generated::Wake(format!("{note}\n\n{prompt}")),
+            Self::Siblings { note } => Generated::Proposed {
+                note: note.clone(),
+                prompt: prompt.to_owned(),
+            },
         }
     }
 

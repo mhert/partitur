@@ -310,7 +310,10 @@ fn any_other_proposers_approved_session_is_a_sibling_with_the_note_that_names_it
     assert_eq!(approved.parent(&plain.id), None);
     assert_eq!(
         approved.first_prompt("/brainstorming Add the endpoint"),
-        Generated::Wake(format!("{note}\n\n/brainstorming Add the endpoint"))
+        Generated::Proposed {
+            note: note.clone(),
+            prompt: "/brainstorming Add the endpoint".into()
+        }
     );
     assert_eq!(
         approved_as(&child),

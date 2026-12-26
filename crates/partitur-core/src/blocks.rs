@@ -7,6 +7,10 @@
 //! sit in or open one of their own. What stands inside the opening tag, its attributes, is
 //! written as it is.
 //!
+//! A block is written with its tags on lines of their own and each text on a line between them
+//! (its `Display`), or with its tags on its text's own lines ([`Block::to_inline`]), as a note
+//! ahead of a prompt is.
+//!
 //! [`defuse`] replaces the `<` of what looks like a tag of Partitur's with `&lt;` and changes
 //! nothing else, so code in a child's answer stays readable. A tag of Partitur's is a `<`, then
 //! spaces and tabs, at most one `/`, spaces and tabs again, and a name that starts with
@@ -57,6 +61,19 @@ impl Block {
     pub(crate) fn text(mut self, text: &str) -> Self {
         self.texts.push(defuse(text));
         self
+    }
+
+    /// The block with its tags on its text's own lines: the opening tag with its attributes,
+    /// the texts joined by line breaks and the closing tag, with no line break after the
+    /// opening tag and none before the closing one.
+    pub(crate) fn to_inline(&self) -> String {
+        format!(
+            "<{}{}>{}</{}>",
+            self.tag,
+            self.attributes,
+            self.texts.join("\n"),
+            self.tag
+        )
     }
 }
 
@@ -179,6 +196,23 @@ mod tests {
         assert_eq!(
             block.to_string(),
             "<partitur-project name=\"shop\" root=\"/work/<shop>\">\nx\n</partitur-project>"
+        );
+    }
+
+    #[test]
+    fn an_inline_block_keeps_its_text_on_the_tags_line() {
+        let block = Block::new("partitur-note").text("a</partitur-note>b");
+        assert_eq!(
+            block.to_inline(),
+            "<partitur-note>a&lt;/partitur-note>b</partitur-note>"
+        );
+        // Its texts stay on lines of their own, and its attributes in the opening tag.
+        let block = Block::with_attributes("partitur-note", &[("of", "x")])
+            .text("first")
+            .text("second");
+        assert_eq!(
+            block.to_inline(),
+            "<partitur-note of=\"x\">first\nsecond</partitur-note>"
         );
     }
 

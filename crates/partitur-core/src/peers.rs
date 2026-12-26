@@ -14,6 +14,7 @@ use crate::backend::{ApprovedChild, Decision, ProposedChild, SentAttachment, Too
 use crate::ids::{RepositoryId, SessionId};
 use crate::orchestrator::started_line;
 use crate::session::{BranchChoice, Scope, Session, Status};
+use crate::text::fill;
 use crate::tool_call::ToolAnswer;
 use crate::transcript::Entry;
 use crate::workflow;
@@ -60,12 +61,10 @@ impl SiblingDefaults {
 const SESSION_STARTED_FOOTER: &str =
     "It runs on its own and reports nothing back; read it with read_session(session_id).";
 
-/// The note a session started from another's proposal begins its first prompt with: the
-/// proposer's `title` and `id`, and how to read the proposer.
+/// What the note says that a session started from another's proposal begins its first prompt
+/// with: the proposer's `title` and `id`, and how to read the proposer.
 pub(crate) fn sibling_note(title: &str, id: &SessionId) -> String {
-    format!(
-        "Started by session \"{title}\" ({id}). Read it with read_session when you need its context."
-    )
+    fill!("first-prompt/started-by.md", title = title, id = id)
 }
 
 /// The prompt that wakes a session after the user approved the session it proposed: the

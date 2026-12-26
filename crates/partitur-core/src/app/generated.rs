@@ -1,12 +1,16 @@
 //! The prompts Partitur writes to a session on its own, [`Generated`]: what each records in the
 //! receiving session's transcript, the text the agent is prompted with, and which takes the
-//! place of another while both wait. Also how a child's final message is read from its
+//! place of another while both wait. The two differ where a prompt is sent with tags of
+//! Partitur's: the first prompt of a session another session proposed is recorded as its note, a
+//! blank line and the proposed prompt, and sent with the note in a `<partitur-note>` block on
+//! one line. Also how a child's final message is read from its
 //! transcript, what the result of a child's turn tells its parent
 //! ([`Generated::child_result`]), and what a child result takes and leaves when it goes out:
 //! the line of settings that applied to the child, and the wait it reports.
 
 use crate::app::sessions::Sessions;
 use crate::backend::{ChildOutcome, ChildState, TitleProposal, TurnOrigin};
+use crate::blocks::Block;
 use crate::ids::{RepositoryId, SessionId};
 use crate::orchestrator::{child_result_prompt, title_proposal_prompt};
 use crate::record::TranscriptRecord;
@@ -21,6 +25,13 @@ pub(super) const NO_FINAL_MESSAGE: &str = "(no final message)";
 pub(super) enum Generated {
     /// Wakes an orchestrator, for example with the decision on its proposal.
     Wake(String),
+    /// The first prompt of a session another session proposed.
+    Proposed {
+        /// What the note ahead of the prompt says: who proposed the session.
+        note: String,
+        /// The prompt the session was proposed with.
+        prompt: String,
+    },
     /// A prompt an orchestrator sends one of its children.
     FromOrchestrator(String),
     /// A child's finished turn, reported to its orchestrator.
@@ -117,6 +128,9 @@ impl Generated {
     pub(super) fn record(&self) -> TranscriptRecord {
         match self {
             Self::Wake(text) => TranscriptRecord::PartiturPrompt(text.clone()),
+            Self::Proposed { note, prompt } => {
+                TranscriptRecord::PartiturPrompt(format!("{note}\n\n{prompt}"))
+            }
             Self::FromOrchestrator(text) => TranscriptRecord::OrchestratorPrompt(text.clone()),
             Self::ChildResult {
                 child,
@@ -153,6 +167,10 @@ impl Generated {
     pub(super) fn text(&self) -> String {
         match self {
             Self::Wake(text) | Self::FromOrchestrator(text) => text.clone(),
+            Self::Proposed { note, prompt } => {
+                let note = Block::new("partitur-note").text(note);
+                format!("{}\n\n{prompt}", note.to_inline())
+            }
             Self::ChildResult {
                 child,
                 repository,

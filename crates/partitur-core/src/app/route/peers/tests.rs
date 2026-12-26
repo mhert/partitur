@@ -700,9 +700,19 @@ fn approving_a_sibling_starts_a_top_level_session_with_the_note() {
             "Started by session \"s1\" ({id}). Read it with read_session when you need its context."
         )
     );
+    // The agent gets the note tagged; the session keeps it as its transcript records it.
     let sent = prompts(&fixture.backend, &sibling);
-    assert_eq!(sent, [format!("{note}\n\nDo the rest")]);
+    assert_eq!(
+        sent,
+        [format!(
+            "<partitur-note>{note}</partitur-note>\n\nDo the rest"
+        )]
+    );
     assert!(!sent[0].contains("Your session is titled"));
+    assert_eq!(
+        fixture.app.session(&sibling).unwrap().first_prompt,
+        format!("{note}\n\nDo the rest")
+    );
 }
 
 #[test]
