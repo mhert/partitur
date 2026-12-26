@@ -25,7 +25,10 @@ use thiserror::Error;
 use super::*;
 use crate::access::PairingOffer;
 use crate::code::PairingCode;
-use crate::endpoint::{SERVER_NAME, client_endpoint, client_tls, connecting_with, provider, shown};
+use crate::endpoint::{
+    SERVER_NAME, client_endpoint, client_tls, connecting_with, listening_with, provider,
+    server_tls, shown,
+};
 use crate::hello::HelloError;
 use crate::message::{CallId, OpeningId, SessionCommand, SessionReport};
 use crate::test_support::{
@@ -1450,6 +1453,38 @@ async fn every_connection_is_checked_anew() {
     let third = ended(TestLaptop::through(&endpoint, address).await).await;
     assert!(is_refusal(&third), "{third:?}");
     assert_eq!(asked.load(Ordering::Relaxed), 3);
+}
+
+/// [`every_connection_is_checked_anew`] with the sides changed: here the host wants to resume.
+#[tokio::test]
+async fn a_laptop_never_resumes() {
+    let (hosting, keys) = hosting();
+    let mut tls = server_tls(&hosting.identity, hosting.access).unwrap();
+    tls.send_tls13_tickets = 2;
+    tls.session_storage = rustls::server::ServerSessionMemoryCache::new(8);
+    let server = listening_with(hosting.listen, tls).unwrap();
+    let address = server.local_addr().unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (chain, key) = shown(&keys.laptop);
+    let mut tls = client_tls(&keys.host, &keys.laptop).unwrap();
+    tls.client_auth_cert_resolver = Arc::new(Counting {
+        shown: Arc::new(CertifiedKey::from_der(chain, key, &provider()).unwrap()),
+        asked: Arc::clone(&asked),
+    });
+    let endpoint = connecting_with(address.try_into().unwrap(), tls).unwrap();
+
+    for connections in 1..=2 {
+        let host = async { server.accept().await.unwrap().await.unwrap() };
+        let laptop = TestLaptop::through(&endpoint, address);
+        let (host, laptop) = within(async { tokio::join!(host, laptop) }).await;
+        // What the laptop could resume with comes before this.
+        let mut stream = host.open_uni().await.unwrap();
+        within(stream.write_all(b" ")).await.unwrap();
+        within(laptop.unwrap().connection.accept_uni())
+            .await
+            .unwrap();
+        assert_eq!(asked.load(Ordering::Relaxed), connections);
+    }
 }
 
 #[tokio::test]

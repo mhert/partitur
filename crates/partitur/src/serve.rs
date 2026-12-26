@@ -295,9 +295,8 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::SystemTime;
 
-    use partitur_remote::{Identity, PairedLaptop, PairingCode, PairingOffer};
+    use partitur_remote::{Identity, PairedLaptop};
     use tempfile::TempDir;
 
     use super::*;
@@ -370,33 +369,6 @@ mod tests {
         fs::write(&file, content).unwrap();
         pairings.look();
         assert_eq!(known(&pairings), ["damaged", "new", "whole"]);
-    }
-
-    #[test]
-    fn a_look_takes_over_the_offered_code() {
-        let data_dir = tempfile::tempdir().unwrap();
-        let pairings = pairings(&data_dir);
-        let now = SystemTime::now();
-        let takes_codes = || {
-            pairings.look();
-            pairings.access.takes_codes(now)
-        };
-        assert!(!takes_codes());
-
-        let code = PairingCode::generate().unwrap();
-        let offer = PairingOffer::starting(code.clone(), now);
-        pairings.files.set_offer(&offer).unwrap();
-        assert!(takes_codes());
-
-        let file = pairings.files.folder().join("code.json");
-        let content = fs::read(&file).unwrap();
-        fs::write(&file, "{").unwrap();
-        assert!(!takes_codes());
-
-        fs::write(&file, content).unwrap();
-        assert!(takes_codes());
-        pairings.files.withdraw(&code).unwrap();
-        assert!(!takes_codes());
     }
 
     #[test]

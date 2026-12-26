@@ -383,6 +383,19 @@ mod tests {
         );
     }
 
+    /// Either is enough to keep a laptop from resuming, so no connection shows that one is missing.
+    #[test]
+    fn a_host_gives_no_ticket_and_keeps_no_session() {
+        let (hosting, _) = hosting();
+
+        let tls = server_tls(&hosting.identity, hosting.access).unwrap();
+
+        assert_eq!(tls.send_tls13_tickets, 0);
+        assert!(!tls.session_storage.can_cache());
+        assert!(!tls.session_storage.put(vec![1], vec![2]));
+        assert_eq!(tls.session_storage.get(&[1]), None);
+    }
+
     #[test]
     fn the_key_exchange_is_post_quantum() {
         let first = provider().kx_groups.first().map(|group| group.name());

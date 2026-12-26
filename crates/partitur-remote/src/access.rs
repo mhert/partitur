@@ -255,8 +255,7 @@ impl Access {
     }
 
     /// Whether a code is valid at `now`, so that a laptop nobody knows may try to pair.
-    #[must_use]
-    pub fn takes_codes(&self, now: SystemTime) -> bool {
+    pub(crate) fn takes_codes(&self, now: SystemTime) -> bool {
         self.state().valid_code(now).is_some()
     }
 

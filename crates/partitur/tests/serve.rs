@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -25,7 +25,9 @@ use partitur_core::{
 };
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
-use partitur_remote::{Certificate, HostAddress, Identity, NotLoopback, RemoteHost, Sinks};
+use partitur_remote::{
+    Certificate, HostAddress, Identity, NotLoopback, PairingCode, RemoteHost, Sinks,
+};
 use partitur_store::{DataLock, StatePaths};
 use tempfile::TempDir;
 
@@ -110,10 +112,12 @@ impl Home {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let certificate = BASE64.encode(self.laptop.certificate().as_der());
         let file = serde_json::json!({ "name": "laptop", "certificate": certificate });
-        // A program that runs finds the whole file or none.
-        let unfinished = path.with_extension("new");
-        fs::write(&unfinished, file.to_string()).unwrap();
-        fs::rename(unfinished, path).unwrap();
+        replace(&path, &file.to_string());
+    }
+
+    /// What the program has logged, if it logs to the file `log`.
+    fn log(&self) -> String {
+        fs::read_to_string(self.path().join("log")).unwrap()
     }
 
     fn config_file(&self) -> PathBuf {
@@ -187,6 +191,13 @@ impl Home {
     }
 }
 
+/// Writes `text` to `path`. A program that runs finds the whole file or the one before.
+fn replace(path: &Path, text: &str) {
+    let unfinished = path.with_extension("new");
+    fs::write(&unfinished, text).unwrap();
+    fs::rename(unfinished, path).unwrap();
+}
+
 /// A running `partitur serve` and what it said it can be reached with. Dropping it ends it.
 struct Serving {
     program: Child,
@@ -205,12 +216,14 @@ impl Serving {
 
     /// Starts the program as [`start`](Self::start) does, with `log` as its standard error.
     fn logging_to(home: &Home, log: impl Into<Stdio>) -> Self {
-        let mut program = home
-            .serve("127.0.0.1:0")
-            .stdout(Stdio::piped())
-            .stderr(log)
-            .spawn()
-            .unwrap();
+        let mut command = home.serve("127.0.0.1:0");
+        command.stderr(log);
+        Self::run(home, command)
+    }
+
+    /// Runs `command`, which is one of [`Home::serve`], and waits until it says that it listens.
+    fn run(home: &Home, mut command: Command) -> Self {
+        let mut program = command.stdout(Stdio::piped()).spawn().unwrap();
         let stdout = program.stdout.take().unwrap();
         // Made before anything can fail, since dropping it ends the program.
         let mut serving = Self {
@@ -475,21 +488,75 @@ fn a_removed_file_ends_the_connection_and_its_agents() {
 fn it_says_once_which_file_it_cannot_read() {
     let home = Home::without_a_laptop();
     let serving = Serving::start(&home);
-    let code = home.serves().join("code.json");
-    let lines = || {
-        let log = fs::read_to_string(home.path().join("log")).unwrap();
+    let (laptop, code) = (home.laptop_file(), home.serves().join("code.json"));
+    let lines = |file: &Path| {
+        let log = home.log();
         assert!(!log.contains("secret"), "{log}");
-        let reason = format!("{} is damaged", code.display());
+        let reason = format!("{} is damaged", file.display());
         log.lines().filter(|line| line.contains(&reason)).count()
     };
 
+    fs::create_dir(laptop.parent().unwrap()).unwrap();
+    fs::write(&laptop, "{ \"secret").unwrap();
+    until("the line of the laptop", || lines(&laptop) > 0);
+    // Each of the next two is seen by another look at the files.
     fs::write(&code, "{ \"secret").unwrap();
-    until("the line in the log", || lines() > 0);
-
-    // Another look at the files has to be over once the laptop is let in.
+    until("the line of the code", || lines(&code) > 0);
     home.pair();
     serving.let_in();
-    assert_eq!(lines(), 1);
+
+    assert_eq!((lines(&laptop), lines(&code)), (1, 1));
+}
+
+/// Whether a stranger gets through the handshake is up to the code. The stranger is told the same
+/// either way, so the log has to tell.
+#[test]
+fn a_stranger_gets_through_the_handshake_only_while_a_code_is_offered() {
+    let home = Home::without_a_laptop();
+    let mut command = home.serve("127.0.0.1:0");
+    command
+        .env("RUST_LOG", "partitur_remote=debug")
+        .stderr(File::create(home.path().join("log")).unwrap());
+    let serving = Serving::run(&home, command);
+    let gets_through = || {
+        let stranger = Identity::generate().unwrap();
+        let fingerprint = stranger.certificate().fingerprint().to_string();
+        let host = HostAddress {
+            identity: Arc::new(stranger),
+            ..serving.host()
+        };
+        assert_eq!(Laptop::try_connect(host).err().as_deref(), Some(UNKNOWN));
+        let line = || {
+            let log = home.log();
+            let mut lines = log.lines();
+            lines
+                .find(|line| line.contains(&fingerprint))
+                .map(str::to_owned)
+        };
+        until("the line of the stranger", || line().is_some());
+        let line = line().unwrap();
+        let through = line.contains("was sent away");
+        assert_ne!(through, line.contains("was refused"), "{line}");
+        through
+    };
+    assert!(!gets_through());
+
+    let file = home.serves().join("code.json");
+    let code = PairingCode::generate().unwrap().to_string();
+    let until_then = SystemTime::now() + Duration::from_mins(5);
+    let until_then = until_then.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    let offer = serde_json::json!({ "code": code, "until": until_then.as_secs() });
+    replace(&file, &offer.to_string());
+    until("the offer", gets_through);
+
+    replace(&file, "{");
+    until("the end of a damaged offer", || !gets_through());
+
+    replace(&file, &offer.to_string());
+    until("the offer again", gets_through);
+
+    fs::remove_file(&file).unwrap();
+    until("the end of the offer", || !gets_through());
 }
 
 /// The laptops know this computer by its certificate, so it has to stay the same.
