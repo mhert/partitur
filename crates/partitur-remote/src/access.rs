@@ -55,6 +55,26 @@ pub struct InvalidName;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LaptopName(String);
 
+impl LaptopName {
+    /// This name with `number` after it, for one more laptop of the same name. The name is cut
+    /// where both together would be too long.
+    ///
+    /// ```
+    /// use partitur_remote::LaptopName;
+    ///
+    /// let name: LaptopName = "laptop".parse()?;
+    /// assert_eq!(name.numbered(2).to_string(), "laptop 2");
+    /// # Ok::<(), partitur_remote::InvalidName>(())
+    /// ```
+    #[must_use]
+    pub fn numbered(&self, number: u32) -> Self {
+        let number = format!(" {number}");
+        let room = MAX_NAME.saturating_sub(number.len());
+        let name: String = self.0.chars().take(room).collect();
+        Self(format!("{}{number}", name.trim_end()))
+    }
+}
+
 impl FromStr for LaptopName {
     type Err = InvalidName;
 
@@ -756,6 +776,24 @@ mod tests {
             InvalidName.to_string(),
             "a computer's name has 1 to 64 characters and no line break"
         );
+    }
+
+    #[test]
+    fn a_name_with_its_number_stays_a_name() {
+        let longest = "ä".repeat(64);
+        let cut = "x".repeat(61);
+        for (name, number, numbered) in [
+            ("laptop", 2, "laptop 2".to_owned()),
+            ("laptop 2", 13, "laptop 2 13".to_owned()),
+            (&longest, 2, format!("{} 2", "ä".repeat(62))),
+            (&longest, 10, format!("{} 10", "ä".repeat(61))),
+            // The cut leaves a space at the end, which goes too.
+            (&format!("{cut} yz"), 2, format!("{cut} 2")),
+        ] {
+            let name: LaptopName = name.parse().unwrap();
+
+            assert_eq!(name.numbered(number), numbered.parse().unwrap());
+        }
     }
 
     #[test]
