@@ -31,6 +31,7 @@ pub(crate) mod lookups;
 pub(crate) mod markdown_cache;
 pub(crate) mod new_session_sheet;
 mod notices;
+pub(crate) mod open_sheet;
 pub(crate) mod paste;
 mod prepare;
 mod previews;

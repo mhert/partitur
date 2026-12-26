@@ -129,6 +129,78 @@ fn orchestrated_and_another_project(dir: &TempDir) -> (Orchestrated, SessionId) 
     (fixture, session)
 }
 
+/// What a click on the widget `id` sends.
+fn clicked(state: &State, id: &str) -> Vec<Message> {
+    let mut ui = simulator(view(state));
+    ui.click(Id::from(id.to_owned())).unwrap();
+    ui.into_messages().collect()
+}
+
+#[test]
+fn without_a_host_the_row_opens_the_dialog() {
+    let (state, ..) = empty_state();
+
+    let sent = clicked(&state, "open-project-folder");
+
+    assert_eq!(sent, [Message::Projects(ProjectsMessage::OpenFolder)]);
+}
+
+#[test]
+fn with_a_host_the_row_offers_the_machines() {
+    let mut on = crate::test_support::on_host();
+    let pc = partitur_core::testing::host("pc");
+    let shown = |state: &State, text: &str| simulator(view(state)).find(text.to_owned()).is_ok();
+    assert!(!shown(&on.state, "This computer"));
+    let sent = clicked(&on.state, "open-project-folder");
+    assert_eq!(sent, [Message::Projects(ProjectsMessage::ToggleMachines)]);
+
+    apply(&mut on.state, [ProjectsMessage::ToggleMachines]);
+
+    assert!(shown(&on.state, "This computer"));
+    assert!(shown(&on.state, "pc"));
+    assert!(shown(&on.state, "not connected"));
+    let sent = clicked(&on.state, "open-on-this-computer");
+    assert_eq!(sent, [Message::Projects(ProjectsMessage::OpenFolder)]);
+    let sent = clicked(&on.state, "open-on-host-pc");
+    let open = ProjectsMessage::OpenOn(pc);
+    assert_eq!(sent, [Message::Projects(open.clone())]);
+
+    apply(&mut on.state, [open]);
+    assert!(on.state.open.is_some());
+    assert_eq!(on.state.projects.machine, None);
+}
+
+#[test]
+fn a_machine_is_picked_with_the_keys() {
+    let mut on = crate::test_support::on_host();
+    apply(&mut on.state, [ProjectsMessage::ToggleMachines]);
+    let press = |state: &mut State, key| {
+        let _task = update(state, Message::Key(key));
+    };
+
+    press(&mut on.state, BareKey::ArrowUp);
+    assert_eq!(on.state.projects.machine, Some(0));
+    for _ in 0..2 {
+        press(&mut on.state, BareKey::ArrowDown);
+        assert_eq!(on.state.projects.machine, Some(1), "pc is the last");
+    }
+    press(&mut on.state, BareKey::Escape);
+    assert_eq!(on.state.projects.machine, None);
+
+    apply(&mut on.state, [ProjectsMessage::ToggleMachines]);
+    press(&mut on.state, BareKey::ArrowDown);
+    press(&mut on.state, BareKey::Enter);
+    assert!(on.state.open.is_some());
+
+    // The choice does not wait for the user on another tab, nor once there is no host.
+    on.state.open = None;
+    apply(&mut on.state, [ProjectsMessage::ToggleMachines]);
+    let links = partitur_core::NoHostLinks;
+    on.state.app.set_hosts(Box::new(links), Vec::new());
+    apply(&mut on.state, [ProjectsMessage::MachineDown]);
+    assert_eq!(on.state.projects.machine, None);
+}
+
 /// Shows the child of `fixture`'s orchestrator, which starts folded.
 fn expand(fixture: &mut Orchestrated) {
     fixture

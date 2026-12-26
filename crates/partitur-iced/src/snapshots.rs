@@ -6,7 +6,8 @@
 //! answered, then once it is cancelled too, and of a session whose tool calls show a widget
 //! painted, loading and unavailable), the card of an orchestrator's proposed settings for its child
 //! (undecided, with its row open and approved), the settings' page of the hosts (with a row
-//! unfolded, and with the form of a new host), the viewer over a session whose agent drew an SVG,
+//! unfolded, and with the form of a new host), the machines a folder is opened on and the sheet
+//! that lists the folders of a host, the viewer over a session whose agent drew an SVG,
 //! the rows of a drawing, a page and a picture an agent showed, in the conversation and in an
 //! orchestrator's timeline,
 //! the search panel (while it searches and with its answer), the delete sheet of an
@@ -43,8 +44,8 @@ use iced::Size;
 use iced::theme::Mode;
 use iced_test::Simulator;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, connect_host, host, repo_info,
-    single_claude,
+    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, at_host, connect_host, host,
+    repo_info, single_claude,
 };
 use partitur_core::{
     App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, ChildChoice,
@@ -64,13 +65,14 @@ use crate::app::{Message, State, Tab, boot, update, view};
 use crate::confirm_sheet::ConfirmMessage;
 use crate::jump::JumpMessage;
 use crate::new_session_sheet::NewSessionMessage;
+use crate::open_sheet::OpenMessage;
 use crate::projects_view::ProjectsMessage;
 use crate::review_view::ReviewMessage;
 use crate::session_view::{ProposalMessage, SessionMessage, SettingsMessage};
 use crate::settings_sheet::{HostKey, HostMessage};
 use crate::test_support::{
     HEAD, Orchestrated, START, attach, deliver, deliver_tool, deliver_widget, feed, first_output,
-    host_settings, plain, read_message, reviewed, settle_files, settle_git, settle_ports,
+    host_settings, on_host, plain, read_message, reviewed, settle_files, settle_git, settle_ports,
 };
 use crate::{settings, theme};
 
@@ -1853,6 +1855,33 @@ fn host_screens() {
     render(state, "settings-hosts-adding");
 }
 
+/// Renders the tree of a window without projects while it offers the machines to open a folder on
+/// (`open-machines`), and the sheet that lists the folders of a host (`open-on-host`).
+fn open_screens() {
+    let mut on = on_host();
+    let home = at_host("pc", "/home/pc");
+    let projects = ["ProjectsApp", "backup", "partitur", "shop", "website"];
+    for name in projects {
+        let folder = home.join("Development").join(name);
+        on.files.add_folder(&folder);
+        if name != "backup" {
+            on.files.add_folder(folder.join(".git"));
+        }
+    }
+    let toggle = Message::Projects(ProjectsMessage::ToggleMachines);
+    let _task = update(&mut on.state, toggle);
+    render(&mut on.state, "open-machines");
+
+    let open = Message::Projects(ProjectsMessage::OpenOn(host("pc")));
+    let _task = update(&mut on.state, open);
+    on.connect();
+    on.settle();
+    let enter = OpenMessage::Enter(home.join("Development"));
+    let _task = update(&mut on.state, Message::Open(enter));
+    on.settle();
+    render(&mut on.state, "open-on-host");
+}
+
 /// Renders the card of an orchestrator's proposed settings for its child in `api`, which is in
 /// its turn: the agent of the child lists its models, and the orchestrator suggests another
 /// backend and reviews at the end (`settings-proposed`), with the row open (`settings-row`);
@@ -2397,6 +2426,7 @@ fn every_screen() {
 
     settings_screens();
     host_screens();
+    open_screens();
 
     let mut review = review_open();
     render(&mut review.state, "review-open");

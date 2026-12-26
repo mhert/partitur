@@ -27,8 +27,8 @@ use partitur_core::{
     AgentUpdate, App, AppliedConfig, Approval, BackendEvent, BackendId, BackendInfo,
     BackendSessionId, BranchChoice, ChildChoice, ConfigEdit, ConfigEvent, ConfigProblem,
     ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, GlobalSettings, HostConfig,
-    HostEntry, HostFacts, HostId, Machine, MachinePath, ModuleEvent, PartiturTool, ProblemAt,
-    ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason,
+    HostEntry, HostEvent, HostFacts, HostId, Machine, MachinePath, ModuleEvent, PartiturTool,
+    ProblemAt, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason,
     SuperpowersV7Event, ToolCall, TranscriptRecord, WriteRefusal,
 };
 use partitur_widget_host::WidgetHostEvent;
@@ -749,6 +749,90 @@ fn plain_of(
         host,
         files,
         _dir: dir,
+    }
+}
+
+/// A window without projects over a files fake in memory, whose configuration names the host `pc`.
+pub(crate) struct OnHost {
+    pub(crate) state: State,
+    pub(crate) files: MemoryFiles,
+    pub(crate) links: RecordingHostLinks,
+}
+
+/// An [`OnHost`] whose host is not connected.
+pub(crate) fn on_host() -> OnHost {
+    let store = MemoryStore::new();
+    let files = MemoryFiles::new().with_settings_from(store.clone());
+    let (backends, default) = single_claude();
+    let app = App::load(
+        Box::new(RecordingBackend::new()),
+        Box::new(store.clone()),
+        Box::new(store),
+        Box::new(MemoryGit::new()),
+        Box::new(files.clone()),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(partitur_core::testing::FixedClock::default()),
+    )
+    .unwrap();
+    let mut state = booted(app);
+    let links = RecordingHostLinks::new();
+    let config = HostConfig {
+        host: host("pc"),
+        address: "pc.test".parse().unwrap(),
+        file_opener: None,
+    };
+    state.app.set_hosts(Box::new(links.clone()), vec![config]);
+    OnHost {
+        state,
+        files,
+        links,
+    }
+}
+
+impl OnHost {
+    /// The host answers the connection that was asked for last, with the home folder `/home/pc`.
+    pub(crate) fn connect(&mut self) {
+        self.connect_with_home(Some(at_host("pc", "/home/pc")));
+    }
+
+    /// The host answers the connection that was asked for last.
+    pub(crate) fn connect_with_home(&mut self, home: Option<MachinePath>) {
+        let facts = HostFacts {
+            config_error: None,
+            home,
+            temp_dirs: Vec::new(),
+            backends: self.state.app.backends().to_vec(),
+            default: self.state.app.default_backend().clone(),
+        };
+        let host = host("pc");
+        let link = self.links.link(&host).unwrap();
+        self.hear(HostEvent::Connected { host, link, facts });
+    }
+
+    /// The connection to the host is lost because of `reason`.
+    pub(crate) fn lose(&mut self, reason: &str) {
+        let host = host("pc");
+        let link = self.links.link(&host).unwrap();
+        let reason = reason.to_owned();
+        self.hear(HostEvent::Lost { host, link, reason });
+    }
+
+    fn hear(&mut self, event: HostEvent) {
+        let _task = update(&mut self.state, Message::Host(Box::new(event)));
+    }
+
+    /// Hands the window the answers `events` of the files port.
+    pub(crate) fn hear_files(&mut self, events: Vec<partitur_core::FilesEvent>) {
+        for event in events {
+            let _task = update(&mut self.state, Message::Files(event));
+        }
+    }
+
+    /// Answers everything the files port was asked.
+    pub(crate) fn settle(&mut self) {
+        settle_files(&mut self.state, &self.files);
     }
 }
 

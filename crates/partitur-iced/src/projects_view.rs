@@ -42,7 +42,10 @@
 //! button. A folder being opened as a project follows the projects as a header of its own,
 //! with its name, its folder and a dim `scanning…`, until its scan and settings have arrived;
 //! then it is a project like the others, or, when it could not be opened, the error bar says
-//! why. The tree's last row opens another project folder.
+//! why. The tree's last row opens another project folder. With no host in the configuration it
+//! opens the folder dialog at once. With one it shows the machines below it, this computer and each
+//! host, for a click or for the arrow keys and Enter; Escape and another click hide them again.
+//! This computer opens the folder dialog, and a host the sheet that lists its folders.
 //!
 //! Deleting a session moves the cursor to the nearest row still shown and forgets what the
 //! interface remembered about the deleted sessions; when the Session, Spec, Env or Review tab
@@ -74,11 +77,11 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use partitur_core::{
-    Cleanup, Fold, MachinePath, OpeningNode, ProjectId, ProjectNode, Scope, SessionId, SessionNode,
-    Status, StepCell, TreeModel, age_label, day_month,
+    Cleanup, Fold, HostId, HostState, HostView, MachinePath, OpeningNode, ProjectId, ProjectNode,
+    Scope, SessionId, SessionNode, Status, StepCell, TreeModel, age_label, day_month,
 };
 
-use crate::app::{self, Message, Neighbour, State, Tab, report};
+use crate::app::{self, BareKey, Message, Neighbour, State, Tab, report};
 use crate::confirm_sheet::{self, Action};
 use crate::ellipsis::{keep_end, keep_head, keep_start};
 use crate::icon::{self, Icon, icon};
@@ -86,7 +89,8 @@ use crate::settings_sheet::SettingsMessage;
 use crate::status_pills::CHILD_ASKS_YOU;
 use crate::theme::Tokens;
 use crate::{
-    badge, home_path, layout, new_session_sheet, session_view, style, theme, tokens_label,
+    badge, home_path, layout, new_session_sheet, open_sheet, session_view, style, theme,
+    tokens_label,
 };
 
 /// The height of a row of the tree, in logical pixels.
@@ -236,13 +240,27 @@ pub struct ProjectsState {
     pub(crate) hovered: Option<SessionId>,
     /// The project whose header the pointer is over, which shows its close button.
     pub(crate) hovered_project: Option<ProjectId>,
+    /// While the machines to open a folder on are shown, the one the keys are on: 0 for this
+    /// computer, then the hosts.
+    pub(crate) machine: Option<usize>,
 }
 
 /// An interaction on the Projects tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectsMessage {
-    /// The user asked to open a project folder; the folder dialog opens.
+    /// The user asked to open a project folder of this computer; the folder dialog opens.
     OpenFolder,
+    /// The user asked to open a project folder on this host; the sheet that lists its folders
+    /// opens.
+    OpenOn(HostId),
+    /// The user showed the machines to open a folder on, or hid them again.
+    ToggleMachines,
+    /// The user pressed the down arrow while the machines are shown: the keys go to the next one.
+    MachineDown,
+    /// The user pressed the up arrow while the machines are shown: the keys go to the one before.
+    MachineUp,
+    /// The user pressed Enter while the machines are shown: the one the keys are on is picked.
+    PickMachine,
     /// The folder dialog closed: with the chosen folder, or `None` when it was cancelled.
     FolderPicked(Option<MachinePath>),
     /// The user asked for a new session in a project, for the given scope: the new-session
@@ -301,11 +319,17 @@ pub enum ProjectsMessage {
 
 /// The Projects tab: every project of `tree` with its sessions and repositories, drawn with
 /// the cursor and the title field of `state` and each session's activity told as of `now`
-/// (seconds since the Unix epoch), over the status line.
+/// (seconds since the Unix epoch), over the status line. A folder is opened on this computer or on
+/// one of `hosts`.
 ///
 /// The element owns what it shows, so it does not borrow `tree`, which the caller builds
 /// afresh for every frame.
-pub fn view<'a>(tree: &TreeModel, state: &'a ProjectsState, now: u64) -> Element<'a, Message> {
+pub fn view<'a>(
+    tree: &TreeModel,
+    state: &'a ProjectsState,
+    hosts: &[HostView],
+    now: u64,
+) -> Element<'a, Message> {
     let home = home_path::home();
     let mut content = Column::<Element<'_, Message>>::new()
         .spacing(PROJECT_GAP)
@@ -323,7 +347,7 @@ pub fn view<'a>(tree: &TreeModel, state: &'a ProjectsState, now: u64) -> Element
     for opening in &tree.opening {
         content = content.push(opening_header(opening, home.as_ref()));
     }
-    content = content.push(open_folder_row());
+    content = content.push(open_folder_rows(hosts, state.machine));
     // The rows' backgrounds span the frame and every row pads its content by `BLEED`, so the
     // tree's text stands where the transcript's does.
     let centred = container(content)
@@ -406,9 +430,12 @@ fn pick(state: &mut State, session: SessionId) {
     }
 }
 
-/// Drops what a change leaves behind: the fallback project once a row has the cursor, and a
-/// title field whose row is no longer shown.
+/// Drops what a change leaves behind: the fallback project once a row has the cursor, the choice of
+/// a machine once there is no host, and a title field whose row is no longer shown.
 fn settle(state: &mut State) {
+    if state.app.hosts().is_empty() {
+        state.projects.machine = None;
+    }
     if state.projects.cursor.is_some() {
         state.projects.fallback_project = None;
     }
@@ -434,11 +461,14 @@ fn commit_rename(state: &mut State) {
 /// [`update`].
 fn dispatch(state: &mut State, message: ProjectsMessage) -> Task<Message> {
     match message {
-        ProjectsMessage::OpenFolder => {
-            return Task::perform(pick_folder(), |folder| {
-                Message::Projects(ProjectsMessage::FolderPicked(folder))
-            });
+        ProjectsMessage::OpenOn(host) => return open_on(state, Some(host)),
+        ProjectsMessage::ToggleMachines => {
+            state.projects.machine = state.projects.machine.is_none().then_some(0);
         }
+        ProjectsMessage::MachineDown => move_machine(state, true),
+        ProjectsMessage::MachineUp => move_machine(state, false),
+        ProjectsMessage::PickMachine => return pick_machine(state),
+        ProjectsMessage::OpenFolder => return open_on(state, None),
         ProjectsMessage::FolderPicked(None) => {}
         ProjectsMessage::FolderPicked(Some(folder)) => {
             state.app.open_project(&folder);
@@ -1583,16 +1613,107 @@ fn new_session_row<'a>(project: &ProjectNode) -> Element<'a, Message> {
     )
 }
 
-/// The tree's last row, level with the project headers, which opens the folder dialog.
-fn open_folder_row<'a>() -> Element<'a, Message> {
-    tree_row(
+/// The tree's last row, level with the project headers, which opens a folder: with the folder
+/// dialog when there are no `hosts`, else on the machine picked from the rows below it, shown while
+/// the keys are on the one at `machine`.
+fn open_folder_rows<'a>(hosts: &[HostView], machine: Option<usize>) -> Element<'a, Message> {
+    let on_press = if hosts.is_empty() {
+        ProjectsMessage::OpenFolder
+    } else {
+        ProjectsMessage::ToggleMachines
+    };
+    let mut rows = column![tree_row(
         "open-project-folder".to_owned(),
         0.0,
         plus(),
         parts(row![text("open project folder").style(style::muted)]),
         false,
-        Message::Projects(ProjectsMessage::OpenFolder),
-    )
+        Message::Projects(on_press),
+    )]
+    .spacing(ROW_GAP);
+    let Some(machine) = machine.filter(|_| !hosts.is_empty()) else {
+        return rows.boxed();
+    };
+    let choice = |id: String, line: Row<Element<'a, Message>>, highlighted, on_press| {
+        let slot = Space::new().width(SLOT_WIDTH).boxed();
+        let on_press = Message::Projects(on_press);
+        tree_row(id, SESSION_INDENT, slot, parts(line), highlighted, on_press)
+    };
+    rows = rows.push(choice(
+        "open-on-this-computer".to_owned(),
+        row![text("This computer")],
+        machine == 0,
+        ProjectsMessage::OpenFolder,
+    ));
+    for (at, view) in hosts.iter().enumerate() {
+        let state = match view.state {
+            HostState::NotConnected { .. } => Some("not connected"),
+            HostState::Connecting => Some("connecting…"),
+            HostState::Connected { .. } => None,
+        };
+        let mut line = row![text(view.host.to_string())];
+        if let Some(state) = state {
+            line = line.push(text(state).size(theme::SMALL).style(style::dim).boxed());
+        }
+        rows = rows.push(choice(
+            format!("open-on-host-{}", view.host),
+            line,
+            machine == at.saturating_add(1),
+            ProjectsMessage::OpenOn(view.host.clone()),
+        ));
+    }
+    rows.boxed()
+}
+
+/// What the bare `key` does while the machines to open a folder on are shown; `None` for one that
+/// goes to the tree as before.
+pub(crate) fn press_machine(key: BareKey) -> Option<ProjectsMessage> {
+    match key {
+        BareKey::ArrowDown => Some(ProjectsMessage::MachineDown),
+        BareKey::ArrowUp => Some(ProjectsMessage::MachineUp),
+        BareKey::Enter => Some(ProjectsMessage::PickMachine),
+        BareKey::Escape => Some(ProjectsMessage::ToggleMachines),
+        _ => None,
+    }
+}
+
+/// Moves the keys to the next machine or, unless `down`, to the one before; they stay at the ends.
+fn move_machine(state: &mut State, down: bool) {
+    let last = state.app.hosts().len();
+    if let Some(at) = &mut state.projects.machine {
+        *at = if down {
+            at.saturating_add(1).min(last)
+        } else {
+            at.saturating_sub(1)
+        };
+    }
+}
+
+/// Hides the machines and lets the user pick a folder: of `host` in the sheet that lists its
+/// folders, or of this computer in the folder dialog.
+fn open_on(state: &mut State, host: Option<HostId>) -> Task<Message> {
+    state.projects.machine = None;
+    match host {
+        Some(host) => open_sheet::open(state, host),
+        None => Task::perform(pick_folder(), |folder| {
+            Message::Projects(ProjectsMessage::FolderPicked(folder))
+        }),
+    }
+}
+
+/// Opens a folder on the machine the keys are on.
+fn pick_machine(state: &mut State) -> Task<Message> {
+    let Some(at) = state.projects.machine else {
+        return Task::none();
+    };
+    let host = at
+        .checked_sub(1)
+        .map(|at| state.app.hosts().into_iter().nth(at));
+    match host {
+        None => open_on(state, None),
+        Some(Some(view)) => open_on(state, Some(view.host)),
+        Some(None) => Task::none(),
+    }
 }
 
 /// One clickable row of the tree, found by `id`: `slot` then `line`, with the slot's icon

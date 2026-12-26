@@ -1,8 +1,9 @@
 //! What the views asked of the files port and still wait for.
 //!
 //! No view looks at the disk. Whether the paths an answer names exist, the text of a
-//! document a session reports, which of the paths that document names exist and which of
-//! the places a clicked path may be at holds it are all asked through
+//! document a session reports, which of the paths that document names exist, which of
+//! the places a clicked path may be at holds it and which folders a folder holds are all asked
+//! through
 //! [`App::ask_files`](partitur_core::App::ask_files). Each question is kept here under its
 //! request with what it was asked for, and [`answered`] hands every answer that arrived to
 //! the view that asked.
@@ -16,7 +17,7 @@ use partitur_core::{
 
 use crate::app::{Message, State};
 use crate::spec_view::state as flow;
-use crate::{link, session_view};
+use crate::{link, open_sheet, session_view};
 
 /// What a question to the files port was asked for.
 #[derive(Debug)]
@@ -29,6 +30,8 @@ pub(crate) enum Lookup {
     DocumentLinks(flow::Reading, String),
     /// Which of the places a clicked path may be at holds it.
     Open(link::Opening),
+    /// The folders of the folder the open sheet lists.
+    Folders(MachinePath),
 }
 
 /// The questions on their way, by request.
@@ -57,6 +60,10 @@ pub(crate) fn answered(state: &mut State) -> Task<Message> {
             Lookup::Document(reading) => flow::text_read(state, reading, answers),
             Lookup::DocumentLinks(reading, text) => {
                 flow::parse(reading, text, existing(&answers).unwrap_or_default())
+            }
+            Lookup::Folders(folder) => {
+                open_sheet::listed(state, &folder, answers);
+                Task::none()
             }
             Lookup::Open(opening) => {
                 link::resolved(opening, &existing(&answers).unwrap_or_default())

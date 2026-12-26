@@ -45,6 +45,7 @@ use crate::env_view::{self, EnvMessage};
 use crate::jump::{self, JumpMessage, JumpState};
 use crate::lookups::{self, Lookups};
 use crate::new_session_sheet::{self, NewSessionMessage};
+use crate::open_sheet::{self, OpenMessage, OpenSheet};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
 use crate::review_view::{self, ReviewMessage, ReviewState};
 use crate::session_view::{self, SessionMessage, SessionState, question};
@@ -205,6 +206,8 @@ pub enum Message {
     Confirm(ConfirmMessage),
     /// An interaction with the new-session sheet.
     NewSession(NewSessionMessage),
+    /// An interaction with the sheet that opens a folder on a host.
+    Open(OpenMessage),
     /// Something is to be shown to the user in the viewer over the window.
     Show(Shown),
     /// The viewer finished preparing the content asked for, or failed to.
@@ -291,6 +294,8 @@ pub struct State {
     /// The sheet that confirms archiving or deleting a session, while it is open over the
     /// window.
     pub(crate) confirm: Option<ConfirmSheet>,
+    /// The sheet that opens a folder on a host, while it is open over the window.
+    pub(crate) open: Option<OpenSheet>,
     /// The viewer, while it is open over the window.
     pub(crate) viewer: Option<Viewer>,
     /// The current time in seconds since the Unix epoch, as of the start or the last tick.
@@ -365,6 +370,7 @@ pub fn boot(
         jump: None,
         settings_ui: SettingsUi::default(),
         confirm: None,
+        open: None,
         viewer: None,
         now: unix_seconds(),
         process_env: ProcessEnv::ready(Vec::new()),
@@ -435,6 +441,7 @@ impl Follows {
             | Message::Settings(_)
             | Message::Confirm(_)
             | Message::NewSession(_)
+            | Message::Open(_)
             | Message::Show(_)
             | Message::Shown(..)
             | Message::Preview(..)
@@ -534,9 +541,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     if before.is_some_and(|before| before != sessions_seen(&state.app)) {
         session_view::refresh_checks(state);
     }
-    // A title field left open on the Projects tab would take keys on its return.
+    // A title field or the choice of a machine left open on the Projects tab would take keys on
+    // its return.
     if tab != state.tab {
         state.projects.renaming = None;
+        state.projects.machine = None;
     }
     // A picker's menu that closed with its page sends no word of it, so it holds Escape no
     // longer.
@@ -645,9 +654,11 @@ fn sessions_seen(app: &App) -> (Option<SessionId>, Vec<SessionId>) {
 }
 
 /// Applies what was heard of a host. The split cards of its sessions ask again, since they can be
-/// checked only while it is connected, and settings that waited for it may have added entries.
+/// checked only while it is connected, settings that waited for it may have added entries, and the
+/// sheet that opens a folder on it lists its folders.
 fn host_event(state: &mut State, event: HostEvent) -> Task<Message> {
     state.app.apply_host_event(event);
+    open_sheet::follow(state);
     show_config_error(state);
     session_view::refresh_checks(state);
     session_view::sync_markdown(state);
@@ -824,6 +835,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             viewer::close(state);
             Task::none()
         }
+        Message::Open(message) => open_sheet::update(state, message),
         Message::NewSession(message) => new_session_sheet::update(state, message),
         Message::Error(error) => {
             state.error = Some(error);
@@ -954,9 +966,11 @@ fn press_escape(state: &mut State, may_stop: bool) -> Task<Message> {
     let taken = state.viewer.is_some()
         || state.app.draft().is_some()
         || state.confirm.is_some()
+        || state.open.is_some()
         || state.jump.is_some()
         || state.app.settings().is_some()
-        || (state.tab == Tab::Projects && state.projects.renaming.is_some())
+        || (state.tab == Tab::Projects
+            && (state.projects.renaming.is_some() || state.projects.machine.is_some()))
         || (state.tab == Tab::Session && state.app.current_question().is_some())
         || (state.tab == Tab::Review && review_view::menu_open(state));
     if taken {
@@ -979,6 +993,9 @@ fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
     if state.confirm.is_some() {
         return confirm_sheet::press(state, key);
     }
+    if state.open.is_some() {
+        return open_sheet::press(state, key);
+    }
     if state.jump.is_some() {
         return jump::press(state, key);
     }
@@ -992,6 +1009,12 @@ fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
             _ => return Task::none(),
         };
         return projects_view::update(state, rename);
+    }
+    if state.tab == Tab::Projects
+        && state.projects.machine.is_some()
+        && let Some(message) = projects_view::press_machine(key)
+    {
+        return projects_view::update(state, message);
     }
     let tree_key = match key {
         BareKey::Tab => {
@@ -1031,11 +1054,11 @@ fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
 }
 
 /// The window: the toolbar, the error bar when there is an error, and the active tab; over
-/// it the viewer, the new-session sheet, the confirmation sheet or the search panel while it is
-/// open. Under the system's frame that covers the toolbar too. When the toolbar is the title
-/// bar it covers only what lies below the toolbar, whose window buttons and dragging keep
-/// working while its tabs and search button do nothing. When the toolbar draws the window's
-/// buttons and the window is not maximized, the edges that resize it lie over everything.
+/// it the viewer, the new-session sheet, the confirmation sheet, the open sheet or the search panel
+/// while it is open. Under the system's frame that covers the toolbar too. When the toolbar is the
+/// title bar it covers only what lies below the toolbar, whose window buttons and dragging keep
+/// working while its tabs and search button do nothing. When the toolbar draws the window's buttons
+/// and the window is not maximized, the edges that resize it lie over everything.
 pub fn view(state: &State) -> Element<'_, Message> {
     let window = overlaid(state);
     if state.chrome.controls && !state.maximized {
@@ -1054,7 +1077,9 @@ fn overlaid(state: &State) -> Element<'_, Message> {
     let tree = || tree.get_or_init(|| state.app.tree());
     let approvable = state.app.approvable_gate().is_some();
     let body = match state.tab {
-        Tab::Projects => projects_view::view(tree(), &state.projects, state.now),
+        Tab::Projects => {
+            projects_view::view(tree(), &state.projects, &state.app.hosts(), state.now)
+        }
         Tab::Session => state.app.session_view().map_or_else(no_session, |model| {
             session_view::view(
                 &model,
@@ -1130,19 +1155,20 @@ fn overlaid(state: &State) -> Element<'_, Message> {
     }
 }
 
-/// Whether the viewer, the new-session sheet, the confirmation sheet or the search panel is
-/// open.
+/// Whether the viewer, the new-session sheet, the confirmation sheet, the open sheet or the search
+/// panel is open.
 fn modal_open(state: &State) -> bool {
     state.viewer.is_some()
         || state.app.draft().is_some()
         || state.confirm.is_some()
+        || state.open.is_some()
         || state.jump.is_some()
         || state.app.settings().is_some()
 }
 
-/// `page` with the viewer, the new-session sheet, the confirmation sheet or the search panel
-/// over it while it is open, the first of them that is open; `tree` gives what the search panel
-/// lists, and is asked only while it is open.
+/// `page` with the viewer, the new-session sheet, the confirmation sheet, the open sheet or the
+/// search panel over it while it is open, the first of them that is open; `tree` gives what the
+/// search panel lists, and is asked only while it is open.
 fn covered<'a, 't>(
     state: &'a State,
     page: Element<'a, Message>,
@@ -1169,6 +1195,9 @@ fn covered<'a, 't>(
             state.error.as_deref(),
             theme::tokens_for(state.mode),
         );
+    }
+    if let Some(sheet) = &state.open {
+        return open_sheet::view(page, &state.app, sheet);
     }
     if let Some(panel) = &state.jump {
         return jump::view(page, tree(), panel, state.app.search_indexed());
