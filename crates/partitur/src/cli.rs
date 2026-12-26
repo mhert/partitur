@@ -4,9 +4,11 @@
 //! (see [`crate::import`]) and `import --claude --dry-run` only prints what it would do; the two
 //! flags after `import` may come in either order, and `--claude`, the source, is required.
 //! `serve` serves this computer's agents to another Partitur (see [`crate::serve`]), on
-//! `127.0.0.1:7411` or the loopback address after `--listen`. Only a development build offers it:
-//! to any other it is an unknown argument, and the usage text does not name it. Besides the two
-//! internal modes below, anything else is a usage error.
+//! `127.0.0.1:7411` or the loopback address after `--listen`. `pair` offers a code that lets
+//! another computer pair with this one, `paired` lists the computers that are paired and `unpair
+//! <name>` removes one (see [`crate::pairing_commands`]). Only a development build offers `serve`,
+//! `pair`, `paired` and `unpair`: to any other they are unknown arguments, and the usage text does
+//! not name them. Besides the two internal modes below, anything else is a usage error.
 //!
 //! Only the smoke check waits for the process environment after its window has closed, so the
 //! outcome of the login shell lookup is logged before it exits; a normal start exits at once.
@@ -23,7 +25,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use partitur_iced::Run;
-use partitur_remote::{AddressError, LoopbackAddr};
+use partitur_remote::{AddressError, InvalidName, LaptopName, LoopbackAddr};
 
 /// Where `serve` listens unless `--listen` names another address.
 const DEFAULT_LISTEN: &str = "127.0.0.1:7411";
@@ -48,6 +50,15 @@ pub enum Command {
         /// Where it listens.
         listen: LoopbackAddr,
     },
+    /// Offer a code that lets another computer pair with this one, print it and exit.
+    Pair,
+    /// Print the computers that are paired with this one and exit.
+    Paired,
+    /// Remove a paired computer and exit.
+    Unpair {
+        /// What it is called.
+        name: LaptopName,
+    },
     /// Print the environment as NUL-terminated `NAME=value` pairs and exit; internal.
     PrintEnv,
     /// Run `program` with `args` in the launcher of [`crate::job_run`] and exit with its exit
@@ -64,11 +75,11 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
     "{problem}; usage: partitur [--version | --smoke | import --claude [--dry-run]{}]",
-    if *.serves { " | serve [--listen <address>]" } else { "" }
+    if *.serves { " | serve [--listen <address>] | pair | paired | unpair <name>" } else { "" }
 )]
 pub struct UsageError {
     problem: Problem,
-    /// Whether this build offers `serve`.
+    /// Whether this build offers `serve` and the pairing.
     serves: bool,
 }
 
@@ -87,10 +98,19 @@ enum Problem {
         #[source]
         error: AddressError,
     },
+    /// `unpair` names what no computer can be called.
+    #[error("no computer is called `{name}`: {error}")]
+    Name {
+        /// The argument after `unpair`.
+        name: String,
+        /// What is wrong with it.
+        #[source]
+        error: InvalidName,
+    },
 }
 
-/// The command `args` ask for; `args` leaves out the program's name. `serve` is known only when
-/// this build offers it (`serves`).
+/// The command `args` ask for; `args` leaves out the program's name. `serve`, `pair`, `paired` and
+/// `unpair` are known only when this build offers them (`serves`).
 ///
 /// # Errors
 ///
@@ -100,7 +120,9 @@ enum Problem {
 /// the program after it is missing. After `import` it names the first argument that is not
 /// `--claude` or `--dry-run` or repeats one of them, or `import` itself when `--claude` is
 /// missing. After `serve` it names the first argument that is not a single `--listen` with its
-/// address, `--listen` itself when the address is missing, or why the address cannot be used.
+/// address, `--listen` itself when the address is missing, or why the address cannot be used. After
+/// `unpair` it names `unpair` itself when the name is missing, an argument after the name, or why
+/// the name can be none.
 pub fn parse(
     args: impl IntoIterator<Item = OsString>,
     serves: bool,
@@ -125,6 +147,12 @@ fn command(mut args: impl Iterator<Item = OsString>, serves: bool) -> Result<Com
         return import(args, first);
     } else if serves && first == "serve" {
         return serve(args);
+    } else if serves && first == "pair" {
+        Command::Pair
+    } else if serves && first == "paired" {
+        Command::Paired
+    } else if serves && first == "unpair" {
+        return unpair(args, first);
     } else {
         return Err(Problem::Unknown(first));
     };
@@ -190,6 +218,20 @@ fn serve(mut args: impl Iterator<Item = OsString>) -> Result<Command, Problem> {
     }
 }
 
+/// The `unpair` command of the arguments after the word itself, `word`.
+fn unpair(mut args: impl Iterator<Item = OsString>, word: OsString) -> Result<Command, Problem> {
+    let name = args.next().ok_or(Problem::Unknown(word))?;
+    if let Some(extra) = args.next() {
+        return Err(Problem::Unknown(extra));
+    }
+    // One that is not UTF-8 is no computer's name, so it is not made into one.
+    let name = name.into_string().map_err(Problem::Unknown)?;
+    match name.parse() {
+        Ok(name) => Ok(Command::Unpair { name }),
+        Err(error) => Err(Problem::Name { name, error }),
+    }
+}
+
 /// The line `--version` prints: the program's name and its version.
 #[must_use]
 pub fn version_line() -> String {
@@ -206,6 +248,9 @@ pub fn project_to_open(command: &Command, partitur_open: Option<OsString>) -> Op
         | Command::Version
         | Command::Import { .. }
         | Command::Serve { .. }
+        | Command::Pair
+        | Command::Paired
+        | Command::Unpair { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => partitur_open.map(PathBuf::from),
     }
@@ -220,6 +265,9 @@ pub fn run_mode(command: &Command) -> Run {
         | Command::Version
         | Command::Import { .. }
         | Command::Serve { .. }
+        | Command::Pair
+        | Command::Paired
+        | Command::Unpair { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => Run::UntilClosed,
     }
@@ -236,6 +284,9 @@ pub fn waits_for_process_env(command: &Command) -> bool {
         | Command::Version
         | Command::Import { .. }
         | Command::Serve { .. }
+        | Command::Pair
+        | Command::Paired
+        | Command::Unpair { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => false,
     }
@@ -259,6 +310,9 @@ pub fn shows_a_failed_start(command: &Command) -> bool {
         | Command::Version
         | Command::Import { .. }
         | Command::Serve { .. }
+        | Command::Pair
+        | Command::Paired
+        | Command::Unpair { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => true,
     }
@@ -274,6 +328,9 @@ pub fn needs_widgets(command: &Command) -> bool {
         | Command::Version
         | Command::Import { .. }
         | Command::Serve { .. }
+        | Command::Pair
+        | Command::Paired
+        | Command::Unpair { .. }
         | Command::PrintEnv
         | Command::JobRun { .. } => false,
     }
@@ -536,7 +593,7 @@ mod tests {
             assert_eq!(
                 error,
                 format!(
-                    "unknown argument `{named}`; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>]]"
+                    "unknown argument `{named}`; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>] | pair | paired | unpair <name>]"
                 )
             );
         }
@@ -548,7 +605,7 @@ mod tests {
 
         assert_eq!(
             error.to_string(),
-            "cannot listen on `localhost`: not an IP address with a port; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>]]"
+            "cannot listen on `localhost`: not an IP address with a port; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>] | pair | paired | unpair <name>]"
         );
     }
 
@@ -561,11 +618,85 @@ mod tests {
     }
 
     #[test]
-    fn a_release_build_does_not_know_serve() {
-        for words in [&["serve"][..], &["serve", "--listen", "127.0.0.1:0"]] {
-            assert_eq!(parsed(words), Err(unknown("serve")));
+    fn a_release_build_does_not_know_serve_or_the_pairing() {
+        for words in [
+            &["serve"][..],
+            &["serve", "--listen", "127.0.0.1:0"],
+            &["pair"],
+            &["paired"],
+            &["unpair", "laptop"],
+        ] {
+            assert_eq!(parsed(words), Err(unknown(words.first().unwrap())));
         }
-        assert!(!unknown("serve").to_string().contains("--listen"));
+        let usage = unknown("serve").to_string();
+        for named in ["serve [", "pair |", "paired", "unpair"] {
+            assert!(!usage.contains(named), "{usage}");
+        }
+    }
+
+    /// What `words` ask for where `serve` is offered.
+    fn offered(words: &[&str]) -> Result<Command, UsageError> {
+        parse(args(words), true)
+    }
+
+    #[test]
+    fn the_three_words_of_the_pairing_select_their_commands() {
+        assert_eq!(offered(&["pair"]), Ok(Command::Pair));
+        assert_eq!(offered(&["paired"]), Ok(Command::Paired));
+        assert_eq!(
+            offered(&["unpair", " laptop 2 "]),
+            Ok(Command::Unpair {
+                name: "laptop 2".parse().unwrap()
+            })
+        );
+    }
+
+    #[test]
+    fn the_words_of_the_pairing_take_nothing_else() {
+        for (words, named) in [
+            (&["pair", "x"][..], "x"),
+            (&["paired", "x"], "x"),
+            (&["unpair"], "unpair"),
+            (&["unpair", "laptop", "2"], "2"),
+        ] {
+            let error = offered(words).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "unknown argument `{named}`; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>] | pair | paired | unpair <name>]"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_none_is_a_usage_error() {
+        let error = offered(&["unpair", " "]).unwrap_err().to_string();
+
+        assert_eq!(
+            error,
+            "no computer is called ` `: a computer's name has 1 to 64 characters and no line break; usage: partitur [--version | --smoke | import --claude [--dry-run] | serve [--listen <address>] | pair | paired | unpair <name>]"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_is_a_usage_error() {
+        use std::os::unix::ffi::OsStringExt;
+        let words = [OsString::from("unpair"), OsString::from_vec(vec![0xff])];
+
+        assert!(parse(words, true).is_err());
+    }
+
+    #[test]
+    fn a_pairing_command_is_no_smoke_check() {
+        for words in [&["pair"][..], &["paired"], &["unpair", "laptop"]] {
+            let command = offered(words).unwrap();
+            assert_eq!(run_mode(&command), Run::UntilClosed);
+            assert!(!waits_for_process_env(&command));
+            assert!(!needs_widgets(&command));
+            assert!(shows_a_failed_start(&command));
+        }
     }
 
     #[test]

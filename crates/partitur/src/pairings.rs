@@ -197,10 +197,6 @@ impl HostFiles {
     /// # Errors
     ///
     /// Returns [`PairingsError::Io`] when the lock cannot be opened or tried.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing asks yet whether `serve` runs")
-    )]
     pub(crate) fn is_served(&self) -> Result<bool, PairingsError> {
         let path = self.folder.file(SERVE_LOCK);
         let Some(file) = if_there(File::open(&path), &path)? else {
@@ -289,7 +285,6 @@ impl HostFiles {
     ///
     /// Fails as [`laptops`](Self::laptops) does, when the file cannot be removed, and with
     /// [`PairingsError::Busy`] when another change does not end.
-    #[cfg_attr(not(test), expect(dead_code, reason = "nothing removes a laptop yet"))]
     pub(crate) fn forget(&self, name: &LaptopName) -> Result<bool, PairingsError> {
         let _turn = self.folder.turn()?;
         let mut laptops = self.laptops()?;
@@ -317,7 +312,6 @@ impl HostFiles {
     ///
     /// Fails when the file cannot be written, and with [`PairingsError::Busy`] when another change
     /// does not end.
-    #[cfg_attr(not(test), expect(dead_code, reason = "nothing offers a code yet"))]
     pub(crate) fn set_offer(&self, offer: &PairingOffer) -> Result<(), PairingsError> {
         let _turn = self.folder.turn()?;
         // A time before 1970 becomes 1970, which is over too.

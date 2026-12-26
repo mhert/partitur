@@ -43,6 +43,10 @@
 //!   terminal it reads the login shell's environment on Linux too. Only a development build offers
 //!   it: to a release build it is a usage error. The
 //!   `orchestrate` example runs its agents through it when `PARTITUR_E2E_SERVE` is `1`.
+//! - `pair`, `paired` and `unpair <name>` manage which computers may use `serve`
+//!   ([`pairing_commands`]). They work on the data folder that `serve` uses, start no window, widget
+//!   engine, runtime or log, and exit with status 0 or 1. Where `serve` is not offered, neither are
+//!   they.
 //! - `import --claude` imports the sessions of the Claude Code accounts the configuration names
 //!   into the data folder ([`import`]) and prints what it did; `import --claude --dry-run` only
 //!   prints the plan and writes nothing. It runs before any window, log or widget engine starts,
@@ -84,6 +88,7 @@ mod folders;
 mod import;
 mod job_run;
 mod machine;
+mod pairing_commands;
 mod pairings;
 mod serve;
 mod shell_env;
@@ -94,7 +99,7 @@ mod widget_engine;
 use std::env;
 use std::io::{self, IsTerminal};
 use std::panic::{self, Location};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
@@ -128,7 +133,7 @@ pub use crate::pairings::{Damage, PairingsError, own_identity};
 /// whole program, which the binary's `main` only calls.
 #[must_use]
 pub fn run() -> ExitCode {
-    // A released Partitur does not serve until two machines can be paired.
+    // A released Partitur does not serve yet, and pairs with nobody.
     let command = match cli::parse(env::args_os().skip(1), cfg!(debug_assertions)) {
         Ok(command) => command,
         Err(error) => {
@@ -182,6 +187,11 @@ pub fn run() -> ExitCode {
     }
     let ended = match &command {
         Command::Serve { listen } => start_serving(*listen),
+        Command::Pair => on_data_folder(|data, out| pairing_commands::pair(data, out)),
+        Command::Paired => on_data_folder(|data, out| pairing_commands::paired(data, out)),
+        Command::Unpair { name } => {
+            on_data_folder(|data, out| pairing_commands::unpair(data, name, out))
+        }
         _ => start(&command),
     };
     match ended {
@@ -388,6 +398,14 @@ fn start_serving(listen: LoopbackAddr) -> anyhow::Result<()> {
         process_env,
         env::current_exe().ok(),
     )
+}
+
+/// Does `work` on the data folder `serve` uses, with standard output to write to.
+fn on_data_folder(
+    work: impl FnOnce(&Path, &mut io::StdoutLock<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let folders = Folders::open(false)?;
+    work(folders.data_dir(), &mut io::stdout().lock())
 }
 
 /// Starts the application for `command` and returns when its window has closed.

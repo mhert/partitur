@@ -140,9 +140,14 @@ impl Home {
 
     /// `partitur serve` on this home, listening on `listen`.
     fn serve(&self, listen: &str) -> Command {
+        self.partitur(&["serve", "--listen", listen])
+    }
+
+    /// The program with `args` on this home.
+    fn partitur(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_partitur"));
         command
-            .args(["serve", "--listen", listen])
+            .args(args)
             .env("HOME", self.path())
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_DATA_HOME")
@@ -154,6 +159,40 @@ impl Home {
             .env_remove("WAYLAND_DISPLAY")
             .stdin(Stdio::null());
         command
+    }
+
+    /// What the program with `args` says and how it ends.
+    fn run(&self, args: &[&str]) -> Output {
+        self.partitur(args).output().unwrap()
+    }
+
+    /// What the program with `args` says on standard output. It has to succeed without a word
+    /// anywhere else.
+    fn says(&self, args: &[&str]) -> String {
+        let done = self.run(args);
+        let complaints = String::from_utf8(done.stderr).unwrap();
+        assert_eq!((done.status.code(), complaints.as_str()), (Some(0), ""));
+        String::from_utf8(done.stdout).unwrap()
+    }
+
+    /// Why the program with `args` fails, which it has to with status 1 and nothing on standard
+    /// output.
+    fn fails(&self, args: &[&str]) -> String {
+        let done = self.run(args);
+        assert_eq!(done.status.code(), Some(1));
+        assert_eq!(String::from_utf8(done.stdout).unwrap(), "");
+        String::from_utf8(done.stderr).unwrap()
+    }
+
+    /// Offers a code with `partitur pair` and returns it as it was printed.
+    fn offered_code(&self) -> String {
+        let said = self.says(&["pair"]);
+        let (first, rest) = said.split_once('\n').unwrap();
+        assert_eq!(
+            rest,
+            "It works once and for 10 minutes. Enter it in Partitur on the other computer.\n"
+        );
+        first.strip_prefix("Pairing code: ").unwrap().to_owned()
     }
 
     /// What `partitur serve` says on an address it refuses. One that runs all the same is ended,
@@ -844,4 +883,193 @@ fn it_ends_in_order_when_its_terminal_is_gone() {
 
     assert!(status.success(), "{status}");
     assert!(!alive(agent), "the agent still runs");
+}
+
+/// Pairs the laptop of `home` with `code`, once `serving` has seen the offer. `not_yet` says what
+/// the host answers until then.
+fn pair_once_seen(
+    home: &Home,
+    serving: &Serving,
+    code: &str,
+    not_yet: fn(&PairError) -> bool,
+) -> Certificate {
+    let code: PairingCode = code.parse().unwrap();
+    let address = serving.host().address;
+    let name = "laptop".parse().unwrap();
+    let mut paired = None;
+    until("the offer", || {
+        match partitur_remote::pair(address, &home.laptop, &code, &name) {
+            Err(error) if not_yet(&error) => false,
+            done => {
+                paired = Some(done.unwrap());
+                true
+            }
+        }
+    });
+    paired.unwrap()
+}
+
+#[test]
+fn a_printed_code_pairs() {
+    let home = Home::without_a_laptop();
+    let serving = Serving::start(&home);
+    assert_eq!(home.says(&["paired"]), "No computer is paired.\n");
+
+    let code = home.offered_code();
+
+    // Grouped by five.
+    let groups: Vec<_> = code.split('-').map(str::len).collect();
+    assert_eq!(groups, [5, 5, 5, 5, 5, 1]);
+    let certificate = pair_once_seen(&home, &serving, &code, |error| {
+        matches!(error, PairError::NoCode)
+    });
+    assert!(certificate == serving.host().certificate);
+    assert_eq!(home.says(&["paired"]), "laptop\n");
+    Laptop::connect(serving.host()).open(home.path());
+}
+
+#[test]
+fn the_paired_computers_are_listed_by_name() {
+    let home = Home::new();
+    // One more, under a name that comes before the first one's.
+    let other = Identity::generate().unwrap();
+    let certificate = other.certificate();
+    let file = format!("{}.json", certificate.fingerprint());
+    let content = serde_json::json!({
+        "name": "a laptop",
+        "certificate": BASE64.encode(certificate.as_der()),
+    });
+    replace(
+        &home.laptop_file().with_file_name(file),
+        &content.to_string(),
+    );
+
+    assert_eq!(home.says(&["paired"]), "a laptop\nlaptop\n");
+}
+
+#[test]
+fn a_code_needs_a_running_serve() {
+    let home = Home::without_a_laptop();
+    let refused = || {
+        let said = home.fails(&["pair"]);
+        assert!(
+            said.contains("partitur serve does not run here; start it first"),
+            "{said}"
+        );
+        assert!(!home.serves().join("code.json").exists());
+    };
+
+    refused();
+    // Nor does one that ran before count.
+    drop(Serving::start(&home));
+    refused();
+}
+
+#[test]
+fn a_new_code_replaces_the_old_one() {
+    let home = Home::without_a_laptop();
+    let serving = Serving::start(&home);
+    let first = home.offered_code();
+
+    let second = home.offered_code();
+
+    assert_ne!(first, second);
+    // Until the program has read the second, it may still hold the first.
+    pair_once_seen(&home, &serving, &second, |error| {
+        matches!(error, PairError::NoCode | PairError::WrongCode)
+    });
+    let stranger = Identity::generate().unwrap();
+    let name = "stranger".parse().unwrap();
+    let address = serving.host().address;
+    let old = partitur_remote::pair(address, &stranger, &first.parse().unwrap(), &name);
+    assert!(
+        matches!(old, Err(PairError::NoCode | PairError::WrongCode)),
+        "{:?}",
+        old.err()
+    );
+}
+
+#[test]
+fn unpairing_ends_the_agents() {
+    let home = Home::new();
+    let serving = Serving::start(&home);
+    let mut laptop = Laptop::connect(serving.host());
+    laptop.open(home.path());
+    let agent = fs::read_to_string(home.pid_file()).unwrap();
+    let agent = agent.trim();
+    assert!(alive(agent));
+
+    let unknown = home.fails(&["unpair", "x"]);
+    assert!(
+        unknown.contains("no computer named \"x\" is paired"),
+        "{unknown}"
+    );
+    let said = home.says(&["unpair", "laptop"]);
+
+    assert_eq!(
+        said,
+        "laptop is not paired any more. If it was connected, its agents here are ending.\n"
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while alive(agent) {
+        assert!(Instant::now() < deadline, "the agent still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(home.says(&["paired"]), "No computer is paired.\n");
+}
+
+#[test]
+fn a_computer_is_unpaired_while_no_serve_runs() {
+    let home = Home::new();
+
+    home.says(&["unpair", "laptop"]);
+
+    assert!(!home.laptop_file().exists());
+}
+
+#[test]
+fn a_damaged_file_is_named_and_stays() {
+    let home = Home::new();
+    let damaged = home.laptop_file().with_file_name("damaged.json");
+    replace(&damaged, "{ \"secret");
+
+    for args in [&["paired"][..], &["unpair", "laptop"]] {
+        let said = home.fails(args);
+
+        let reason = format!("{} is damaged", damaged.display());
+        assert!(said.contains(&reason), "{said}");
+        assert!(!said.contains("secret"), "{said}");
+    }
+    assert!(damaged.exists() && home.laptop_file().exists());
+}
+
+#[test]
+fn the_code_is_in_no_log() {
+    let home = Home::without_a_laptop();
+    let mut command = home.serve("127.0.0.1:0");
+    command
+        .env("RUST_LOG", "trace")
+        .stderr(File::create(home.path().join("log")).unwrap());
+    let mut serving = Serving::run(&home, command);
+
+    let code = home.offered_code();
+    pair_once_seen(&home, &serving, &code, |error| {
+        matches!(error, PairError::NoCode)
+    });
+    Laptop::connect(serving.host()).open(home.path());
+    serving.end("-TERM");
+
+    let log = home.log();
+    assert!(log.contains("TRACE") && log.contains("a laptop was paired"));
+    let identity = fs::read(home.serves().join("identity.json")).unwrap();
+    let identity: serde_json::Value = serde_json::from_slice(&identity).unwrap();
+    let secrets = [
+        code.clone(),
+        code.replace('-', ""),
+        identity["key"].as_str().unwrap().to_owned(),
+        BASE64.encode(home.laptop.key_der()),
+    ];
+    for secret in secrets {
+        assert!(!log.contains(&secret), "{log}");
+    }
 }
