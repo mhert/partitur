@@ -262,7 +262,9 @@ async fn a_host_that_cannot_be_forgotten_is_disconnected_all_the_same() {
     window.links.forget(&host("pc"));
 
     assert_eq!(window.lost().await.0, HostLinkId(1));
-    until(|| window.hosts.locked().is_empty()).await;
+    // The commands are carried out in turn, so the forgetting is over once this one is answered.
+    window.connect(2, address_of(&pc));
+    assert_eq!(window.lost().await.0, HostLinkId(2));
     window.known.fail(false);
     assert!(window.certificate().is_some());
 }
