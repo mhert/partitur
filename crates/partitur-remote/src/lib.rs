@@ -8,7 +8,9 @@
 //! QUIC connection: a control stream, one stream per session, and one stream for each answer of
 //! git or of a file read. Every message is JSON behind its length.
 
+mod access;
 mod answer;
+mod code;
 mod endpoint;
 mod frame;
 mod hello;
@@ -21,6 +23,8 @@ mod router;
 #[cfg(test)]
 mod test_support;
 
+pub use access::{Access, InvalidName, LaptopName, PairedLaptop, PairingOffer};
+pub use code::{MalformedCode, NoRandomness, PairingCode};
 pub use endpoint::{AddressError, ConnectError, LoopbackAddr, NotLoopback, ServeError};
 pub use host::{HostPorts, Server};
 pub use identity::{Certificate, CertificateError, Fingerprint, FingerprintError, Identity};
