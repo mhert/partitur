@@ -1450,10 +1450,29 @@ pub(crate) fn queued_waits<'a>(app: &'a App, parent: &SessionId) -> Vec<&'a Sess
         .collect()
 }
 
+/// What a prompt of Partitur's own with the text `text`, such as a wake, is sent as: `text`
+/// between the tags of a `<partitur-event>` block.
+pub(crate) fn event(text: &str) -> String {
+    format!("<partitur-event>\n{text}\n</partitur-event>")
+}
+
+/// The event that reports a child's turn: `lines`, the child's `message` between its tags, and
+/// `footer` on a line of its own when the child waits.
+pub(crate) fn child_event(lines: &str, message: &str, footer: Option<&str>) -> String {
+    let footer = footer.map_or_else(String::new, |footer| format!("\n{footer}"));
+    event(&format!(
+        "{lines}\n<child-message>\n{message}\n</child-message>{footer}"
+    ))
+}
+
 /// The `child waits` prompt of the API child at its checkpoint after task 4.
 pub(crate) fn checkpoint_wait(child: &SessionId) -> String {
-    format!(
-        "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\n\nTask 4 is done.\n\n{GATE_FOOTER}"
+    child_event(
+        &format!(
+            "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint"
+        ),
+        "Task 4 is done.",
+        Some(GATE_FOOTER),
     )
 }
 

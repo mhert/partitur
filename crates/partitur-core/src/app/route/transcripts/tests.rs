@@ -811,11 +811,20 @@ fn propose_title(fixture: &mut Fixture, child: &SessionId, title: &str) -> Arc<R
     reply
 }
 
-/// The first line of each prompt `session` was sent, oldest first.
+/// The line that names each prompt `session` was sent, oldest first: its first line, and for
+/// one of Partitur's events the first line between the event's tags.
 fn prompt_heads(fixture: &Fixture, session: &SessionId) -> Vec<String> {
     prompts(&fixture.backend, session)
         .iter()
-        .map(|prompt| prompt.lines().next().unwrap_or_default().to_owned())
+        .map(|prompt| {
+            prompt
+                .strip_prefix("<partitur-event>\n")
+                .unwrap_or(prompt)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect()
 }
 

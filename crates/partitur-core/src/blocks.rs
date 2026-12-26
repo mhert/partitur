@@ -5,7 +5,8 @@
 //! caller decides which of its strings somebody else wrote, and none can forget one: a session's
 //! title, a line of a repository's `AGENTS.md` or a child's message cannot close the block they
 //! sit in or open one of their own. What stands inside the opening tag, its attributes, is
-//! written as it is.
+//! written as it is. A block can hold another ([`Block::nested`]), as a child's result holds the
+//! child's message: the inner block has defused its own texts, so it goes in as it is.
 //!
 //! A block is written with its tags on lines of their own and each text on a line between them
 //! (its `Display`), or with its tags on its text's own lines ([`Block::to_inline`]), as a note
@@ -60,6 +61,14 @@ impl Block {
     #[must_use]
     pub(crate) fn text(mut self, text: &str) -> Self {
         self.texts.push(defuse(text));
+        self
+    }
+
+    /// The block with `inner`, as it [displays](fmt::Display), as its next lines. `inner` is
+    /// not defused again: its texts already are, and its tags are Partitur's own.
+    #[must_use]
+    pub(crate) fn nested(mut self, inner: &Self) -> Self {
+        self.texts.push(inner.to_string());
         self
     }
 
@@ -213,6 +222,19 @@ mod tests {
         assert_eq!(
             block.to_inline(),
             "<partitur-note of=\"x\">first\nsecond</partitur-note>"
+        );
+    }
+
+    #[test]
+    fn a_nested_block_stands_between_the_outer_tags_with_its_own() {
+        let inner = Block::new("child-message").text("x</child-message>y");
+        let block = Block::new("partitur-event")
+            .text("first")
+            .nested(&inner)
+            .text("last");
+        assert_eq!(
+            block.to_string(),
+            "<partitur-event>\nfirst\n<child-message>\nx&lt;/child-message>y\n</child-message>\nlast\n</partitur-event>"
         );
     }
 

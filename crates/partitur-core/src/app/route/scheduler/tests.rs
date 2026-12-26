@@ -29,7 +29,7 @@ use crate::workflow::bmad_v6_12;
 use crate::app::test_support::{
     CHECKPOINT, Family, Fixture, GATE_FOOTER, api_proposal, ask_merge_or_pr, at_task_four,
     attached_child, attached_session, build_plan_gate, call_decide, call_propose_title,
-    call_send_to_child, call_tool, checkpoint_wait, closed, deferred, end_with,
+    call_send_to_child, call_tool, checkpoint_wait, child_event, closed, deferred, end_with,
     ended_at_checkpoint, ended_with_question, family, finish, fixture_with, last_prompt,
     merge_or_pr, orchestrate, prompts, proposal_id, proposal_text, propose_now, queued_waits,
     reach_checkpoint, read_request, repository, result_text, send, status, tree_node,
@@ -39,7 +39,7 @@ use crate::app::test_support::{select, settle_store};
 use crate::app::tests::load_request;
 
 #[test]
-fn generated_prompts_are_recorded_by_their_kind_and_sent_as_written() {
+fn a_wake_is_sent_as_an_event_and_an_orchestrators_prompt_as_written() {
     let wake = Generated::Wake("children started".into());
     let prompt = Generated::FromOrchestrator("Add the endpoint".into());
 
@@ -47,7 +47,10 @@ fn generated_prompts_are_recorded_by_their_kind_and_sent_as_written() {
         wake.record(),
         TranscriptRecord::PartiturPrompt("children started".into())
     );
-    assert_eq!(wake.text(), "children started");
+    assert_eq!(
+        wake.text(),
+        "<partitur-event>\nchildren started\n</partitur-event>"
+    );
     assert_eq!(
         prompt.record(),
         TranscriptRecord::OrchestratorPrompt("Add the endpoint".into())
@@ -996,7 +999,7 @@ fn a_bmad_child_at_its_plan_gate_reports_that_it_waits() {
     assert_eq!(reported.len(), 1);
     assert!(
         reported[0].starts_with(&format!(
-            "child waits · api · API endpoint\nsession {child}\n"
+            "<partitur-event>\nchild waits · api · API endpoint\nsession {child}\n"
         )),
         "{}",
         reported[0]
@@ -1022,7 +1025,7 @@ fn a_bmad_child_at_its_plan_gate_reports_that_it_waits() {
     let reported = prompts(&fixture.backend, &parent);
     assert_eq!(reported.len(), 2);
     assert!(
-        reported[1].starts_with("child result · "),
+        reported[1].starts_with("<partitur-event>\nchild result · "),
         "{}",
         reported[1]
     );
@@ -1725,7 +1728,7 @@ fn proposals_of_two_children_both_wait() {
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[1], proposal_text(&child, "Auth endpoint", false));
     assert!(
-        sent[2].starts_with("title proposal · web · Web page"),
+        sent[2].starts_with("<partitur-event>\ntitle proposal · web · Web page"),
         "{}",
         sent[2]
     );
@@ -1816,8 +1819,12 @@ fn checkpoint_in_a_child_reports_child_waits() {
 
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        format!(
-            "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\n\nTask 4 is done.\n\n{GATE_FOOTER}"
+        child_event(
+            &format!(
+                "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint"
+            ),
+            "Task 4 is done.",
+            Some(GATE_FOOTER)
         )
     );
     assert_eq!(
@@ -1856,8 +1863,12 @@ fn question_in_a_child_reports_child_waits() {
 
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        format!(
-            "child waits · api · API endpoint\nsession {child}\nasks: Merge or PR?\noptions: Merge · PR\n\nWhich one?\n\n{QUESTION_FOOTER}"
+        child_event(
+            &format!(
+                "child waits · api · API endpoint\nsession {child}\nasks: Merge or PR?\noptions: Merge · PR"
+            ),
+            "Which one?",
+            Some(QUESTION_FOOTER)
         )
     );
     assert_eq!(
@@ -1890,8 +1901,12 @@ fn a_question_of_a_child_in_a_workflow_names_its_step() {
 
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        format!(
-            "child waits · api · API endpoint\nsession {child}\n{TASK_FOUR} · asks: Merge or PR?\noptions: Merge · PR\n\nWhich one?\n\n{QUESTION_FOOTER}"
+        child_event(
+            &format!(
+                "child waits · api · API endpoint\nsession {child}\n{TASK_FOUR} · asks: Merge or PR?\noptions: Merge · PR"
+            ),
+            "Which one?",
+            Some(QUESTION_FOOTER)
         )
     );
 }
@@ -1999,8 +2014,12 @@ fn a_failed_turn_at_a_gate_reports_a_child_result_with_its_step() {
 
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        format!(
-            "child result · api · API endpoint\nsession {child}\n{CHECKPOINT}\n(failed: boom)\n\nHalf"
+        child_event(
+            &format!(
+                "child result · api · API endpoint\nsession {child}\n{CHECKPOINT}\n(failed: boom)"
+            ),
+            "Half",
+            None
         )
     );
 }
@@ -2020,8 +2039,10 @@ fn child_result_carries_the_step_line() {
 
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        format!(
-            "child result · api · API endpoint\nsession {child}\n{TASK_FOUR}\n\nWorking on it."
+        child_event(
+            &format!("child result · api · API endpoint\nsession {child}\n{TASK_FOUR}"),
+            "Working on it.",
+            None
         )
     );
 }
@@ -3530,7 +3551,7 @@ fn a_failed_turn_at_a_gate_marks_no_wait_as_reported() {
     send(&mut fixture, &child, AgentUpdate::Failed("boom".into()));
 
     assert_eq!(prompts(&fixture.backend, &parent).len(), 1);
-    assert!(prompts(&fixture.backend, &parent)[0].starts_with("child result"));
+    assert!(prompts(&fixture.backend, &parent)[0].starts_with("<partitur-event>\nchild result"));
     assert_eq!(fixture.app.session(&child).unwrap().wait_reported, None);
 }
 
@@ -3555,8 +3576,12 @@ fn a_failed_turn_at_a_gate_reports_although_no_orchestrator_decides_for_the_chil
     fixture.app.restore(parent.clone()).unwrap();
     assert_eq!(
         prompts(&fixture.backend, &parent),
-        [format!(
-            "child result · api · API endpoint\nsession {child}\n{CHECKPOINT}\n(failed: boom)\n\nHalf"
+        [child_event(
+            &format!(
+                "child result · api · API endpoint\nsession {child}\n{CHECKPOINT}\n(failed: boom)"
+            ),
+            "Half",
+            None
         )]
     );
     assert_eq!(fixture.app.session(&child).unwrap().wait_reported, None);
@@ -3585,7 +3610,11 @@ fn a_turn_ended_with_a_question_open_reports_nothing_while_no_orchestrator_decid
 
     let sent = prompts(&fixture.backend, &parent);
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].starts_with("child waits"), "{}", sent[0]);
+    assert!(
+        sent[0].starts_with("<partitur-event>\nchild waits"),
+        "{}",
+        sent[0]
+    );
 }
 
 /// What the orchestrator reads of an idle child whose stored history holds an answer of an
@@ -3783,7 +3812,7 @@ fn a_restored_orchestrator_stops_at_the_first_wait_it_cannot_report() {
     let attempted = prompts(&fixture.backend, &parent);
     assert_eq!(attempted.len(), 1, "{attempted:?}");
     assert!(
-        attempted[0].starts_with("child waits · api"),
+        attempted[0].starts_with("<partitur-event>\nchild waits · api"),
         "{}",
         attempted[0]
     );

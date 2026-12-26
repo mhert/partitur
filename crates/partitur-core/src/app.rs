@@ -1689,8 +1689,11 @@ impl App {
     ///
     /// The session's first turn, whatever starts it, keeps its prompt whole as the session's
     /// first prompt, together with the skill it starts with ([`record_first_prompt`]): the
-    /// prompt as `records` keep it ([`recorded_prompt`]), which for a prompt of Partitur's is
-    /// `text` without the tags it is sent in, else `text`. A turn is the first
+    /// prompt as `records` keep it ([`recorded_prompt`]), which for a wake and for a proposed
+    /// session's first prompt is `text` without the tags it is sent in, else `text`. A child's
+    /// result and a title proposal, whose records hold no text, would be kept as they are sent,
+    /// but neither starts a session's first turn: a session has a child only after a turn in
+    /// which it proposed one. A turn is the first
     /// while the session has no first prompt and its transcript holds nothing but notices
     /// ([`first_prompt`]). A session whose transcript already has a conversation (one saved
     /// before first prompts were kept, or whose first prompt was attachments only) keeps an

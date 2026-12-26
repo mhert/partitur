@@ -10777,7 +10777,7 @@ fn a_backend_switch_zeroes_the_background_count_of_a_session_with_nothing_waitin
 mod inline_rules {
     use super::*;
     use crate::app::reviews::review_instructions;
-    use crate::app::test_support::{attached_session, last_prompt, repository};
+    use crate::app::test_support::{attached_session, event, last_prompt, repository};
     use crate::orchestrator::project_block;
     use crate::review::ReviewMode;
 
@@ -10818,11 +10818,11 @@ mod inline_rules {
         };
         assert_eq!(
             last_prompt(&fixture.backend, &parent),
-            format!(
+            event(&format!(
                 "children started:\n{}\n{}\nEach child's final message will reach you as a prompt marked \"child result\", and a child that waits at a gate or with a question as a prompt marked \"child waits\". Use send_to_child(session_id, prompt) for follow-ups.",
                 line(&children[0], "API endpoint", "api"),
                 line(&children[1], "Web page", "web"),
-            )
+            ))
         );
         answer_files(&mut fixture);
     }

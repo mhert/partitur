@@ -16,8 +16,8 @@ use crate::Role;
 use crate::app::Approval;
 use crate::app::test_support::select;
 use crate::app::test_support::{
-    Fixture, answer_files, ask_merge_or_pr, backend_id, choice, fixture, fixture_on, fixture_with,
-    from_card, project_dir, prompts, proposal_settings, send, work_and_private,
+    Fixture, answer_files, ask_merge_or_pr, backend_id, choice, event, fixture, fixture_on,
+    fixture_with, from_card, project_dir, prompts, proposal_settings, send, work_and_private,
 };
 use crate::archive::Archived;
 use crate::backend::{AgentUpdate, ApprovedChild, BackendEvent, ProposedChild, StopReason};
@@ -809,7 +809,7 @@ fn approving_a_sibling_wakes_the_proposer_with_session_started() {
     );
     assert_eq!(
         prompts(&proposer.fixture.backend, &proposer.session),
-        ["Hand it off".to_owned(), wake]
+        ["Hand it off".to_owned(), event(&wake)]
     );
     assert!(app.no_proposals());
 }
@@ -859,7 +859,7 @@ fn rejecting_a_sibling_wakes_the_proposer_with_the_note() {
         prompts(&proposer.fixture.backend, &proposer.session),
         [
             "Hand it off".to_owned(),
-            "proposal rejected by the user\nnote: not now".to_owned()
+            event("proposal rejected by the user\nnote: not now")
         ]
     );
 }

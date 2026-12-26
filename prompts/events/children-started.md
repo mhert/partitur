@@ -1,0 +1,1 @@
+Each child's final message will reach you as a prompt marked "child result", and a child that waits at a gate or with a question as a prompt marked "child waits". Use send_to_child(session_id, prompt) for follow-ups.

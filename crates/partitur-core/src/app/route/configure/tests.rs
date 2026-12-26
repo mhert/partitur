@@ -13,7 +13,7 @@ use crate::app::reviews::{review_instructions, reviews_off_note};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
     backend_id, call_propose, call_send_to_child, call_tool, connect_pc, decision, deferred,
-    end_with, ended_at_checkpoint, finish, fixture_on, last_prompt, lose_pc, orchestrate,
+    end_with, ended_at_checkpoint, event, finish, fixture_on, last_prompt, lose_pc, orchestrate,
     pc_config, project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint,
     read_request, remote_app, remote_project, repository, saved, select, send, status, store_with,
     stored_session, two_children, unattached_child,
@@ -823,7 +823,7 @@ fn approving_settings_wakes_the_orchestrator() {
     assert_eq!(configured, expected);
     assert_eq!(
         last_prompt(&family.fixture.backend, &parent),
-        settings_prompt(&expected)
+        event(&settings_prompt(&expected))
     );
     assert_eq!(
         settings_prompt(&expected),
@@ -856,7 +856,7 @@ fn rejecting_settings_wakes_with_the_note() {
 
     assert_eq!(
         last_prompt(&family.fixture.backend, &parent),
-        rejection_prompt(Some("not now"))
+        event(&rejection_prompt(Some("not now")))
     );
     assert_eq!(
         settings_decision(&family, &id),
@@ -1129,7 +1129,10 @@ fn approving_for_a_child_in_a_turn_says_it_applies_after_the_turn() {
     let (configured, wake) = approve_in_turn(&mut family, |_, _| opus.clone());
 
     assert_eq!(configured[0].outcome, ConfigOutcome::AfterTurn);
-    assert!(wake.ends_with("· applies when its turn ends"), "{wake}");
+    assert!(
+        wake.ends_with("· applies when its turn ends\n</partitur-event>"),
+        "{wake}"
+    );
     let session = family.fixture.app.session(&child).unwrap();
     assert_eq!(session.pending_settings, Some(opus));
     assert_eq!(session.model, Some(value("sonnet")));
@@ -1145,7 +1148,7 @@ fn an_unchanged_row_on_a_child_in_a_turn_records_nothing() {
     });
 
     assert_eq!(configured[0].outcome, ConfigOutcome::Unchanged);
-    assert!(wake.ends_with("· unchanged"), "{wake}");
+    assert!(wake.ends_with("· unchanged\n</partitur-event>"), "{wake}");
     assert_eq!(
         family.fixture.app.session(&child).unwrap().pending_settings,
         None
@@ -1248,7 +1251,7 @@ fn pending_settings_apply_when_the_turn_ends() {
     let result = last_prompt(&family.fixture.backend, &parent);
     assert!(
         result.starts_with(&format!(
-            "child result · api · API endpoint\nsession {child}\nsettings applied: claude · opus · agent default · review none\n"
+            "<partitur-event>\nchild result · api · API endpoint\nsession {child}\nsettings applied: claude · opus · agent default · review none\n"
         )),
         "{result}"
     );
@@ -1329,7 +1332,7 @@ fn pending_settings_apply_at_a_gate_and_show_in_child_waits() {
     let wait = last_prompt(&family.fixture.backend, &parent);
     assert!(
         wait.starts_with(&format!(
-            "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\nsettings applied: claude · opus · high · review none\n"
+            "<partitur-event>\nchild waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\nsettings applied: claude · opus · high · review none\n"
         )),
         "{wait}"
     );
@@ -1575,7 +1578,7 @@ fn pending_settings_switching_the_backend_at_a_gate_keep_the_child_waiting() {
     assert!(app.waits_for_orchestrator(&child));
     let wait = last_prompt(&family.fixture.backend, &parent);
     assert!(
-        wait.starts_with("child waits · api · API endpoint\n")
+        wait.starts_with("<partitur-event>\nchild waits · api · API endpoint\n")
             && wait.contains(
                 "\nsettings applied: work · agent default · agent default · review none\n"
             ),
@@ -1741,7 +1744,7 @@ fn the_applied_line_waits_for_the_next_report_that_goes_out() {
     let result = last_prompt(&family.fixture.backend, &parent);
     assert!(
         result.contains("\nsettings applied: claude · opus · high · review each_unit\n")
-            && result.ends_with("Continued."),
+            && result.ends_with("\nContinued.\n</child-message>\n</partitur-event>"),
         "{result}"
     );
 }
@@ -2617,7 +2620,10 @@ fn the_applied_line_goes_out_with_one_result_only() {
     another_turn_ends(&mut family, "Tests added.");
 
     let second = last_prompt(&family.fixture.backend, &parent);
-    assert!(second.ends_with("Tests added."), "{second}");
+    assert!(
+        second.ends_with("\nTests added.\n</child-message>\n</partitur-event>"),
+        "{second}"
+    );
     assert!(!second.contains("settings applied"), "{second}");
 }
 
@@ -2646,7 +2652,7 @@ fn a_result_that_could_not_go_out_leaves_the_applied_line_for_the_next_one() {
     let result = last_prompt(&family.fixture.backend, &parent);
     assert!(
         result.contains("\nsettings applied: claude · opus · agent default · review none\n")
-            && result.ends_with("Tests added."),
+            && result.ends_with("\nTests added.\n</child-message>\n</partitur-event>"),
         "{result}"
     );
 }
@@ -3685,7 +3691,10 @@ fn settings_that_fail_at_the_turns_end_for_another_reason_are_dropped_with_its_t
         ]
     );
     let result = last_prompt(&family.fixture.backend, &parent);
-    assert!(result.ends_with("Endpoint added."), "{result}");
+    assert!(
+        result.ends_with("\nEndpoint added.\n</child-message>\n</partitur-event>"),
+        "{result}"
+    );
     assert!(!result.contains("settings applied"), "{result}");
 }
 

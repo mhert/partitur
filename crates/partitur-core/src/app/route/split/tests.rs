@@ -51,9 +51,9 @@ use crate::split_draft::SplitDraft;
 
 use crate::app::test_support::{
     Family, Fixture, answer_files, attached_child, attached_session, backend_id, backends_a_and_b,
-    call_propose, choice, decision, deferred, family, finish, fixture_on, fixture_with, from_card,
-    last_prompt, project_dir, prompts, proposal_id, propose_now, proposed, read_request, refusal,
-    repository, result_text, send, status, two_children, waiting_on_the_card,
+    call_propose, choice, decision, deferred, event, family, finish, fixture_on, fixture_with,
+    from_card, last_prompt, project_dir, prompts, proposal_id, propose_now, proposed, read_request,
+    refusal, repository, result_text, send, status, two_children, waiting_on_the_card,
 };
 use crate::app::test_support::{select, settle_store};
 use crate::app::tests::agent_options;
@@ -615,7 +615,7 @@ fn approving_starts_one_child_per_entry_and_wakes_the_orchestrator() {
         fixture.backend.calls().last(),
         Some(&Call::Prompt {
             session: parent.clone(),
-            content: vec![PromptContent::Text(wake)],
+            content: vec![PromptContent::Text(event(&wake))],
         })
     );
     assert_eq!(status(&fixture.app, &parent), Status::Running);
@@ -958,7 +958,11 @@ fn an_orchestrator_waiting_on_the_card_runs_again_after_the_decision() {
         prompts(&fixture.backend, &parent),
         [
             "Plan it".to_owned(),
-            children_started_prompt(&approved(&fixture.app, &parent, &id))
+            event(&children_started_prompt(&approved(
+                &fixture.app,
+                &parent,
+                &id
+            )))
         ]
     );
     assert_eq!(deferred(&fixture.app, &parent), 0);
@@ -998,7 +1002,7 @@ fn an_orchestrator_mid_turn_gets_the_wake_after_its_turn() {
     );
 
     let wake = children_started_prompt(&approved(&fixture.app, &parent, &id));
-    assert_eq!(last_prompt(&fixture.backend, &parent), wake);
+    assert_eq!(last_prompt(&fixture.backend, &parent), event(&wake));
     assert_eq!(
         fixture.app.loaded(&parent).entries().last(),
         Some(&Entry::PartiturPrompt(wake))
@@ -1109,7 +1113,7 @@ fn rejecting_wakes_the_orchestrator_with_the_note() {
     );
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        "proposal rejected by the user\nnote: not now"
+        event("proposal rejected by the user\nnote: not now")
     );
     assert_eq!(
         fixture.app.loaded(&parent).entries().last(),
@@ -1138,7 +1142,7 @@ fn rejecting_wakes_the_orchestrator_with_the_note() {
     );
     assert_eq!(
         last_prompt(&fixture.backend, &parent),
-        "proposal rejected by the user"
+        event("proposal rejected by the user")
     );
 }
 
@@ -1328,7 +1332,11 @@ fn a_prompt_after_a_restart_supersedes_the_proposals_from_before_it() {
     answer_files(&mut restarted);
     assert_eq!(
         last_prompt(&restarted.backend, &parent),
-        children_started_prompt(&approved(&restarted.app, &parent, &newer))
+        event(&children_started_prompt(&approved(
+            &restarted.app,
+            &parent,
+            &newer
+        )))
     );
     send(
         &mut restarted,
@@ -1530,7 +1538,7 @@ fn another_undecided_proposal_keeps_the_orchestrator_waiting() {
     assert_eq!(status(&fixture.app, &parent), Status::Running);
     assert_eq!(
         prompts(&fixture.backend, &parent),
-        ["Plan it", "proposal rejected by the user"]
+        ["Plan it".to_owned(), event("proposal rejected by the user")]
     );
 
     send(
@@ -1555,9 +1563,9 @@ fn another_undecided_proposal_keeps_the_orchestrator_waiting() {
     assert_eq!(
         prompts(&fixture.backend, &parent),
         [
-            "Plan it",
-            "proposal rejected by the user",
-            "proposal rejected by the user\nnote: later"
+            "Plan it".to_owned(),
+            event("proposal rejected by the user"),
+            event("proposal rejected by the user\nnote: later")
         ]
     );
     assert_eq!(status(&fixture.app, &parent), Status::Idle);

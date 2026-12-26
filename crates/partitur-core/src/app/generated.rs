@@ -1,9 +1,13 @@
 //! The prompts Partitur writes to a session on its own, [`Generated`]: what each records in the
 //! receiving session's transcript, the text the agent is prompted with, and which takes the
 //! place of another while both wait. The two differ where a prompt is sent with tags of
-//! Partitur's: the first prompt of a session another session proposed is recorded as its note, a
-//! blank line and the proposed prompt, and sent with the note in a `<partitur-note>` block on
-//! one line. Also how a child's final message is read from its
+//! Partitur's, which no record holds. A wake is recorded as its text and sent between the tags
+//! of a `<partitur-event>` block. A child's result and a child's title proposal are records of
+//! their own and are sent as the `<partitur-event>` blocks `orchestrator` writes. The first
+//! prompt of a session another session proposed is recorded as its note, a blank line and the
+//! proposed prompt, and sent with the note in a `<partitur-note>` block on one line. Only what
+//! an orchestrator sends its child goes out as it is recorded: it is an instruction, not a
+//! report of Partitur's. Also how a child's final message is read from its
 //! transcript, what the result of a child's turn tells its parent
 //! ([`Generated::child_result`]), and what a child result takes and leaves when it goes out:
 //! the line of settings that applied to the child, and the wait it reports.
@@ -163,10 +167,13 @@ impl Generated {
         )
     }
 
-    /// The text the agent is prompted with.
+    /// The text the agent is prompted with: a wake, a child's result and a title proposal as a
+    /// `<partitur-event>` block, a proposed session's first prompt with its note in a
+    /// `<partitur-note>` block, and an orchestrator's prompt as it is.
     pub(super) fn text(&self) -> String {
         match self {
-            Self::Wake(text) | Self::FromOrchestrator(text) => text.clone(),
+            Self::Wake(text) => Block::new("partitur-event").text(text).to_string(),
+            Self::FromOrchestrator(text) => text.clone(),
             Self::Proposed { note, prompt } => {
                 let note = Block::new("partitur-note").text(note);
                 format!("{}\n\n{prompt}", note.to_inline())

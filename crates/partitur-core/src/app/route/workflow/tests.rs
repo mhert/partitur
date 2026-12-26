@@ -836,7 +836,7 @@ fn a_child_at_its_gate_reports_that_it_waits_then_its_next_result() {
     assert_eq!(reported.len(), 1);
     // The orchestrator's first prompt starts with its project block.
     assert!(
-        reported[0].contains("\n\nchild waits · "),
+        reported[0].contains("\n\n<partitur-event>\nchild waits · "),
         "{}",
         reported[0]
     );
@@ -850,7 +850,7 @@ fn a_child_at_its_gate_reports_that_it_waits_then_its_next_result() {
     let reported = prompts(&fixture.backend, &orchestrator);
     assert_eq!(reported.len(), 2);
     assert!(
-        reported[1].starts_with("child result · "),
+        reported[1].starts_with("<partitur-event>\nchild result · "),
         "{}",
         reported[1]
     );
@@ -984,7 +984,10 @@ fn generated_prompts_wait_while_the_session_waits_at_its_gate() {
     answer_and_end(&mut fixture, &orchestrator, "Writing the plan");
 
     let result = last_prompt(&fixture.backend, &orchestrator);
-    assert!(result.starts_with("child result · "), "{result}");
+    assert!(
+        result.starts_with("<partitur-event>\nchild result · "),
+        "{result}"
+    );
     assert!(result.contains("The endpoint is in"), "{result}");
     assert_eq!(status_of(&fixture, &orchestrator), Status::Running);
 }

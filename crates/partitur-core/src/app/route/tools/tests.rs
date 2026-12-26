@@ -2514,7 +2514,10 @@ fn approve_passes_a_childs_checkpoint() {
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
     let reported = last_prompt(&fixture.backend, &parent);
-    assert!(reported.starts_with("child result · "), "{reported}");
+    assert!(
+        reported.starts_with("<partitur-event>\nchild result · "),
+        "{reported}"
+    );
     assert!(
         !reported.contains("(turn started by the user)"),
         "{reported}"
