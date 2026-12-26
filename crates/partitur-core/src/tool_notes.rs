@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::ids::SessionId;
-use crate::listeners::Listeners;
+use crate::listeners::{Listeners, Listening};
 
 /// The note of each session's proposal tools, shared between the app, which writes them, and
 /// the tool server, which reads them. Clones share one map and its listeners.
@@ -30,8 +30,8 @@ impl ToolNotes {
         self.0.listeners.call();
     }
 
-    /// Calls `listener` after every change, on the thread that made it and with no lock held, so
-    /// it may read the value.
+    /// Calls `listener` after every change until what this returns is dropped, on the thread that
+    /// made the change and with no lock held, so it may read the value.
     ///
     /// ```
     /// use std::sync::mpsc::channel;
@@ -41,7 +41,7 @@ impl ToolNotes {
     /// let notes = ToolNotes::default();
     /// let session = SessionId::new();
     /// let (tell, told) = channel();
-    /// notes.on_change({
+    /// let listening = notes.on_change({
     ///     let (notes, session) = (notes.clone(), session.clone());
     ///     move || {
     ///         let _ = tell.send(notes.note(&session));
@@ -51,10 +51,14 @@ impl ToolNotes {
     /// notes.replace([(session, "Backends: claude.".to_owned())].into());
     ///
     /// assert_eq!(told.recv()?.as_deref(), Some("Backends: claude."));
+    ///
+    /// drop(listening);
+    /// notes.replace([].into());
+    /// assert!(told.try_recv().is_err());
     /// # Ok::<(), std::sync::mpsc::RecvError>(())
     /// ```
-    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
-        self.0.listeners.add(listener);
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) -> Listening {
+        self.0.listeners.add(listener)
     }
 
     /// The note of `session`'s proposal tools, `None` when it has none.
@@ -81,7 +85,7 @@ mod tests {
         let notes = ToolNotes::default();
         let session = SessionId::new();
         let read = Arc::new(Mutex::new(Vec::new()));
-        notes.on_change({
+        let _listening = notes.on_change({
             let (notes, session, read) = (notes.clone(), session.clone(), Arc::clone(&read));
             move || read.lock().unwrap().push(notes.note(&session))
         });

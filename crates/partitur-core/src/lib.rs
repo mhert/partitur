@@ -115,6 +115,7 @@ pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_conten
 pub use link_opener::{LinkOpener, LinkOpenerError};
 pub use link_target::{FileTarget, LinkTarget, classify, file_uri_path};
 pub use linkify::linkify;
+pub use listeners::Listening;
 pub use machine_path::{Machine, MachinePath, WrongMachine, stored as stored_path};
 pub use net_address::{DEFAULT_PORT, InvalidAddress, NetAddress};
 pub use notifications::FocusRule;

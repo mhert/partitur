@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::listeners::Listeners;
+use crate::listeners::{Listeners, Listening};
 
 /// Whether the tool server offers `show_html`. Off until [`HtmlOffer::enable`]; clones share the
 /// one switch and its listeners.
@@ -29,10 +29,10 @@ impl HtmlOffer {
         }
     }
 
-    /// Calls `listener` after every change, on the thread that made it and with no lock held, so
-    /// it may read the value. The offer changes once, when it is enabled.
-    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
-        self.0.listeners.add(listener);
+    /// Calls `listener` after every change until what this returns is dropped, on the thread that
+    /// made the change and with no lock held, so it may read the value. The offer changes once, when it is enabled.
+    pub fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) -> Listening {
+        self.0.listeners.add(listener)
     }
 
     /// Whether `show_html` is offered.
@@ -64,7 +64,7 @@ mod tests {
     fn a_listener_may_read_what_changed() {
         let offer = HtmlOffer::default();
         let read = Arc::new(Mutex::new(Vec::new()));
-        offer.on_change({
+        let _listening = offer.on_change({
             let (offer, read) = (offer.clone(), Arc::clone(&read));
             move || read.lock().unwrap().push(offer.enabled())
         });

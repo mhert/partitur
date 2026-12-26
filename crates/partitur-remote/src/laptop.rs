@@ -32,9 +32,9 @@ use futures::channel::mpsc::UnboundedSender as Sink;
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
     Files, FilesError, FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitEvent, GitQuery,
-    GitRequestId, GitStep, HostEvent, HostId, HtmlOffer, Machine, MachinePath, NetAddress,
-    NotConnected, PermissionId, PermissionOptionId, PictureBytes, PromptContent, RequestId,
-    SessionId, SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
+    GitRequestId, GitStep, HostEvent, HostId, HtmlOffer, Listening, Machine, MachinePath,
+    NetAddress, NotConnected, PermissionId, PermissionOptionId, PictureBytes, PromptContent,
+    RequestId, SessionId, SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -120,6 +120,8 @@ struct Inner {
     /// Takes the answers to requests of the files that are refused at once.
     files: Sink<FilesEvent>,
     thread: Option<JoinHandle<()>>,
+    /// To the notes and the offer of pages, until the host is dropped.
+    _listening: [Listening; 2],
 }
 
 impl RemoteHost {
@@ -169,8 +171,10 @@ impl RemoteHost {
         let (orders, given) = mpsc::unbounded_channel();
         // What outlasts the connection holds no sender that would keep the channel open.
         let weak = orders.downgrade();
-        notes.on_change(tells(&weak, || Order::NotesChanged));
-        html.on_change(tells(&weak, || Order::HtmlOffered));
+        let listening = [
+            notes.on_change(tells(&weak, || Order::NotesChanged)),
+            html.on_change(tells(&weak, || Order::HtmlOffered)),
+        ];
         let state = Arc::new(Mutex::new(HostState::new(host.clone())));
         let machine = Machine::Host(host.clone());
         let files = sinks.files.clone();
@@ -202,6 +206,7 @@ impl RemoteHost {
             orders,
             files,
             thread: Some(thread),
+            _listening: listening,
         })))
     }
 
