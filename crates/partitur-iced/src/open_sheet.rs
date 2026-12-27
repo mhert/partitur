@@ -342,7 +342,7 @@ pub(crate) fn view<'a>(
         Some(HostState::Connected { .. }) => folders(app, sheet),
         other => away_notice(&HostView {
             host: sheet.host.clone(),
-            state: other.unwrap_or(HostState::NotConnected { reason: None }),
+            state: other.unwrap_or(HostState::NotSetUp),
         }),
     };
     let mut content = column![

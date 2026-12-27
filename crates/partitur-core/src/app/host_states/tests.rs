@@ -274,9 +274,7 @@ fn a_machine_reads_as_its_host() {
     assert_eq!(on("pc"), Some(expected));
     let expected = HostView {
         host: host("server"),
-        state: not_connected(Some(
-            "server is not set up on this computer; add it in the settings",
-        )),
+        state: HostState::NotSetUp,
     };
     assert_eq!(on("server"), Some(expected));
 }

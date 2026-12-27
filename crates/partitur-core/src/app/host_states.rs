@@ -13,7 +13,7 @@
 //! the file opener changes.
 //!
 //! A project may be on a host that the configuration does not name, since its entry can be removed
-//! by hand. That host reads as not connected, with the way to set it up again.
+//! by hand. That host reads as not set up.
 
 use std::collections::BTreeMap;
 
@@ -167,14 +167,8 @@ impl HostStates {
         let Machine::Host(host) = machine else {
             return None;
         };
-        let state = self.hosts.get(host).map_or_else(
-            || HostState::NotConnected {
-                reason: Some(format!(
-                    "{host} is not set up on this computer; add it in the settings"
-                )),
-            },
-            |known| known.link.state(),
-        );
+        let known = self.hosts.get(host);
+        let state = known.map_or(HostState::NotSetUp, |known| known.link.state());
         Some(HostView {
             host: host.clone(),
             state,

@@ -252,7 +252,9 @@ fn header<'a>(
     .spacing(8)
     .align_y(Alignment::Center);
     let label = state.map(|state| match state {
-        HostState::NotConnected { .. } => text("not connected").style(style::muted),
+        HostState::NotConnected { .. } | HostState::NotSetUp => {
+            text("not connected").style(style::muted)
+        }
         HostState::Connecting => text("connecting…").style(style::muted),
         HostState::Connected { .. } => text("connected").style(style::ink(|tokens| tokens.done.fg)),
     });
@@ -291,7 +293,7 @@ fn state_note<'a>(host: &HostId, state: &HostState) -> Option<Element<'a, Messag
             let reason = reason.clone()?;
             Some(text(reason).size(theme::SMALL).style(style::muted).boxed())
         }
-        HostState::Connecting => None,
+        HostState::Connecting | HostState::NotSetUp => None,
         HostState::Connected { config_error } => {
             let error = config_error.as_ref()?;
             Some(notice(format!(

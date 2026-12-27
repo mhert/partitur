@@ -1146,9 +1146,7 @@ fn projects_of_a_host_that_is_gone_from_the_file_stay() {
     assert!(fixture.app.hosts().is_empty());
     let tree = fixture.app.tree();
     assert_eq!(tree.projects.len(), 1);
-    let expected = pc_in(not_connected(Some(
-        "pc is not set up on this computer; add it in the settings",
-    )));
+    let expected = pc_in(HostState::NotSetUp);
     assert_eq!(tree.projects[0].host, Some(expected));
     assert!(fixture.app.backends_of(&project.id).is_empty());
     assert_not_connected(fixture.app.new_session(project.id.clone(), Scope::Project));

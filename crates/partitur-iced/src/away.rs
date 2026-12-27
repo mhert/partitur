@@ -3,7 +3,8 @@
 //! [`away_notice`] is what stands wherever something of a host is missing: under its project in
 //! the tree, in the place of the prompt box and of a review, in the sheet of a new session and in
 //! the sheet that opens a folder. It says that the host is not connected, why, and offers to
-//! connect it, or that it is being connected.
+//! connect it, or that it is being connected. For a host the configuration does not name it says
+//! how to set it up, since there is nothing to connect to.
 
 use iced::widget::{Id, Widget as _, button, column, container, text};
 use iced::{Element, Theme};
@@ -22,16 +23,22 @@ pub(crate) fn state_word(state: &HostState) -> Option<&'static str> {
         HostState::Connected { .. } => None,
         HostState::Connecting => Some("connecting…"),
         HostState::NotConnected { .. } => Some("not connected"),
+        HostState::NotSetUp => Some("not set up"),
     }
 }
 
 /// That `host` is not connected, with the reason when one is known, over the button that connects
-/// it, found by [`CONNECT`]; while it is being connected, that alone.
+/// it, found by [`CONNECT`]; while it is being connected or is not set up, that alone.
 pub(crate) fn away_notice<'a>(host: &HostView) -> Element<'a, Message> {
     let reason = match &host.state {
         HostState::NotConnected { reason } => reason.clone(),
         HostState::Connecting | HostState::Connected { .. } => {
             return line(format!("connecting to {}…", host.host), style::muted);
+        }
+        HostState::NotSetUp => {
+            let host = &host.host;
+            let hint = format!("{host} is not set up on this computer; add it in the settings");
+            return line(hint, style::soft);
         }
     };
     let mut notice = column![line(

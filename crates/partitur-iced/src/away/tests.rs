@@ -21,6 +21,7 @@ use crate::test_support::{
     settle_ports, simulator,
 };
 
+const NOT_SET_UP: &str = "pc is not set up on this computer; add it in the settings";
 const REASON: &str = "pc does not answer at pc.test:7411";
 
 fn shows(state: &State, text: &str) -> bool {
@@ -334,6 +335,25 @@ fn the_delete_sheet_offers_the_worktree_once_the_host_is_back() {
     send(&mut on.state, Message::Confirm(ConfirmMessage::Confirm));
     assert_eq!(on.git.calls(), git);
     assert_eq!(on.state.confirm, None);
+}
+
+/// Connecting could do nothing: the window does not know where the host is.
+#[test]
+fn a_host_the_configuration_does_not_name_offers_no_connect() {
+    let (mut on, _) = session_on_host(Folder::MainCheckout);
+    let links = on.links.clone();
+    on.state.app.set_hosts(Box::new(links), Vec::new());
+
+    for tab in [Tab::Session, Tab::Projects] {
+        on.state.tab = tab;
+        if tab == Tab::Projects {
+            for sent in click(&on.state, "· not set up") {
+                send(&mut on.state, sent);
+            }
+        }
+        assert!(shows(&on.state, NOT_SET_UP), "{tab:?}");
+        assert!(!has(&on.state, CONNECT), "{tab:?}");
+    }
 }
 
 #[test]

@@ -145,6 +145,17 @@ fn a_lost_host_shows_in_the_sheet() {
 }
 
 #[test]
+fn a_host_that_is_removed_meanwhile_is_not_offered_to_be_connected() {
+    let mut on = listing();
+    let links = on.links.clone();
+    on.state.app.set_hosts(Box::new(links), Vec::new());
+
+    let expected = "pc is not set up on this computer; add it in the settings";
+    assert!(shows(&on, expected));
+    assert!(!has(&on, crate::away::CONNECT));
+}
+
+#[test]
 fn a_click_goes_into_a_folder_and_dot_dot_leaves_it() {
     let mut on = listing();
     let work = at_host("pc", "/home/pc/work");

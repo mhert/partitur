@@ -110,6 +110,8 @@ pub enum HostEvent {
 /// The state of the connection to a host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostState {
+    /// The configuration does not name the host, so there is nothing to connect to.
+    NotSetUp,
     /// There is none.
     NotConnected {
         /// Why, when one was lost or could not be made. `None` when none was asked for yet.
