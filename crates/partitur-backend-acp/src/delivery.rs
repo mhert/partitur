@@ -187,11 +187,11 @@ mod tests {
             (unknown(), true),
             (unknown(), false),
         ] {
+            let label = profile.label();
             assert_eq!(
                 delivery(profile, folder, takes_system_prompt, &Open::New, &checker()),
                 Delivery::Nothing,
-                "{} {takes_system_prompt}",
-                profile.label()
+                "{label} {takes_system_prompt}"
             );
         }
     }
