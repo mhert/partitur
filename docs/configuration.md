@@ -232,10 +232,16 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   two logins fully apart is not verified; a token per profile in `env` keeps them apart in any
   case.
 - `thinking` applies to Claude Code only; on Copilot it has no effect.
-- Partitur's instructions for its tools differ by the session's role: a plain session, an
-  orchestrator and a child are each told about the tools they are offered, and a child is
-  told its orchestrator's title and session id. They reach Claude Code through the system
-  prompt. Copilot reads them from a folder instead: Partitur writes them to
+- Partitur's instructions are two texts, each by the session's role. The system text says
+  that the session runs in Partitur, gives an orchestrator and a child their role, a child
+  with its orchestrator's title and session id, and says how to write links. The tool guide
+  says when to use the tools the role is offered.
+  [What Partitur tells an agent](prompts/README.md) shows both for every role, and the channel
+  that carries them to each agent. Claude Code gets the system text in the system prompt of
+  the request that opens the session, added to its own, and the tool guide as the instructions
+  of Partitur's tool server. An installed `claude-agent-acp` too old to say it takes a system
+  prompt gets the system text ahead of your first message of a new session instead.
+  Copilot reads both from a folder: Partitur writes them to
   `agent-instructions/sessions/<process>/<session-id>.<n>/partitur.instructions.md` in its
   data folder, one folder for each open connection of a session in a folder of the running
   Partitur, named after its process id, and starts that adapter with
@@ -252,8 +258,11 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   cannot be prepared (Partitur then writes no session's folder, as nothing would keep another
   Partitur from removing it), every session opened on a backend given that folder, Claude
   Code's included, says so in its transcript:
-  `Partitur's instructions could not be written; workflows and questions will not work on
-  agents that read them from a folder`.
+  `Partitur's session folder could not be written; an agent that reads its instructions from
+  that folder gets them another way, and Gemini CLI runs without Partitur's settings and
+  policy`. The other way is that of an agent Partitur does not know: the system prompt of the
+  request that opens the session when the agent says it takes one, else text ahead of your
+  first message of a new session.
 - Copilot updates itself unless `COPILOT_AUTO_UPDATE=false` is set; Partitur leaves that to
   you.
 - Partitur speaks version 1 of the Agent Client Protocol with Copilot, which Copilot offers as
@@ -266,7 +275,10 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
 - Any other agent, also one speaking version 1, is not treated as Copilot: its prompts are
   sent as they come, its subagents' updates are shown, a `partitur-<tool>` title is not taken
   as Partitur's own tool, and its orchestrator starts once. Like every agent it is still kept
-  asking (`allow_all` off where it offers that).
+  asking (`allow_all` off where it offers that). Partitur's instructions reach it in the
+  system prompt of the request that opens the session when its `initialize` answer says it
+  takes one, else as text ahead of your first message of a new session; a resumed session
+  then gets none, as its history holds them.
 - What goes out before the agent says who it is follows the entry's `command`. A command
   named `claude-agent-acp`, `copilot`, `opencode`, `gemini` or `agy` (whatever its folder
   and extension) gets only what its agent needs: the `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` above
@@ -381,7 +393,8 @@ env = { GEMINI_API_KEY = "<key>" }
   that folder, which Gemini CLI reads as its system settings, the settings that win over yours
   and the repository's. That file adds the folder to `context.includeDirectories`, turns on
   `context.loadMemoryFromIncludeDirectories` and lists `GEMINI.md`, `AGENTS.md` and
-  `partitur.instructions.md` in `context.fileName`, so the instructions load as memory beside
+  `partitur.instructions.md` in `context.fileName`, so the instructions, the system text and
+  the tool guide, load as memory beside
   the repository's own `GEMINI.md`. Gemini CLI's own system prompt is left as it is. Nothing is
   written into the repository or into `~/.gemini`.
 - `context.fileName` replaces Gemini CLI's list of memory file names rather than adding to it.
@@ -418,8 +431,9 @@ env = { GEMINI_API_KEY = "<key>" }
 - An orchestrator's Gemini CLI starts once when its files were written, as the policy denies
   it editing and commands.
 - When the files cannot be written, every session opened on a backend given that folder says
-  so in its transcript, as for Copilot, and Gemini CLI runs with no instructions and no policy
-  of Partitur's, a plain session and a child kept asking by the Mode alone. An orchestrator is
+  so in its transcript, as for Copilot. Gemini CLI then gets Partitur's instructions the other
+  way named there and runs without Partitur's settings and policy,
+  a plain session and a child kept asking by the Mode alone. An orchestrator is
   then started a second time, with `--approval-mode plan` in place of any `--approval-mode`
   in the backend's `args`, so that it cannot edit files or run commands; one whose `args`
   already select `plan` last (`--approval-mode plan` or `--approval-mode=plan`) starts once.
@@ -472,9 +486,10 @@ args = ["acp", "--process-per-session"]
 - Antigravity CLI shares `~/.gemini` with Gemini CLI: the saved login, the memory and the
   settings of one are those of the other. A `GEMINI_API_KEY` in the entry's `env` may log it
   in without Partitur's `authenticate`; whether it does is not verified.
-- Partitur's instructions reach it as text ahead of your first message of a new session. A
-  resumed session gets none, as its history holds them. They may be lost when Antigravity CLI
-  compacts a long conversation (not verified).
+- Partitur's instructions reach it in the system prompt of the request that opens the session
+  when Antigravity CLI says it takes one, else as text ahead of your first message of a new
+  session. A resumed session then gets none, as its history holds them, and they may be lost
+  when Antigravity CLI compacts a long conversation (not verified).
 - Antigravity CLI offers no control of what it does over ACP. Unless it offers a `mode`
   option with the value `default`, which Partitur then switches to, the session shows the
   notice that the agent offers no way to keep it asking, and its permissions follow Antigravity
@@ -495,9 +510,9 @@ args = ["acp", "--process-per-session"]
   entry says it is Antigravity CLI.
 - Not verified: that it answers with protocol version 1 and such a name, that
   `--process-per-session` and `--mode plan` are its arguments as named here and do what is
-  described, that its plan mode keeps it from editing and running commands, that the
-  instructions survive its compaction, that a `GEMINI_API_KEY` logs it in, and how it titles
-  the calls of Partitur's tools.
+  described, that its plan mode keeps it from editing and running commands, whether it takes
+  a system prompt, that instructions put ahead of a message survive its compaction, that a
+  `GEMINI_API_KEY` logs it in, and how it titles the calls of Partitur's tools.
 
 ## The environment on macOS
 

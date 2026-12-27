@@ -28,6 +28,9 @@ A fence holds one text exactly as it is sent.
 - The rest of a prompt is what the user or another session wrote. It arrives as written. A
   decision at a gate starts with the sentence Partitur sends for it in the decider's name, such
   as `Plan approved. Execute it.` in `child.md`.
+- A tool that `loads at the start` is listed with a mark that has the agent load it with the
+  session. Claude Code may otherwise show its model only a tool's name until it looks the tool
+  up.
 
 ## The sample
 
@@ -63,6 +66,14 @@ differs is the channel that carries the system text and the tool guide.
 | Antigravity CLI, an agent Partitur does not know | `systemPrompt` when the agent says it takes one, else ahead of the first prompt of a session the agent creates | With the system text |
 | Copilot CLI, opencode or Gemini CLI when the folder could not be written | As an agent Partitur does not know | With the system text |
 | The command checker | None | None |
+
+- A Claude Code adapter too old to say it takes a `systemPrompt` gets the system text ahead of
+  the first prompt of a session it creates, and still reads the guide from the tool server.
+- The tool server sends the guide to every agent. An agent other than Claude Code that shows
+  its model a tool server's instructions therefore reads the guide twice. Whether one of the
+  four others does is not verified.
+- Text ahead of a first prompt is sent once. A session the agent resumes gets none, since its
+  history holds it.
 
 Everything else is a prompt and reaches every agent the same way: the blocks ahead of a first
 prompt, and the prompts Partitur writes itself. The tools are listed by Partitur's server, which

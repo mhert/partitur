@@ -164,9 +164,16 @@ sheet`. The sheet picks the session's settings before it exists.
   error in the error bar; selecting the session again tries once more.
 - Beside its history each session keeps a search file for the search panel's conversation
   search; [Configuration](configuration.md) says where it lies and when Partitur rebuilds it.
-- The first prompt an agent gets carries the `AGENTS.md` instruction files that apply (and an
-  orchestrator's introduction). Partitur reads those files in the background when you send
-  it, so it goes out a moment later, with the files as they are then.
+- The first prompt an agent gets carries the `AGENTS.md` instruction files that apply, each
+  between `<instructions>` tags, and the facts Partitur has for this session, between
+  tags whose names start with `partitur-`: an orchestrator's facts about its project, a
+  child's note on its title, and the instructions of the session's [review](#reviews)
+  setting. Partitur reads those files in the background when you send it, so it goes out a
+  moment later, with the files as they are then.
+- What a session is told beyond its prompts, that it runs in Partitur, its role and when to
+  use Partitur's tools, reaches its agent as a system text and a tool guide.
+  [What Partitur tells an agent](prompts/README.md) shows all of it as each role receives it,
+  with the channel that carries it to each agent.
 
 ## Sessions an agent starts
 
@@ -265,6 +272,8 @@ settings of [Configuration](configuration.md)).
   and its first prompt starts with a note naming the proposer, then a blank line and the
   prompt:
   `Started by session "<title>" (<id>). Read it with read_session when you need its context.`
+  The agent gets the note between `<partitur-note>` tags, which tell it that Partitur wrote
+  it and not you; the session's transcript records the note and the prompt without them.
   The proposer is woken with a `session started:` prompt that lists the session like a
   started child (`- <title> · <repo> · session <id> · <mode> <branch> · in <folder>`) and
   ends `It runs on its own and reports nothing back; read it with read_session(session_id).`
@@ -272,6 +281,8 @@ settings of [Configuration](configuration.md)).
   and its row opens the session (`click the row to open the session`).
 - Rejecting wakes the proposer with `proposal rejected by the user`, followed by your note on
   a line of its own (`note: <text>`) when you wrote one.
+- Both prompts that wake the proposer go out between `<partitur-event>` tags, as every prompt
+  Partitur itself writes does, and are recorded without them.
 
 ## Reading other sessions
 
@@ -741,8 +752,9 @@ A session on an [Antigravity CLI backend](configuration.md#antigravity-cli) work
 Claude Code, with these differences. They are built on Antigravity CLI's documentation, not
 tried against it:
 
-- Partitur's instructions are put ahead of your first message of a new session, as text. A
-  resumed session gets none, as its history holds them, and they may be lost when Antigravity
+- Partitur's instructions reach it as a system prompt when Antigravity CLI says it takes one.
+  Otherwise they are put ahead of your first message of a new session, as text: a resumed
+  session then gets none, as its history holds them, and they may be lost when Antigravity
   CLI compacts a long conversation.
 - Antigravity CLI offers no mode Partitur can switch, so unless it offers a `mode` option with
   the value `default`, the session shows the notice
@@ -792,7 +804,8 @@ sends it after the answer's turn, and `Cancel` sends it at once.
 A session whose `Review` setting is `After each unit` or `At the end` asks you to review its
 commits through Partitur's `request_review(summary)` tool: the agent commits, calls the tool
 with a short account of what the commits do, and ends its turn. The setting's instructions go
-into the session's first prompt, so the agent knows when to ask. Every plain session and every
+into the session's first prompt, between `<partitur-review>` tags, so the agent knows when to
+ask. Every plain session and every
 child lists the tool; an orchestrator does not. With the setting `None` the tool is refused
 with `reviews are off for this session`.
 

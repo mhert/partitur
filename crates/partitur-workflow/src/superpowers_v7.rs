@@ -11,8 +11,8 @@
 //!
 //! The module words its gates (the approve button, the approval prompt, the start of a
 //! prompt asking for changes, the word an orchestrator is told and the hint under the gate)
-//! and its events' transcript notes. Its tools, their schemas and the instruction block are
-//! described in [`tools`], its display data in [`display`].
+//! and its events' transcript notes. Its tools, their schemas and its guide are described in
+//! [`tools`], its display data in [`display`].
 
 use std::path::{Path, PathBuf};
 

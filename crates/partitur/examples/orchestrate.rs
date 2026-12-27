@@ -38,7 +38,7 @@
 //! can the program be given folders of its own while its agents keep the user's login, so elsewhere
 //! the example refuses the variable.
 //!
-//! Each session's system-prompt text is written to
+//! Each session's text, its system text and its tool guide, is written to
 //! `agent-instructions/sessions/<session>.<connection>/partitur.instructions.md` in the
 //! throwaway data folder, one folder per connection, and the adapter is given that folder as
 //! the app gives it its own, so an agent that reads it from a folder (GitHub Copilot CLI) gets
@@ -222,7 +222,7 @@ fn served() -> Result<bool, BoxError> {
     }
 }
 
-/// Prints where `paths` has the sessions' system-prompt texts.
+/// Prints where `paths` has the sessions' texts.
 fn say_instructions(started: Instant, paths: &StatePaths) {
     say(
         started,

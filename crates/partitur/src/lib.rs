@@ -17,8 +17,9 @@
 //! - Projects, sessions and transcripts are kept in the platform's data folder (on Linux
 //!   `~/.local/share/partitur`, on macOS the same folder as the configuration, on Windows
 //!   `%APPDATA%\mhert\partitur\data`). Its `agent-instructions` folder holds each open
-//!   session's system-prompt text, one folder per connection under `sessions/`, for agents,
-//!   such as GitHub Copilot CLI, that read it from a folder named in
+//!   session's text, Partitur's system text and its tool guide, one folder per connection
+//!   under `sessions/`, for agents, such as GitHub Copilot CLI, that read it from a folder
+//!   named in
 //!   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`; the backend clears it once the backends are known and
 //!   writes a session's folder before its agent starts.
 //! - Started on macOS without a terminal, from the Finder or the Dock, Partitur reads the login

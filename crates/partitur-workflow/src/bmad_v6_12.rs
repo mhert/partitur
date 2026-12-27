@@ -20,8 +20,8 @@
 //!
 //! The module words its gates (the approve button, the approval prompt, the start of a prompt
 //! asking for changes, the word an orchestrator is told and the hint under the gate) and the
-//! notes the user's answers leave in the transcript. Its tools, their schemas and the
-//! instruction block are described in [`tools`], and what the UI shows of it in [`display`].
+//! notes the user's answers leave in the transcript. Its tools, their schemas and its guide
+//! are described in [`tools`], and what the UI shows of it in [`display`].
 
 use std::path::{Component, Path, PathBuf};
 

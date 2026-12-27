@@ -44,13 +44,14 @@ is no orchestrator.
   `list_children` marks a title you typed with `set by you`, and the tool's description tells
   the orchestrator to weigh such a title against a child's proposal.
 - A child never renames itself: its `rename_session` is refused, and it gets
-  `propose_title(title)` instead. Its first prompt starts with a note naming its title and
-  telling it to propose a new one with `propose_title` when its work drifts from it. A block
-  after that note names its orchestrator by title and session id (by session id alone when
-  the title is not known): the orchestrator started the child and decides for it, the child's
-  final message reaches it as the result, a gate or `ask_user` ends the child's turn and the
-  orchestrator answers with the next prompt, and `read_session` with the orchestrator's id
-  shows what it does. The child's system prompt carries the same block. `propose_title`
+  `propose_title(title)` instead. Its first prompt starts with a note in `<partitur-note>`
+  tags, naming its title and telling it to propose a new one with `propose_title` when its
+  work drifts from it. Its role is no part of that prompt: it stands in the child's system
+  text, in a `<partitur-role>` block that names its orchestrator by title and session id (by
+  session id alone when the title is not known): the orchestrator started the child and
+  decides for it, the child's final message reaches it as the result, a gate or `ask_user`
+  ends the child's turn and the orchestrator answers with the next prompt, and `read_session`
+  with the orchestrator's id shows what it does. `propose_title`
   answers `sent to the orchestrator` at once and leaves the child's title as it is. The
   proposal, cleaned like a renamed title, reaches the orchestrator as a prompt marked
   `title proposal · <repository> · <title>`, followed by the child's session id, the
@@ -63,13 +64,30 @@ is no orchestrator.
 - Children started before agents could rename sessions keep the title source they were saved
   with: a title the orchestrator gave them and you approved unchanged counts as typed by you,
   so `list_children` and their proposals mark it `set by you`.
-- The orchestrator's first prompt starts with a preamble: its role, these tools, the workflow
-  folders it may edit in, and the project's repositories. It tells an orchestrator that works
-  with the superpowers skills to run brainstorming and writing-plans itself, writing the design
-  and the plan into `docs/superpowers/` and opening their gates in its own session, and to
-  propose children only once you approved the plan, each given the plan's absolute path and
-  the tasks it executes. Checkpoints in the plan stop a child for the orchestrator, not for
-  you.
+- The orchestrator's role stands in its system text, in a `<partitur-role>` block: that it may
+  inspect but never change the repositories, that work in them happens through the children it
+  proposes, and how a child's result, gates and questions reach it. Its first prompt starts
+  with a `<partitur-project>` block of facts: the project's name and root, the workflow
+  folders it may edit in, and the project's repositories, each with the first line of its
+  `AGENTS.md`. Its six orchestration tools are not repeated there. The server lists them with
+  a mark that loads them with the session, since Claude Code may otherwise show its model
+  only their names until it looks one up.
+- The superpowers block of an orchestrator's [tool guide](workflows.md#the-tools) tells one
+  that works with the superpowers skills to run brainstorming and writing-plans itself,
+  writing the design and the plan into `docs/superpowers/` and opening their gates in its own
+  session, and to propose children only once you approved the plan, each given the plan's
+  absolute path and the tasks it executes. Checkpoints in the plan stop a child for the
+  orchestrator, not for you.
+- What Partitur itself writes to an orchestrator after that goes out between
+  `<partitur-event>` tags, so the agent can tell it from what you typed: that its children
+  started, a child's result or wait, a title proposal, and your decision on a proposal. The
+  texts this document quotes of them stand between those tags. What a child wrote is quoted
+  inside them,
+  between `<child-message>` tags, and a `<` of it that would close such a block or open one
+  of Partitur's is written `&lt;`. The orchestrator's transcript and `read_session` show these
+  prompts without the tags.
+- [What Partitur tells an agent](prompts/README.md) shows the role, the first prompt and each
+  of these prompts as an orchestrator and a child receive them.
 - A proposal appears in the orchestrator's transcript as the `Proposed split` card: a table
   with one row per child (repository, title and prompt, and `<backend> · <model>` when either
   is not the orchestrator's) and a muted `skipped` row for every
@@ -249,7 +267,9 @@ is no orchestrator.
   starts at the orchestrator's.
 - When a child's turn ends, its final message reaches the orchestrator as a prompt marked
   `child result · <repository> · <title>`, followed by the child's session id and, for a child
-  that reports a workflow, its step as the tree shows it (`execute · task 4/11`). Results that
+  that reports a workflow, its step as the tree shows it (`execute · task 4/11`). The message
+  follows between `<child-message>` tags, which hold `(no final message)` when the child
+  wrote none. Results that
   arrive while the orchestrator is busy wait, and are delivered one per turn in the order they
   arrived. `list_children` adds the same step to each child's line, and with it what the child
   waits for, as in
@@ -406,28 +426,31 @@ is no orchestrator.
   unrestrained. Its children start once. That plan mode does what its documentation says is
   not verified.
 - A child never waits for you (see
-  [Workflow reporting](workflows.md#orchestrators-and-children)). Its first prompt carries,
-  after the note on its title, the block naming its orchestrator (see above). The
-  orchestrator's preamble tells it that its children's gates and questions reach it as
+  [Workflow reporting](workflows.md#orchestrators-and-children)). Its role text says so and
+  names its orchestrator (see above). The
+  orchestrator's role text tells it that its children's gates and questions reach it as
   `child waits` prompts, to decide them with `send_to_child`, to ask you with `ask_user` when
   you should decide and pass the answer on, and never to ask you to open a child.
 - A child's turn that ends at a gate, or with a question open (one it asked with `ask_user`),
   reaches the orchestrator at once, through the same queue as the child results, as a prompt
   marked `child waits`. It reads like a child result, with the line of where the child stands
-  telling what it waits for, and a closing line that says how to decide:
+  telling what it waits for, and a closing line after the child's message that says how to
+  decide:
 
   ```
+  <partitur-event>
   child waits · api · Fix API
   session <id>
   execute · task 4/11 · waits at its checkpoint
-
+  <child-message>
   <the child's final message>
-
+  </child-message>
   Decide with send_to_child(session_id, decision: "approve" or "changes", prompt). Ask the user with ask_user first when the user should make this decision.
+  </partitur-event>
   ```
 
-  For a question the third line reads `<step> · asks: <question>`, or `asks: <question>` for
-  a child without a workflow, followed by
+  For a question the line under the session id reads `<step> · asks: <question>`, or
+  `asks: <question>` for a child without a workflow, followed by
   `options: <label> · <label>` when it offers options, and the closing line is
   `Answer with send_to_child(session_id, prompt); the prompt is the child's answer. Ask the
   user with ask_user first when the user should answer.` A turn that ends with both a gate

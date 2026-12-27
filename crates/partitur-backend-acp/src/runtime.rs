@@ -350,9 +350,10 @@ pub struct AcpConfig {
     pub env: Vec<(String, String)>,
     /// How the agent's reasoning is reported.
     pub thinking_display: ThinkingDisplay,
-    /// The folder Partitur's tool instructions are written to, named to the adapter in
-    /// `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` for agents that read them from there; `None` names
-    /// no folder.
+    /// The instructions folder, under which each connection's folder is written with its
+    /// session's text. A connection's folder is named to the adapter in
+    /// `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` for agents that read the text from there. `None`
+    /// names no folder.
     pub instructions_dir: Option<PathBuf>,
     /// The agent the program runs, when the configured command names one
     /// ([`AgentKind::of_command`]). Only that agent's environment, `initialize` `_meta` and
@@ -389,7 +390,7 @@ pub enum AcpError {
     /// The async runtime could not be built.
     #[error("failed to build the ACP runtime")]
     Runtime(#[source] io::Error),
-    /// Partitur's tool instructions could not be written to their folder.
+    /// Partitur's instructions folder could not be prepared or written.
     #[error("failed to write Partitur's instructions")]
     Instructions(#[source] io::Error),
 }

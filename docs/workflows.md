@@ -16,17 +16,26 @@ sections.
 Every session gets Partitur's MCP server `partitur`. A plain session lists the
 `superpowers_v7_*` tools below and the workflow-level `bmad_v6_12_*` tools of
 [BMAD 6.12](#bmad-612); an orchestrator lists its [orchestration tools](orchestration.md) and
-BMAD's [run tools](#a-bmad-run) as well. Calls to them are allowed without asking. Partitur gives every session a short instruction block per
-workflow when it creates or resumes it, Claude Code in its system prompt and GitHub Copilot
-through Partitur's [instructions folder](configuration.md#github-copilot); each tells the
-agent to call that workflow's tools only while it works with it, and to end its turn after a
-gate. One more block, `<partitur-tools>`, names the Partitur tools the session's role is
-offered and when to use each: among them to ask a question with `ask_user` and end its turn
-after asking, and to draw with `show_svg` rather than in ASCII art. A path an agent reports is relative to the session's working
-folder, which is its worktree when it has one.
+BMAD's [run tools](#a-bmad-run) as well. Calls to them are allowed without asking.
+
+The server sends every session a tool guide for its role, as the server's instructions. The
+guide's first block, `<partitur-tools>`, names the Partitur tools the role is offered and when
+to use each: among them to ask a question with `ask_user` and end its turn after asking, and to
+draw with `show_svg` rather than in ASCII art. One `<partitur-workflow>` block per workflow
+follows; each tells the agent to call that workflow's tools only while it works with it, and to
+end its turn after a gate. An orchestrator's workflow blocks hold a second paragraph, on what
+the workflow asks of an orchestrator. Claude Code shows its model the server's instructions.
+Every other agent gets the guide with Partitur's system text, GitHub Copilot from Partitur's
+[instructions folder](configuration.md#github-copilot).
+[What Partitur tells an agent](prompts/README.md) shows each role's guide in full, and which
+channel carries it to which agent.
+
+A path an agent reports is relative to the session's working folder, which is its worktree
+when it has one.
 
 Every tool name carries the workflow and its version: `superpowers_v7_` names version 7 of
-the superpowers workflow, `bmad_v6_12_` version 6.12 of the BMAD Method. The instruction block tells the agent which of these tools to call,
+the superpowers workflow, `bmad_v6_12_` version 6.12 of the BMAD Method. The workflow's block
+tells the agent which of these tools to call,
 so it never has to guess a version. The unversioned `superpowers_*` names of earlier
 versions of Partitur are unknown tools now; a call of one is answered with an error.
 
@@ -67,8 +76,9 @@ from the history the first time you open it.
 ## BMAD 6.12
 
 A session can also run one workflow of the BMAD Method, version 6.12, normally as an
-orchestrator's child. BMAD runs each workflow in a fresh chat, so a session runs one, and its
-instruction block says so. A session switches workflows when it starts the other one: a BMAD
+orchestrator's child. BMAD runs each workflow in a fresh chat, so a session runs one, and
+BMAD's block of the [tool guide](#the-tools) says so. A session switches workflows when it
+starts the other one: a BMAD
 workflow or run that starts after superpowers reports, or a superpowers session that starts
 after BMAD reports, replaces the view, and the open gate of the old one is dropped. Any other
 report of the other workflow is stored in the history but leaves the view and its gate as they
@@ -154,7 +164,8 @@ An orchestrator leads a whole BMAD run: it runs no workflow itself, proposes one
 BMAD workflow and reports where the run stands with the run tools. Only an orchestrator is
 offered them: on a plain session's URL they are unknown tools, and a run report that still
 reaches Partitur from a session that is not an orchestrator is refused with
-`this session is not an orchestrator`. The instruction block says both.
+`this session is not an orchestrator`. The second paragraph of BMAD's block says both, in an
+orchestrator's [tool guide](#the-tools) only.
 
 - `bmad_v6_12_start_run(topic, path)`: the run starts, from scratch. `path` is `single` for
   one change, `epic` for one epic or `project` for a whole project.
@@ -366,12 +377,13 @@ and decide there, but you never have to.
   task, and the orchestrator's tree row counts the finished ones (`execute · 5/18 done`). It
   may edit files in its workflow folders only (see
   [Orchestration](orchestration.md)).
-- A child's first prompt tells it that it works for an orchestrator: when its workflow opens a
+- A child's role text tells it that it works for an orchestrator: when its workflow opens a
   gate or it asks a question, it ends its turn, and the orchestrator decides and answers in its
-  next prompt. The orchestrator's preamble tells it that its children's gates and questions
+  next prompt. The orchestrator's role text tells it that its children's gates and questions
   reach it as `child waits` prompts, how to decide them with `send_to_child`, to ask you with
   `ask_user` when you should decide and to pass your answer on, and never to ask you to open
-  a child.
+  a child. Each reads its role in its system text, which
+  [What Partitur tells an agent](prompts/README.md) shows for both.
 - A child whose turn ends at a gate or with a question open reports to its orchestrator at
   once, as a prompt marked `child waits`, with its step and what it waits for. The
   orchestrator approves the gate or asks for changes with `send_to_child` and a decision,

@@ -144,7 +144,7 @@ pub(crate) struct SessionStart {
     pub(crate) open: Open,
     /// The directory the agent works in.
     pub(crate) cwd: PathBuf,
-    /// The tools the session is offered and the text its system prompt gets.
+    /// The tools the session is offered and its system text.
     pub(crate) setup: SessionSetup,
 }
 

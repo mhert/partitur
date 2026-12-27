@@ -219,6 +219,8 @@ on stderr (default `partitur=info`).
 - [Another computer's agents](docs/remote.md): pairing with a host, working on it and running one.
 - [Workflow reporting](docs/workflows.md): the flow rail, the Spec tab and the gates of a
   superpowers session, and BMAD workflows and runs.
+- [What Partitur tells an agent](docs/prompts/README.md): every text a session receives from
+  Partitur, per role, rendered from the code.
 - [Windows code signing](docs/code-signing.md): what is signed, and how to check a signature.
 
 ## Development
