@@ -26,11 +26,12 @@ use iced::widget::{Column, Id, Space, button, column, container, row, scrollable
 use iced::widget::{operation, text_input};
 use iced::{Alignment, Element, Length, Task};
 use partitur_core::{
-    App, FilesAnswer, FilesAnswers, FilesQuery, HostId, HostState, Machine, MachinePath, Subfolder,
-    Subfolders, typed_folder,
+    App, FilesAnswer, FilesAnswers, FilesQuery, HostId, HostState, HostView, Machine, MachinePath,
+    Subfolder, Subfolders, typed_folder,
 };
 
 use crate::app::{BareKey, Message, State};
+use crate::away::away_notice;
 use crate::background::off_loop;
 use crate::branch_controls::{PICKER_PADDING, field as input_style};
 use crate::lookups::{self, Lookup};
@@ -80,8 +81,6 @@ pub enum OpenMessage {
     Rested(u64),
     /// The user clicked a folder, or `..`.
     Enter(MachinePath),
-    /// The user asked to connect the host.
-    Connect,
     /// The user pressed Enter: the only folder that is left in the list is entered, unless the
     /// field names it whole; else the folder the field names is opened.
     Submit,
@@ -140,9 +139,6 @@ pub(crate) fn update(state: &mut State, message: OpenMessage) -> Task<Message> {
             let top = AbsoluteOffset { x: 0.0, y: 0.0 };
             let to_the_top = scroll_to(Id::new(LIST), top, Animation::Instant);
             return Task::batch([to_the_top, to_the_field()]);
-        }
-        OpenMessage::Connect => {
-            state.app.connect_host(&sheet.host);
         }
         OpenMessage::Submit => {
             let next = match sheet.only_match(&state.app) {
@@ -344,9 +340,10 @@ pub(crate) fn view<'a>(
         .style(input_style);
     let below = match state {
         Some(HostState::Connected { .. }) => folders(app, sheet),
-        Some(HostState::Connecting) => note("connecting…".to_owned()),
-        Some(HostState::NotConnected { reason }) => away(reason),
-        None => away(None),
+        other => away_notice(&HostView {
+            host: sheet.host.clone(),
+            state: other.unwrap_or(HostState::NotConnected { reason: None }),
+        }),
     };
     let mut content = column![
         text(format!("Open a folder on {}", sheet.host))
@@ -408,21 +405,6 @@ pub(crate) fn view<'a>(
 
 /// How a button looks.
 type Look = fn(&iced::Theme, button::Status) -> button::Style;
-
-/// What stands in the place of the folders while the host is not connected: that, the `reason` and
-/// the button that connects it.
-fn away<'a>(reason: Option<String>) -> Element<'a, Message> {
-    let connect = button(text("Connect").size(theme::SMALL))
-        .padding([2, 10])
-        .style(style::outlined_button)
-        .on_press(Message::Open(OpenMessage::Connect));
-    column![
-        note(reason.unwrap_or_else(|| "not connected".to_owned())),
-        container(connect).id(Id::new("open-folder-connect")),
-    ]
-    .spacing(8)
-    .boxed()
-}
 
 /// The rows of the folder the field names: `..`, then its folders that hold what is typed after the
 /// last slash.

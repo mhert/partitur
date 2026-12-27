@@ -74,6 +74,7 @@ use partitur_core::{
 
 use self::highlight::Highlights;
 use crate::app::{self, Message, State, Tab};
+use crate::away::away_notice;
 use crate::background::off_loop;
 use crate::icon::{Icon, icon};
 use crate::{
@@ -220,6 +221,7 @@ pub(crate) struct Followed {
     tab: Tab,
     session: Option<SessionId>,
     approvable: Option<ReviewId>,
+    away: bool,
 }
 
 impl Followed {
@@ -229,6 +231,7 @@ impl Followed {
             tab: state.tab,
             session: state.app.current_session(),
             approvable: state.app.approvable_review(),
+            away: state.app.away_host().is_some(),
         }
     }
 }
@@ -249,7 +252,14 @@ pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     let now = Followed::of(state);
     let moved = now.tab != before.tab || now.session != before.session;
     let decidable = now.approvable.is_some() && now.approvable != before.approvable;
-    if moved || decidable || state.app.review_needs_load() {
+    // What was asked when the connection was lost failed with it.
+    let back = before.away
+        && state
+            .app
+            .review_view()
+            .is_some_and(|model| !matches!(model.content, ReviewContent::Loaded { .. }));
+    // Git cannot be asked while the session's host is away; the tab says so.
+    if !now.away && (moved || decidable || back || state.app.review_needs_load()) {
         // What the open menu listed is no longer what the tab shows.
         state.review.menu = None;
         match state.app.show_review(None, ReviewScope::Round) {
@@ -619,7 +629,8 @@ fn row_at(y: f32) -> usize {
 }
 
 /// The Review tab of the session `session`, showing `model` with the diff in view as `review`
-/// remembers it. The bar's buttons are enabled when the review is `approvable`, as the core
+/// remembers it, or, while the session's host is not connected and no diff was read, that. The
+/// bar's buttons are enabled when the review is `approvable`, as the core
 /// tells it.
 pub(crate) fn view<'a>(
     session: &SessionViewModel<'_>,
@@ -640,12 +651,13 @@ pub(crate) fn view<'a>(
         ReviewContent::Loaded { .. } => 0.0,
         ReviewContent::Loading | ReviewContent::Failed(_) => 12.0,
     };
-    let body: Element<'a, Message> = layout::framed(
-        pane(&model.content, &model.scope, review),
-        Padding::ZERO.top(top),
-    )
-    .height(Length::Fill)
-    .boxed();
+    let shown = match (&session.away, &model.content) {
+        (Some(host), ReviewContent::Loading | ReviewContent::Failed(_)) => away_notice(host),
+        _ => pane(&model.content, &model.scope, review),
+    };
+    let body: Element<'a, Message> = layout::framed(shown, Padding::ZERO.top(top))
+        .height(Length::Fill)
+        .boxed();
     page = page.push(match review.menu.and_then(|menu| menu_panel(model, menu)) {
         Some(menu) => stack![body, menu].boxed(),
         None => body,

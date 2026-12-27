@@ -149,6 +149,30 @@ pub(crate) fn open(state: &mut State, action: Action, session: &SessionId) -> Ta
     Task::none()
 }
 
+/// Whether the open sheet cannot offer something, since its session's host is not connected.
+pub(crate) fn waits_for_host(state: &State) -> bool {
+    state.confirm.as_ref().is_some_and(|sheet| {
+        lines(&state.app, sheet)
+            .iter()
+            .any(|line| line.unavailable.is_some())
+    })
+}
+
+/// Opens the sheet anew, with its boxes unchecked, once the host it `waited` for is connected, so
+/// it offers what git finds there now.
+pub(crate) fn follow(state: &mut State, waited: bool) {
+    if !waited || waits_for_host(state) {
+        return;
+    }
+    if let Some((action, session)) = state
+        .confirm
+        .as_ref()
+        .map(|sheet| (sheet.action, sheet.summary.id.clone()))
+    {
+        let _nothing_to_do = open(state, action, &session);
+    }
+}
+
 /// Applies `message` to the open sheet. Confirming archives or deletes the session, with
 /// the removal of what its boxes check, and closes the sheet, or keeps it open with the
 /// error when that fails; cancelling closes it. A box changes only while the sheet offers
@@ -218,9 +242,10 @@ pub(crate) fn lines(app: &App, sheet: &ConfirmSheet) -> Vec<CleanupView> {
     }
 }
 
-/// Whether `line` offers boxes: git has answered and its repository is not busy.
+/// Whether `line` offers boxes: its host is connected, git has answered and its repository is not
+/// busy.
 fn offers(line: &CleanupView) -> bool {
-    !line.loading && !line.busy
+    line.unavailable.is_none() && !line.loading && !line.busy
 }
 
 /// Why the branch box of `line` cannot be checked while its worktree box is `removing` or
@@ -354,9 +379,9 @@ fn cleanup<'a>(sheet: &ConfirmSheet, lines: &[CleanupView]) -> Option<Element<'a
 }
 
 /// The block of the cleanup `line` at `index`, with the `boxes` checked on it: its heading,
-/// then its worktree and branch boxes with their warnings. While git has not answered or
-/// the repository is busy the heading says so and there are no boxes; `None` when there is
-/// nothing left to remove.
+/// then its worktree and branch boxes with their warnings. While its host is not connected, git has
+/// not answered or the repository is busy the heading says so and there are no boxes; `None` when
+/// there is nothing left to remove.
 fn cleanup_block<'a>(
     index: usize,
     line: &CleanupView,
@@ -367,6 +392,9 @@ fn cleanup_block<'a>(
             .size(theme::SMALL)
             .font(theme::UI_SEMIBOLD)
     };
+    if let Some(away) = &line.unavailable {
+        return Some(note(heading(), away.to_string()));
+    }
     if line.loading {
         return Some(note(heading(), "checking…".to_owned()));
     }

@@ -7,16 +7,15 @@
 //! painted, loading and unavailable), the card of an orchestrator's proposed settings for its child
 //! (undecided, with its row open and approved), the settings' page of the hosts (with a row
 //! unfolded, and with the form of a new host), the machines a folder is opened on and the sheet
-//! that lists the folders of a host, the viewer over a session whose agent drew an SVG,
-//! the rows of a drawing, a page and a picture an agent showed, in the conversation and in an
-//! orchestrator's timeline,
-//! the search panel (while it searches and with its answer), the delete sheet of an
-//! orchestrator whose children work in worktrees (before and after git has answered), and
-//! archiving (the tree with archived sessions, the archive
-//! sheet, an archived session and the search panel listing archived sessions) and the
-//! new-session sheet (for an orchestrator, and for a repository in each branch mode, while
-//! its agent and git start, once they have answered and while Create waits for git) to PNG
-//! files in both themes, for checking the interface by eye. Nothing is asserted about the pixels, so the
+//! that lists the folders of a host, the tree, a session and two sheets while their host is away,
+//! the viewer over a session whose agent drew an SVG, the rows of a drawing, a page and a picture
+//! an agent showed, in the conversation and in an orchestrator's timeline, the search panel (while
+//! it searches and with its answer), the delete sheet of an orchestrator whose children work in
+//! worktrees (before and after git has answered), and archiving (the tree with archived sessions,
+//! the archive sheet, an archived session and the search panel listing archived sessions) and the
+//! new-session sheet (for an orchestrator, and for a repository in each branch mode, while its
+//! agent and git start, once they have answered and while Create waits for git) to PNG files in
+//! both themes, for checking the interface by eye. Nothing is asserted about the pixels, so the
 //! test is ignored by default:
 //!
 //! ```text
@@ -72,7 +71,8 @@ use crate::session_view::{ProposalMessage, SessionMessage, SettingsMessage};
 use crate::settings_sheet::{HostKey, HostMessage};
 use crate::test_support::{
     HEAD, Orchestrated, START, attach, deliver, deliver_tool, deliver_widget, feed, first_output,
-    host_settings, on_host, plain, read_message, reviewed, settle_files, settle_git, settle_ports,
+    host_settings, on_host, plain, read_message, reviewed, session_on_host, settle_files,
+    settle_git, settle_ports,
 };
 use crate::{settings, theme};
 
@@ -1855,6 +1855,32 @@ fn host_screens() {
     render(state, "settings-hosts-adding");
 }
 
+/// Renders the tree with a project on a host that is not connected, whose reason is shown
+/// (`projects-host-away`), a session there (`session-host-away`), the sheet of a new one
+/// (`new-session-host-away`) and the one that deletes it (`delete-host-away`).
+fn away_screens() {
+    let (mut on, session) = session_on_host(Folder::Worktree);
+    let reason = "pc does not answer at pc.lan:7411; check that \"partitur serve\" runs there and \
+                  that UDP port 7411 is reachable";
+    on.lose(reason);
+    let state = &mut on.state;
+    render(state, "session-host-away");
+    state.tab = Tab::Projects;
+    let project = state.app.tree().projects[0].id.clone();
+    let send = |state: &mut State, message| {
+        let _task = update(state, Message::Projects(message));
+    };
+    // The cursor's row is drawn on the selection colour, not dimmed.
+    state.projects.cursor = None;
+    send(state, ProjectsMessage::ToggleHost(project.clone()));
+    render(state, "projects-host-away");
+    send(state, ProjectsMessage::NewSession(project, Scope::Project));
+    render(state, "new-session-host-away");
+    let _task = update(state, Message::NewSession(NewSessionMessage::Cancel));
+    send(state, ProjectsMessage::Delete(session));
+    render(state, "delete-host-away");
+}
+
 /// Renders the tree of a window without projects while it offers the machines to open a folder on
 /// (`open-machines`), and the sheet that lists the folders of a host (`open-on-host`).
 fn open_screens() {
@@ -2426,6 +2452,7 @@ fn every_screen() {
 
     settings_screens();
     host_screens();
+    away_screens();
     open_screens();
 
     let mut review = review_open();

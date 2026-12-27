@@ -82,6 +82,7 @@ use partitur_core::{
 };
 
 use crate::app::{self, BareKey, Message, Neighbour, State, Tab, report};
+use crate::away::{away_notice, state_word};
 use crate::confirm_sheet::{self, Action};
 use crate::ellipsis::{keep_end, keep_head, keep_start};
 use crate::icon::{self, Icon, icon};
@@ -240,6 +241,9 @@ pub struct ProjectsState {
     pub(crate) hovered: Option<SessionId>,
     /// The project whose header the pointer is over, which shows its close button.
     pub(crate) hovered_project: Option<ProjectId>,
+    /// The projects whose host is told about under their header while it is not connected: why,
+    /// and the button that connects it.
+    pub(crate) host_open: HashSet<ProjectId>,
     /// While the machines to open a folder on are shown, the one the keys are on: 0 for this
     /// computer, then the hosts.
     pub(crate) machine: Option<usize>,
@@ -270,6 +274,11 @@ pub enum ProjectsMessage {
     Close(ProjectId),
     /// The user folded a project's rows away under its header, or opened them again.
     ToggleProject(ProjectId),
+    /// The user clicked the state of a project's host: what is known about it is shown under the
+    /// header, or hidden again.
+    ToggleHost(ProjectId),
+    /// The user asked to connect a host, here or wherever something of it is missing.
+    ConnectHost(HostId),
     /// The pointer entered a project's header.
     HoverProject(ProjectId),
     /// The pointer left a project's header.
@@ -450,6 +459,13 @@ fn settle(state: &mut State) {
     }
 }
 
+/// Shows what is known about the host of `project` under its header, or hides it again.
+fn toggle_host(projects: &mut ProjectsState, project: ProjectId) {
+    if !projects.host_open.remove(&project) {
+        projects.host_open.insert(project);
+    }
+}
+
 /// Closes the title field and hands what it holds to the core as the session's title.
 fn commit_rename(state: &mut State) {
     if let Some((session, title)) = state.projects.renaming.take() {
@@ -478,6 +494,8 @@ fn dispatch(state: &mut State, message: ProjectsMessage) -> Task<Message> {
         }
         ProjectsMessage::Close(project) => close(state, project),
         ProjectsMessage::ToggleProject(project) => toggle_project(state, project),
+        ProjectsMessage::ToggleHost(project) => toggle_host(&mut state.projects, project),
+        ProjectsMessage::ConnectHost(host) => state.app.connect_host(&host),
         ProjectsMessage::HoverProject(project) => state.projects.hovered_project = Some(project),
         ProjectsMessage::UnhoverProject(project) => {
             if state.projects.hovered_project.as_ref() == Some(&project) {
@@ -879,7 +897,8 @@ fn step_dot(step: &StepCell, status: Status) -> Ink {
     }
 }
 
-/// One project: its header and, unless the project is folded, its session rows (their
+/// One project: its header, what is known about its host while that is not connected and was asked
+/// for by a click on its state, and, unless the project is folded, its session rows (their
 /// activity told as of `now`), the `new session` row and the archived sessions' row with the
 /// archived sessions under it while they are shown.
 fn project_section<'a>(
@@ -892,11 +911,23 @@ fn project_section<'a>(
     let mut section = Column::<Element<'_, Message>>::new()
         .spacing(ROW_GAP)
         .push(project_header(project, hovered, home));
+    let absent = project
+        .host
+        .as_ref()
+        .filter(|host| !matches!(host.state, HostState::Connected { .. }));
+    if let Some(host) = absent.filter(|_| state.host_open.contains(&project.id)) {
+        section = section.push(
+            container(away_notice(host))
+                .id(format!("host-of-{}", project.id))
+                .padding(Padding::from([4, 0]).left(BLEED + SESSION_INDENT))
+                .boxed(),
+        );
+    }
     if project.fold == Fold::Folded {
         return section.boxed();
     }
     for session in &project.sessions {
-        section = push_session(section, session, 0, state, now);
+        section = push_session(section, session, 0, state, now, absent.is_some());
     }
     section = section.push(new_session_row(project));
     if !project.archived.is_empty() {
@@ -912,19 +943,25 @@ fn project_section<'a>(
 }
 
 /// The project's header, found by `project-<id>`: the chevron that folds and opens the
-/// project (found by `project-toggle-<id>`), its name, how many repositories it has, its
-/// folder, the instruction files (`AGENTS.md`, `CLAUDE.md`) its folder holds and, while a
-/// removal runs in it, `cleaning up…`. While `hovered`, the header takes the panel colour
-/// and ends in the gear that opens the project's settings, found by `settings-<id>`, and the
-/// close button at the right edge, found by `close-<id>`.
+/// project (found by `project-toggle-<id>`), its name with that of its [host](host_name), how many
+/// repositories it has, its folder, the instruction files (`AGENTS.md`, `CLAUDE.md`) its folder
+/// holds and, while a removal runs in it, `cleaning up…`. While `hovered`, the header takes the
+/// panel colour and ends in the gear that opens the project's settings, found by `settings-<id>`,
+/// and the close button at the right edge, found by `close-<id>`.
 fn project_header<'a>(
     project: &ProjectNode,
     hovered: bool,
     home: Option<&MachinePath>,
 ) -> Element<'a, Message> {
     let folder = keep_end(&home_path::abbreviated(&project.root, home), PATH_BUDGET);
+    let mut name = row![text(project.name.clone()).font(theme::UI_SEMIBOLD)]
+        .spacing(HOST_GAP)
+        .align_y(Alignment::Center);
+    if let Some(host) = &project.host {
+        name = name.push(host_name(&project.id, host));
+    }
     let mut facts = row![
-        text(project.name.clone()).font(theme::UI_SEMIBOLD),
+        name,
         text(repository_count(project.repository_count)).style(style::muted),
         mono(folder),
     ]
@@ -1009,6 +1046,28 @@ fn project_header<'a>(
         .boxed()
 }
 
+/// The name of the `host` of `project` and, while it is not connected, its state, found by
+/// `host-state-<project>`: a click on that shows what is known about it, or hides it.
+fn host_name<'a>(project: &ProjectId, host: &HostView) -> Element<'a, Message> {
+    let named = text(format!("· {}", host.host)).style(style::muted);
+    let Some(word) = state_word(&host.state) else {
+        return named.boxed();
+    };
+    let state = button(text(format!("· {word}")).style(style::muted))
+        .padding(0)
+        .style(style::link_button)
+        .on_press(Message::Projects(ProjectsMessage::ToggleHost(
+            project.clone(),
+        )));
+    row![named, container(state).id(format!("host-state-{project}")),]
+        .spacing(HOST_GAP)
+        .align_y(Alignment::Center)
+        .boxed()
+}
+
+/// The space between a project's name, its host's and the state of that.
+const HOST_GAP: f32 = 5.0;
+
 /// The header of a folder being opened as a project, found by `opening-<folder>`: in a
 /// project header's place, its name and its folder followed by a dim `scanning…`, with
 /// nothing to fold or close yet.
@@ -1068,20 +1127,22 @@ fn repository_count(count: usize) -> String {
 
 /// Adds the row of `session`, `depth` levels below the top-level sessions, and under it the
 /// rows of the sessions spawned from it while it is expanded, else the row that sums them up.
+/// They are dimmed while their host is `away`.
 fn push_session<'a>(
     mut section: Column<Element<'a, Message>>,
     session: &SessionNode,
     depth: u16,
     state: &'a ProjectsState,
     now: u64,
+    away: bool,
 ) -> Column<Element<'a, Message>> {
-    section = section.push(session_row(session, depth, state, now));
+    section = section.push(session_row(session, depth, state, now, away));
     if session.children.is_empty() {
         return section;
     }
     if session.expanded {
         for child in &session.children {
-            section = push_session(section, child, depth.saturating_add(1), state, now);
+            section = push_session(section, child, depth.saturating_add(1), state, now, away);
         }
     } else {
         let indent = f32::from(depth.saturating_add(1)) * LEVEL_INDENT;
@@ -1090,23 +1151,60 @@ fn push_session<'a>(
     section
 }
 
+/// The colours of the texts in a session's row.
+struct RowInks {
+    /// What names the session.
+    main: Ink,
+    /// What stands beside that.
+    muted: Ink,
+    /// The least of it.
+    dim: Ink,
+}
+
+impl RowInks {
+    /// Those of a row that is `highlighted` or not, whose host is `away` or not. The weaker muted
+    /// colour is too faint on the selection colour.
+    fn of(highlighted: bool, away: bool) -> Self {
+        if highlighted {
+            Self {
+                main: |tokens| tokens.text_strong,
+                muted: |tokens| tokens.muted_strong,
+                dim: |tokens| tokens.muted_strong,
+            }
+        } else if away {
+            Self {
+                main: |tokens| tokens.dim,
+                muted: |tokens| tokens.dim,
+                dim: |tokens| tokens.dim,
+            }
+        } else {
+            Self {
+                main: |tokens| tokens.text_soft,
+                muted: |tokens| tokens.muted,
+                dim: |tokens| tokens.dim,
+            }
+        }
+    }
+}
+
 /// The row of `session`, found by `session-<id>`, in fixed columns: the chevron that hides
 /// or shows its spawned sessions (found by `toggle-<id>`), the title cell, the status pill,
 /// the context usage and how long ago it was active as of `now`. A click anywhere but on the
-/// chevron picks the session. The cursor's row is highlighted.
+/// chevron picks the session. The cursor's row is highlighted. While its host is `away` the row
+/// is dimmed and keeps the status last known.
 fn session_row<'a>(
     session: &SessionNode,
     depth: u16,
     state: &'a ProjectsState,
     now: u64,
+    away: bool,
 ) -> Element<'a, Message> {
     let highlighted = state.highlights(&session.id);
-    // The weaker muted colour is too faint on the selection colour.
-    let (muted_ink, dim_ink): (Ink, Ink) = if highlighted {
-        (|tokens| tokens.muted_strong, |tokens| tokens.muted_strong)
-    } else {
-        (|tokens| tokens.muted, |tokens| tokens.dim)
-    };
+    let RowInks {
+        muted: muted_ink,
+        dim: dim_ink,
+        ..
+    } = RowInks::of(highlighted, away);
     let shows_strip = highlighted || state.hovered.as_ref() == Some(&session.id);
     let context: Element<'a, Message> = match session.usage {
         Some((used, size)) if is_live(session.status) => text(tokens_label::usage(used, size))
@@ -1120,7 +1218,7 @@ fn session_row<'a>(
         .size(theme::SMALL)
         .style(style::ink(dim_ink));
     let line = row![
-        title_cell(session, depth, state, highlighted, shows_strip),
+        title_cell(session, depth, state, highlighted, shows_strip, away),
         container(badge::session(
             session.status,
             session.background,
@@ -1165,19 +1263,21 @@ fn is_live(status: Status) -> bool {
 /// The title cell of a session's row: the skill chip, the title (or the field that edits
 /// it), the repository, the orchestrator pill and the pill for a child that waits for the
 /// user, clipped to the space the cell has left, and, while `shows_strip`, the action strip
-/// at its right end, which is never clipped. The title's tooltip is the full first prompt.
+/// at its right end, which is never clipped. The texts are dimmed while the session's host is
+/// `away`. The title's tooltip is the full first prompt.
 fn title_cell<'a>(
     session: &SessionNode,
     depth: u16,
     state: &'a ProjectsState,
     highlighted: bool,
     shows_strip: bool,
+    away: bool,
 ) -> Element<'a, Message> {
-    let (main_ink, muted_ink): (Ink, Ink) = if highlighted {
-        (|tokens| tokens.text_strong, |tokens| tokens.muted_strong)
-    } else {
-        (|tokens| tokens.text_soft, |tokens| tokens.muted)
-    };
+    let RowInks {
+        main: main_ink,
+        muted: muted_ink,
+        ..
+    } = RowInks::of(highlighted, away);
     // A spawned session is one of several that share their parent's task, so what tells
     // them apart, the repository, leads; else the title leads.
     let leads_with_repository = depth > 0 && !session.scope_label.is_empty();
@@ -1646,13 +1746,8 @@ fn open_folder_rows<'a>(hosts: &[HostView], machine: Option<usize>) -> Element<'
         ProjectsMessage::OpenFolder,
     ));
     for (at, view) in hosts.iter().enumerate() {
-        let state = match view.state {
-            HostState::NotConnected { .. } => Some("not connected"),
-            HostState::Connecting => Some("connecting…"),
-            HostState::Connected { .. } => None,
-        };
         let mut line = row![text(view.host.to_string())];
-        if let Some(state) = state {
+        if let Some(state) = state_word(&view.state) {
             line = line.push(text(state).size(theme::SMALL).style(style::dim).boxed());
         }
         rows = rows.push(choice(

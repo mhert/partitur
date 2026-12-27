@@ -255,7 +255,7 @@ pub(crate) fn card<'a>(
         }
     });
     let card = framed(table(header_line(header(rows.len()), None), lines));
-    column![card, actions(id, draft)]
+    column![card, actions(id, draft, model.away.is_some())]
         .spacing(ACTIONS_GAP)
         .boxed()
 }
@@ -618,8 +618,9 @@ fn warnings(row: &SettingsChoice) -> Vec<&'static str> {
 }
 
 /// The buttons under the card: `Approve`, the rejection note and `Reject`. A card without a
-/// row left has `Approve` disabled and says why, `no child left to configure`.
-fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message> {
+/// row left has `Approve` disabled and says why, `no child left to configure`. Nothing is decided
+/// while the session's host is `away`.
+fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft, away: bool) -> Element<'a, Message> {
     let empty = draft.configure.rows().is_empty();
     let approve = button(
         row![
@@ -631,7 +632,7 @@ fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message
     )
     .padding([7, 16])
     .style(style::primary_button)
-    .on_press_maybe((!empty).then(|| message(id, SettingsMessage::Approve)));
+    .on_press_maybe((!empty && !away).then(|| message(id, SettingsMessage::Approve)));
     let on_note = id.clone();
     let note = text_input(REJECTION_NOTE, &draft.configure.note)
         .id(widget(id, "note"))
@@ -647,7 +648,7 @@ fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message
     let reject = button(text("Reject"))
         .padding([7, 14])
         .style(style::outlined_button)
-        .on_press(message(id, SettingsMessage::Reject));
+        .on_press_maybe((!away).then(|| message(id, SettingsMessage::Reject)));
     let buttons = row![approve, note, reject]
         .spacing(10)
         .align_y(Alignment::Center);

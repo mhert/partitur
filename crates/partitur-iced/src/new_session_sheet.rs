@@ -11,12 +11,14 @@
 //! folder without repositories) shows the field as a frame, and so does a session being
 //! created. Picking another repository, or the orchestrator, restarts the agent there. The
 //! subline counts the repositories and says that children of an orchestrator inherit the
-//! settings only when the project has several repositories below its folder. The newest session of the project seeds the
-//! backend, model, effort and auto-allow, and opening the sheet warms up an agent on that
-//! backend in the background. Until the agent answers, the model and effort pickers show the
-//! wanted value (or `default`) with a `loading…` hint; then they list what the agent offers,
-//! and a setting the agent does not offer says so. Picking another backend warms up an agent
-//! there. When the agent cannot start, the sheet says why and the session cannot be created.
+//! settings only when the project has several repositories below its folder. The newest session of
+//! the project seeds the backend, model, effort and auto-allow, and opening the sheet warms up an
+//! agent on that backend in the background. Until the agent answers, the model and effort pickers
+//! show the wanted value (or `default`) with a `loading…` hint; then they list what the agent
+//! offers, and a setting the agent does not offer says so. Picking another backend warms up an
+//! agent there. When the agent cannot start, the sheet says why and the session cannot be created.
+//! For a project on a host that is not connected the sheet says that, with *Connect*, and becomes
+//! the one described here once the host is connected.
 //!
 //! `Create session` (or Enter) creates the session with the picked settings, selects it,
 //! shows the Session tab and puts the focus in its prompt box; when that fails the sheet
@@ -63,11 +65,13 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Padding, Task};
 use partitur_core::{
-    BackendId, BranchKind, ChoiceView, ConfigValueId, DraftChoice, DraftView, Folder, MachinePath,
-    ProjectId, ReviewMode, Scope, ScopeChoice, Warmup,
+    App, AppError, BackendId, BranchKind, ChoiceView, ConfigValueId, DraftChoice, DraftView,
+    Folder, HostId, HostState, HostView, MachinePath, NotConnected, ProjectId, ReviewMode, Scope,
+    ScopeChoice, Warmup,
 };
 
 use crate::app::{BareKey, Message, State, report};
+use crate::away::away_notice;
 use crate::branch_controls::{
     self, CHECKBOX_SIZE, CHECKBOX_SPACING, ExistingPick, PICKER_PADDING, PICKER_WIDTH, field,
     folder_segments, frame, frame_of_width, kind_segments,
@@ -147,10 +151,66 @@ pub enum NewSessionMessage {
 /// Opens the sheet for a new session of `scope` in `project`. When the core refuses (the
 /// project or the repository is gone), the error bar says why and the sheet stays closed.
 pub(crate) fn open(state: &mut State, project: ProjectId, scope: Scope) -> Task<Message> {
-    if report(&mut state.error, state.app.prepare_session(project, scope)).is_some() {
+    let prepared = state.app.prepare_session(project.clone(), scope.clone());
+    if let Err(AppError::NotConnected(NotConnected(host))) = prepared {
+        let named = state.app.tree().projects.into_iter();
+        let name = named
+            .filter(|node| node.id == project)
+            .map(|node| node.name)
+            .next()
+            .unwrap_or_default();
+        state.awaited = Some(AwaitedSession {
+            project,
+            name,
+            scope,
+            host,
+        });
+        return Task::none();
+    }
+    if report(&mut state.error, prepared).is_some() {
         state.sheet_error = None;
     }
     Task::none()
+}
+
+/// A new session that was asked for on a host that is not connected: the sheet says so, and becomes
+/// the one of the session once the host is connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AwaitedSession {
+    /// The project the session will be in.
+    project: ProjectId,
+    /// The project's name.
+    name: String,
+    /// What the session will work on.
+    scope: Scope,
+    /// The host the project is on.
+    host: HostId,
+}
+
+/// Whether the sheet is open, for a session or while its host is waited for.
+pub(crate) fn is_open(state: &State) -> bool {
+    state.awaited.is_some() || state.app.draft().is_some()
+}
+
+/// Turns the sheet that waits for a host into the one of the session, once that is connected.
+pub(crate) fn follow(state: &mut State) {
+    let connected = |awaited: &mut AwaitedSession| {
+        matches!(
+            host_of(&state.app, awaited).state,
+            HostState::Connected { .. }
+        )
+    };
+    if let Some(awaited) = state.awaited.take_if(connected) {
+        let _nothing_to_do = open(state, awaited.project, awaited.scope);
+    }
+}
+
+/// The host `awaited` waits for, with its state now.
+fn host_of(app: &App, awaited: &AwaitedSession) -> HostView {
+    app.host_of(&awaited.project).unwrap_or(HostView {
+        host: awaited.host.clone(),
+        state: HostState::NotConnected { reason: None },
+    })
 }
 
 /// Applies `message` to the open sheet, as the [module](self) describes, and returns the
@@ -159,6 +219,9 @@ pub(crate) fn open(state: &mut State, project: ProjectId, scope: Scope) -> Task<
 /// the sheet leaves alone. Nothing happens while the sheet is closed.
 pub fn update(state: &mut State, message: NewSessionMessage) -> Task<Message> {
     if state.app.draft().is_none() {
+        if message == NewSessionMessage::Cancel {
+            state.awaited = None;
+        }
         return Task::none();
     }
     let changed = match message {
@@ -258,6 +321,40 @@ pub(crate) fn press(state: &mut State, key: BareKey) -> Task<Message> {
     }
 }
 
+/// `page` with the sheet over it while the host of `awaited` is not connected: that, and a Create
+/// that cannot be pressed.
+pub(crate) fn view_awaited<'a>(
+    page: Element<'a, Message>,
+    app: &App,
+    awaited: &AwaitedSession,
+) -> Element<'a, Message> {
+    let content = column![
+        text(title(&awaited.name))
+            .size(TITLE_SIZE)
+            .font(theme::UI_SEMIBOLD),
+        away_notice(&host_of(app, awaited)),
+        actions(false, false),
+    ]
+    .spacing(GAP);
+    over(page, content.boxed())
+}
+
+/// `page` with the sheet that holds `content` over it.
+fn over<'a>(page: Element<'a, Message>, content: Element<'a, Message>) -> Element<'a, Message> {
+    let card = container(content)
+        .width(WIDTH)
+        .padding(PADDING)
+        .style(sheet::sheet_style)
+        .boxed();
+    sheet::modal(
+        page,
+        card,
+        Alignment::Center,
+        Padding::ZERO,
+        Message::NewSession(NewSessionMessage::Cancel),
+    )
+}
+
 /// `page` with the sheet for `draft` over it, its existing branches listed by `pick` and
 /// paths under `home` written with `~`, and in the sheet why its agent could not start or,
 /// else, why its last Create failed or the `error` of a failed action. The backdrop takes
@@ -278,7 +375,9 @@ pub fn view<'a>(
     let editable = !draft.creating;
     let mut content = column![
         column![
-            text(title(draft)).size(TITLE_SIZE).font(theme::UI_SEMIBOLD),
+            text(title(&draft.project))
+                .size(TITLE_SIZE)
+                .font(theme::UI_SEMIBOLD),
             text(subline(draft)).size(theme::SMALL).style(style::muted),
         ]
         .spacing(4),
@@ -327,23 +426,12 @@ pub fn view<'a>(
         );
     }
     content = content.push(actions(draft.can_create(), draft.creating));
-    let card = container(content)
-        .width(WIDTH)
-        .padding(PADDING)
-        .style(sheet::sheet_style)
-        .boxed();
-    sheet::modal(
-        page,
-        card,
-        Alignment::Center,
-        Padding::ZERO,
-        Message::NewSession(NewSessionMessage::Cancel),
-    )
+    over(page, content.boxed())
 }
 
 /// `New session in <project>`.
-fn title(draft: &DraftView) -> String {
-    format!("New session in {}", draft.project)
+fn title(project: &str) -> String {
+    format!("New session in {project}")
 }
 
 /// How many repositories the project has and, when it has two or more repositories below

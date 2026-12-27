@@ -113,7 +113,7 @@ pub fn view<'a>(
             .height(Length::Fill)
             .boxed(),
     );
-    let live = model.archived.is_none();
+    let live = model.archived.is_none() && model.away.is_none();
     if let Some(bar) = gate_bar(workflow, approvable, live, tokens) {
         page = page.push(bar);
     }
@@ -427,9 +427,9 @@ fn task_row<'a>(task: &TaskRowView, tokens: &Tokens) -> Element<'a, Message> {
 }
 
 /// The bar under the document while the gate of `workflow` waits: approve (enabled when
-/// `approvable`), request changes (enabled while the session is `live`, not archived, so
-/// it can take the prompt), open the gate's document in the editor when it has one, and
-/// what approving does.
+/// `approvable`), request changes (enabled while the session is `live`, not archived and its host
+/// connected, so it can take the prompt), open the gate's document in the editor when it has one,
+/// and what approving does.
 fn gate_bar<'a>(
     workflow: &WorkflowView,
     approvable: bool,

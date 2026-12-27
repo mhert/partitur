@@ -81,7 +81,7 @@ fn a_host_that_is_not_connected_is_connected_first() {
     let mut on = sheet();
     assert!(on.links.link(&host("pc")).is_some());
     assert!(shows(&on, "Open a folder on pc"));
-    assert!(shows(&on, "connecting…"));
+    assert!(shows(&on, "connecting to pc…"));
     assert_eq!(asked(&on), 0);
     assert!(click(&on, "open-folder-open").is_empty());
     send(&mut on, OpenMessage::Open);
@@ -130,12 +130,14 @@ fn a_lost_host_shows_in_the_sheet() {
 
     assert!(shows(&on, "pc does not answer"));
     assert!(!shows(&on, "work"));
-    let connect = click(&on, "open-folder-connect");
-    assert_eq!(connect, [Message::Open(OpenMessage::Connect)]);
+    let connect = click(&on, crate::away::CONNECT);
+    let [connect] = connect.as_slice() else {
+        panic!("not one message: {connect:?}");
+    };
 
     // Its folders are read anew once it is back.
-    send(&mut on, OpenMessage::Connect);
-    assert!(shows(&on, "connecting…"));
+    let _task = app_update(&mut on.state, connect.clone());
+    assert!(shows(&on, "connecting to pc…"));
     on.connect();
     assert!(!shows(&on, "work"));
     on.settle();

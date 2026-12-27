@@ -115,6 +115,7 @@ use partitur_core::{
 };
 
 use crate::app::{self, Message, State};
+use crate::away::away_notice;
 use crate::controls::{BackendChoice, Choice, usage_fill, with_chevron};
 use crate::icon::{Icon, icon};
 use crate::layout::{FRAME_WIDTH, MARGIN_X};
@@ -128,6 +129,9 @@ use crate::widgets::Widgets;
 use crate::{
     badge, breadcrumb, flow_rail, layout, link, paste, prepare, style, theme, tokens_label,
 };
+
+/// The id of what stands in the place of the prompt box while the session's host is not connected.
+const AWAY: &str = "session-host-away";
 
 /// The id of the prompt box.
 pub(crate) const PROMPT: &str = "prompt";
@@ -546,12 +550,14 @@ pub fn view<'a>(
         };
         page = page.push(stack![widget::wheel_to_widgets(transcript.boxed()), latest].boxed());
     }
-    // An archived session is read-only: it takes no prompt until it is restored.
+    // An archived session is read-only: it takes no prompt until it is restored. Neither does one
+    // whose host is not connected; what was typed is kept for when it is.
     if model.archived.is_none() {
-        page = page.push(centered(
-            composer(model, state),
-            Padding::ZERO.top(12).bottom(16),
-        ));
+        let below = match &model.away {
+            Some(host) => container(away_notice(host)).id(AWAY).boxed(),
+            None => composer(model, state),
+        };
+        page = page.push(centered(below, Padding::ZERO.top(12).bottom(16)));
     }
     // No other tab's page is a container, so iced builds the tab's widgets anew whenever
     // it is shown again instead of handing them another tab's state: the transcript then
@@ -821,13 +827,13 @@ pub(crate) fn keep_window(
 
 /// What Enter does on the Session tab when no widget took the key: it approves the newest
 /// undecided proposal of the current session, as its `Approve split` button does, unless
-/// the session is archived, which keeps it read-only.
+/// the session is archived, which keeps it read-only, or its host is not connected.
 pub(crate) fn press_enter(state: &mut State) -> Task<Message> {
-    let archived = state
+    let refuses = state
         .app
         .session_view()
-        .is_some_and(|model| model.archived.is_some());
-    if archived {
+        .is_some_and(|model| model.archived.is_some() || model.away.is_some());
+    if refuses {
         return Task::none();
     }
     // The newest undecided card of either kind is the one Enter approves.

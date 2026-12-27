@@ -3,7 +3,8 @@
 //! for the user), a plain running session, a count of the texts on screen, and the answers
 //! of an in-memory git, the backend's events and the sessions' tool calls fed through the
 //! application, the outcome of reading a session's document, an orchestrator with many
-//! children, the settings dialog on its Hosts page, and a restart on the same store.
+//! children, a session on a host, the settings dialog on its Hosts page, and a restart on the same
+//! store.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,12 +22,12 @@ use iced_test::selector::Candidate;
 use partitur_core::testing::{
     Call, ConfigCall, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend,
     RecordingHostLinks, RecordingReply, ScriptedConfigFile, at, at_host, connect_host, host,
-    single_claude,
+    repo_info, single_claude,
 };
 use partitur_core::{
     AgentUpdate, App, AppliedConfig, Approval, BackendEvent, BackendId, BackendInfo,
     BackendSessionId, BranchChoice, ChildChoice, ConfigEdit, ConfigEvent, ConfigProblem,
-    ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, GlobalSettings, HostConfig,
+    ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, Folder, GlobalSettings, HostConfig,
     HostEntry, HostEvent, HostFacts, HostId, Machine, MachinePath, ModuleEvent, PartiturTool,
     ProblemAt, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason,
     SuperpowersV7Event, ToolCall, TranscriptRecord, WriteRefusal,
@@ -35,7 +36,7 @@ use partitur_widget_host::WidgetHostEvent;
 use partitur_widget_host::testing::RecordingWidgetHost;
 use tempfile::TempDir;
 
-use crate::app::{Message, State, boot, update};
+use crate::app::{Message, State, Tab, boot, update};
 use crate::settings_sheet::{Page, Section, SettingsMessage};
 use crate::spec_view::state::{self as flow, FlowMessage, ReadFailure};
 
@@ -757,18 +758,21 @@ pub(crate) struct OnHost {
     pub(crate) state: State,
     pub(crate) files: MemoryFiles,
     pub(crate) links: RecordingHostLinks,
+    pub(crate) backend: RecordingBackend,
+    pub(crate) git: MemoryGit,
 }
 
 /// An [`OnHost`] whose host is not connected.
 pub(crate) fn on_host() -> OnHost {
     let store = MemoryStore::new();
     let files = MemoryFiles::new().with_settings_from(store.clone());
+    let (backend, git) = (RecordingBackend::new(), MemoryGit::new());
     let (backends, default) = single_claude();
     let app = App::load(
-        Box::new(RecordingBackend::new()),
+        Box::new(backend.clone()),
         Box::new(store.clone()),
         Box::new(store),
-        Box::new(MemoryGit::new()),
+        Box::new(git.clone()),
         Box::new(files.clone()),
         backends,
         default,
@@ -788,10 +792,61 @@ pub(crate) fn on_host() -> OnHost {
         state,
         files,
         links,
+        backend,
+        git,
     }
 }
 
+/// An [`OnHost`] that is connected, with the session [`OnHost::add_session`] adds in `folder`, on
+/// the Session tab.
+pub(crate) fn session_on_host(folder: Folder) -> (OnHost, SessionId) {
+    let mut on = on_host();
+    on.state.app.connect_host(&host("pc"));
+    on.connect();
+    let session = on.add_session(folder);
+    (on, session)
+}
+
 impl OnHost {
+    /// Opens the project `partitur` of the connected host and starts a session there, in `folder`
+    /// of its repository `api`: reviewed at its end in the main checkout, on the new branch
+    /// `feat/x` in a worktree. Its first turn, for the prompt `Fix login`, has ended with `Done.`.
+    pub(crate) fn add_session(&mut self, folder: Folder) -> SessionId {
+        let root = at_host("pc", "/home/pc/partitur");
+        let api = root.join("api");
+        self.files.add_folder(api.join(".git"));
+        self.git
+            .add_repository(api.clone(), repo_info(&api, "main", &["main"], &[]));
+        self.git.set_head(&api, START);
+        self.git.set_merge_base(&api, START, "HEAD", START);
+        let app = &mut self.state.app;
+        let project = partitur_core::testing::open_project(app, &self.files, root).unwrap();
+        let scope = Scope::Repository(RepositoryId::try_from("api").unwrap());
+        app.prepare_session(project, scope).unwrap();
+        let _task = settle_ports(&mut self.state, &self.git, &self.files);
+        let app = &mut self.state.app;
+        if folder == Folder::MainCheckout {
+            app.draft_review(ReviewMode::AtEnd).unwrap();
+        } else {
+            app.draft_folder(folder).unwrap();
+            app.draft_branch("feat/x".into()).unwrap();
+        }
+        app.create_from_draft().unwrap();
+        let _task = settle_ports(&mut self.state, &self.git, &self.files);
+        let session = self.state.app.current_session().unwrap();
+        attach(&mut self.state, &self.backend, &session, "b-remote");
+        self.state.app.submit_prompt("Fix login").unwrap();
+        let _task = settle_ports(&mut self.state, &self.git, &self.files);
+        feed(
+            &mut self.state,
+            &session,
+            TranscriptRecord::AgentText("Done.".into()),
+        );
+        end_turn(&mut self.state, &session);
+        self.state.tab = Tab::Session;
+        assert_eq!(self.state.error, None);
+        session
+    }
     /// The host answers the connection that was asked for last, with the home folder `/home/pc`.
     pub(crate) fn connect(&mut self) {
         self.connect_with_home(Some(at_host("pc", "/home/pc")));

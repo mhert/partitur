@@ -549,7 +549,8 @@ pub(crate) fn card<'a>(
     {
         card = card.push(text(failure).size(theme::SMALL).style(failed_ink).boxed());
     }
-    card.push(actions(id, draft, locked, sibling)).boxed()
+    card.push(actions(id, draft, locked, model.away.is_some(), sibling))
+        .boxed()
 }
 
 /// The row of the draft's child at `at`, which works in the repository `name`, as the last
@@ -1382,11 +1383,13 @@ fn add_row<'a>(
 /// The buttons under the card: approve, edit every child at once, and reject with the
 /// note written between them; for a proposed `sibling`, Approve reads `Approve` and there is
 /// nothing to edit at once. While the card is `locked` by its approval, Approve reads
-/// `approving…` and nothing takes input.
+/// `approving…` and nothing takes input. While the session's host is `away` the split can be edited
+/// but not decided.
 fn actions<'a>(
     id: &ProposalId,
     draft: &'a ProposalDraft,
     locked: bool,
+    away: bool,
     sibling: bool,
 ) -> Element<'a, Message> {
     // A disabled Approve offers no key: Enter does nothing while the card is locked.
@@ -1403,7 +1406,8 @@ fn actions<'a>(
         .padding([7, 16])
         .style(style::primary_button)
         .on_press_maybe(
-            (!locked && draft.split.approvable()).then(|| message(id, ProposalMessage::Approve)),
+            (!locked && !away && draft.split.approvable())
+                .then(|| message(id, ProposalMessage::Approve)),
         );
     let edit_label = if draft.editing == Editing::All {
         "Done editing"
@@ -1431,7 +1435,7 @@ fn actions<'a>(
     let reject = button(text("Reject"))
         .padding([7, 14])
         .style(style::outlined_button)
-        .on_press_maybe(editable.then(|| message(id, ProposalMessage::Reject)));
+        .on_press_maybe((editable && !away).then(|| message(id, ProposalMessage::Reject)));
     let mut buttons = row![approve];
     if !sibling {
         buttons = buttons.push(edit.boxed());

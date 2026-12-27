@@ -9,6 +9,7 @@
 //! arrives on the receiver [`run`] is given: a click opens its session and raises the window.
 
 pub(crate) mod app;
+pub(crate) mod away;
 mod background;
 pub(crate) mod badge;
 mod branch_controls;

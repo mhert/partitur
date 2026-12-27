@@ -44,7 +44,7 @@ use crate::confirm_sheet::{self, ConfirmMessage, ConfirmSheet};
 use crate::env_view::{self, EnvMessage};
 use crate::jump::{self, JumpMessage, JumpState};
 use crate::lookups::{self, Lookups};
-use crate::new_session_sheet::{self, NewSessionMessage};
+use crate::new_session_sheet::{self, AwaitedSession, NewSessionMessage};
 use crate::open_sheet::{self, OpenMessage, OpenSheet};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
 use crate::review_view::{self, ReviewMessage, ReviewState};
@@ -294,6 +294,8 @@ pub struct State {
     /// The sheet that confirms archiving or deleting a session, while it is open over the
     /// window.
     pub(crate) confirm: Option<ConfirmSheet>,
+    /// The new session whose host is waited for, while its sheet is open.
+    pub(crate) awaited: Option<AwaitedSession>,
     /// The sheet that opens a folder on a host, while it is open over the window.
     pub(crate) open: Option<OpenSheet>,
     /// The viewer, while it is open over the window.
@@ -370,6 +372,7 @@ pub fn boot(
         jump: None,
         settings_ui: SettingsUi::default(),
         confirm: None,
+        awaited: None,
         open: None,
         viewer: None,
         now: unix_seconds(),
@@ -654,11 +657,15 @@ fn sessions_seen(app: &App) -> (Option<SessionId>, Vec<SessionId>) {
 }
 
 /// Applies what was heard of a host. The split cards of its sessions ask again, since they can be
-/// checked only while it is connected, settings that waited for it may have added entries, and the
-/// sheet that opens a folder on it lists its folders.
+/// checked only while it is connected, settings that waited for it may have added entries, the
+/// sheet that opens a folder on it lists its folders, and those of a new session and of one that is
+/// deleted offer what they could not before.
 fn host_event(state: &mut State, event: HostEvent) -> Task<Message> {
+    let delete_waits = confirm_sheet::waits_for_host(state);
     state.app.apply_host_event(event);
     open_sheet::follow(state);
+    new_session_sheet::follow(state);
+    confirm_sheet::follow(state, delete_waits);
     show_config_error(state);
     session_view::refresh_checks(state);
     session_view::sync_markdown(state);
@@ -775,7 +782,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::SelectTab(_) | Message::Jump(JumpMessage::Open)
             if state.confirm.is_some()
                 || state.viewer.is_some()
-                || state.app.draft().is_some()
+                || new_session_sheet::is_open(state)
                 || state.app.settings().is_some() =>
         {
             Task::none()
@@ -964,7 +971,7 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
 /// open.
 fn press_escape(state: &mut State, may_stop: bool) -> Task<Message> {
     let taken = state.viewer.is_some()
-        || state.app.draft().is_some()
+        || new_session_sheet::is_open(state)
         || state.confirm.is_some()
         || state.open.is_some()
         || state.jump.is_some()
@@ -987,7 +994,7 @@ fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
     if state.viewer.is_some() {
         return viewer::press(state, key);
     }
-    if state.app.draft().is_some() {
+    if new_session_sheet::is_open(state) {
         return new_session_sheet::press(state, key);
     }
     if state.confirm.is_some() {
@@ -1159,7 +1166,7 @@ fn overlaid(state: &State) -> Element<'_, Message> {
 /// panel is open.
 fn modal_open(state: &State) -> bool {
     state.viewer.is_some()
-        || state.app.draft().is_some()
+        || new_session_sheet::is_open(state)
         || state.confirm.is_some()
         || state.open.is_some()
         || state.jump.is_some()
@@ -1186,6 +1193,9 @@ fn covered<'a, 't>(
             state.sheet_error.as_deref(),
             theme::tokens_for(state.mode),
         );
+    }
+    if let Some(awaited) = &state.awaited {
+        return new_session_sheet::view_awaited(page, &state.app, awaited);
     }
     if let Some(sheet) = &state.confirm {
         return confirm_sheet::view(

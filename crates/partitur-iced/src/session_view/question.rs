@@ -146,8 +146,8 @@ fn open_question<'m>(model: &'m SessionViewModel<'_>, id: &QuestionId) -> Option
 
 /// What a digit pressed with the cursor in no field does on the Session tab: it picks the
 /// option of that number on the current session's open question, as a click on it does. It
-/// does nothing without an open question, without such an option and while the session is
-/// in its turn.
+/// does nothing without an open question, without such an option, while the session is in its
+/// turn and while its host is not connected.
 pub(crate) fn press_digit(state: &mut State, digit: u8) -> Task<Message> {
     let Some(id) = state.app.current_question().cloned() else {
         return Task::none();
@@ -157,6 +157,7 @@ pub(crate) fn press_digit(state: &mut State, digit: u8) -> Task<Message> {
     };
     let offered = state.app.session_view().is_some_and(|model| {
         !model.running()
+            && model.away.is_none()
             && open_question(&model, &id).is_some_and(|question| index < question.options.len())
     });
     if !offered {
@@ -182,7 +183,7 @@ pub(crate) fn card<'a>(
     question: &'a Question,
     other: &'a str,
 ) -> Element<'a, Message> {
-    let running = model.running();
+    let waits = model.running() || model.away.is_some();
     let header = row![
         text("Question")
             .size(theme::HEADING)
@@ -198,7 +199,7 @@ pub(crate) fn card<'a>(
         container(text(question.text.as_str()).line_height(LINE)).padding(PADDING),
     ];
     for (index, option) in question.options.iter().enumerate() {
-        let pick = (!running).then(|| message(id, QuestionMessage::Pick(index)));
+        let pick = (!waits).then(|| message(id, QuestionMessage::Pick(index)));
         card = card
             .push(style::hairline(|tokens| tokens.border_soft))
             .push(
@@ -215,7 +216,7 @@ pub(crate) fn card<'a>(
     card = card
         .push(style::hairline(|tokens| tokens.border_soft))
         .push(
-            container(answer_row(id, other, running))
+            container(answer_row(id, other, waits))
                 .padding(PADDING)
                 .boxed(),
         );
