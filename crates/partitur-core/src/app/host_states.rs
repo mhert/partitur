@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use super::ids::Ids;
 use crate::config_file::HostConfig;
+use crate::file_opener::FileOpener;
 use crate::host::{HostEvent, HostFacts, HostState, HostView};
 use crate::host_links::HostTarget;
 use crate::ids::{HostId, HostLinkId};
@@ -178,6 +179,11 @@ impl HostStates {
             host: host.clone(),
             state,
         })
+    }
+
+    /// The command the configuration names for the files of `host`, if any.
+    pub(super) fn file_opener(&self, host: &HostId) -> Option<&FileOpener> {
+        self.hosts.get(host)?.config.file_opener.as_ref()
     }
 
     /// The number of the latest connection to `host`, while it is there or was asked for.

@@ -396,17 +396,18 @@ impl ProjectSettings {
         global: &SettingsLayer,
         repository: Option<&RepositoryId>,
     ) -> FileOpener {
-        let repository = repository.and_then(|id| self.repositories.get(id));
-        [
-            repository.map(|settings| &settings.layer),
-            Some(&self.project),
-            Some(global),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(SettingsLayer::file_opener)
-        .cloned()
-        .unwrap_or_default()
+        self.own_file_opener(repository)
+            .or_else(|| global.file_opener())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The command files and folders are opened with as `repository` sets it, or else the
+    /// project; `None` when neither does.
+    pub(crate) fn own_file_opener(&self, repository: Option<&RepositoryId>) -> Option<&FileOpener> {
+        repository
+            .and_then(|id| self.repositories.get(id)?.layer.file_opener())
+            .or_else(|| self.project.file_opener())
     }
 
     /// The notification events switched on for a session at `repository`'s level, or at the

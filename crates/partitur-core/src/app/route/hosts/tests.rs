@@ -6,23 +6,26 @@
     clippy::indexing_slicing
 )]
 
+use std::path::Path;
+
 use tempfile::TempDir;
 
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
-    fixture_on, from_card, lose_pc, model, on_pc, pc_config, project_dir, prompts,
+    fixture_global, fixture_on, from_card, lose_pc, model, on_pc, pc_config, project_dir, prompts,
     proposal_settings, proposed, remote_app, remote_app_with, remote_project, repository, saved,
     select, send, store_with, stored_session, two_children, waiting_on_the_card,
 };
 use crate::app::tests::load_request;
-use crate::app::{App, AppError, Approval, ChildChoice, Cleanup};
+use crate::app::{App, AppError, Approval, ChildChoice, Cleanup, Prepared};
 use crate::backend::{
-    AgentUpdate, BackendError, BackendEvent, PermissionKind, PermissionOption, SessionFailure,
-    StopReason, ToolKind, ToolStatus,
+    AgentUpdate, BackendError, BackendEvent, PermissionKind, PermissionOption, PromptContent,
+    SentAttachment, SessionFailure, StopReason, ToolKind, ToolStatus,
 };
 use crate::config_file::{
     AppliedConfig, ConfigEvent, ConfigSnapshot, ConfigValues, Fingerprint, HostConfig,
 };
+use crate::file_opener::FileOpener;
 use crate::files::FilesQuery;
 use crate::git::{Head, WorktreeInfo};
 use crate::host::{HostEvent, HostFacts, HostState, HostView, NotConnected};
@@ -37,7 +40,7 @@ use crate::record::TranscriptRecord;
 use crate::session::{
     BranchChoice, BranchMode, ReportedWorkspace, Scope, Session, Status, Workspace,
 };
-use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
+use crate::settings::{GlobalSettings, Level, ProjectSettings, RepositorySettings, SettingsLayer};
 use crate::store::Store as _;
 use crate::testing::{
     Call, ConfigCall, GitCall, HostCall, RecordingHostLinks, ScriptedConfigFile, at, at_host,
@@ -1152,4 +1155,177 @@ fn projects_of_a_host_that_is_gone_from_the_file_stay() {
     // It connects by itself once it is named again.
     read_configuration(&mut fixture.app, vec![pc_config()]);
     assert_eq!(links.calls().last(), Some(&connects(2, &pc_config())));
+}
+
+/// A settings layer that opens files with `command`, or says nothing about it.
+fn opens_with(command: Option<&str>) -> SettingsLayer {
+    let mut layer = SettingsLayer::default();
+    if let Some(command) = command {
+        layer.set(Level::Project, "file_opener", command).unwrap();
+    }
+    layer
+}
+
+/// What opens the files of a session in `api` on `pc`, where the repository, the project and the
+/// entry of `pc` name these commands and this computer's settings name one of their own.
+fn opener_on_pc(
+    in_api: Option<&str>,
+    in_project: Option<&str>,
+    of_pc: Option<&str>,
+) -> Result<String, AppError> {
+    let project = remote_project();
+    let mut settings = ProjectSettings {
+        project: opens_with(in_project),
+        ..ProjectSettings::default()
+    };
+    settings.repositories.insert(
+        repository("api"),
+        RepositorySettings {
+            layer: opens_with(in_api),
+            ..RepositorySettings::default()
+        },
+    );
+    let store = store_with(&project, &[]);
+    store.set_default_settings(settings);
+    let (backends, default) = single_claude();
+    let global = GlobalSettings {
+        layer: opens_with(Some("laptop-open {path}")),
+        ..GlobalSettings::default()
+    };
+    let mut fixture = fixture_global(store, backends, default, global);
+    let config = HostConfig {
+        file_opener: of_pc.map(|command| FileOpener::parse(command).unwrap()),
+        ..pc_config()
+    };
+    let links = RecordingHostLinks::new();
+    fixture.app.set_hosts(Box::new(links), vec![config]);
+    connect_pc(&mut fixture.app, &["remote"]);
+    let scope = Scope::Repository(repository("api"));
+    let session = fixture.app.new_session(project.id, scope).unwrap();
+    fixture
+        .app
+        .file_opener(&session)
+        .map(|opener| opener.to_string())
+}
+
+#[test]
+fn a_hosts_files_open_with_the_command_nearest_to_the_session() {
+    let (api, project, pc) = (
+        Some("api-open {path}"),
+        Some("project-open {path}"),
+        Some("pc-open {path}"),
+    );
+
+    assert_eq!(opener_on_pc(api, project, pc).unwrap(), "api-open {path}");
+    assert_eq!(
+        opener_on_pc(None, project, pc).unwrap(),
+        "project-open {path}"
+    );
+    assert_eq!(opener_on_pc(None, None, pc).unwrap(), "pc-open {path}");
+}
+
+#[test]
+fn this_computers_own_opener_is_never_used_for_a_hosts_files() {
+    let error = opener_on_pc(None, None, None).unwrap_err();
+
+    assert!(
+        matches!(&error, AppError::NoFileOpener(on) if *on == host("pc")),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "set a file opener for pc in the settings, under Hosts, to open its files"
+    );
+}
+
+#[test]
+fn a_session_shortens_paths_by_the_home_of_its_machine() {
+    let (mut fixture, remote) = remote_app();
+    let (_dir, local) = local_project(&mut fixture);
+    let there = fixture.app.new_session(remote, Scope::Project).unwrap();
+    let here = fixture.app.new_session(local, Scope::Project).unwrap();
+
+    assert_eq!(fixture.app.session_home(&there), Some(&on_pc("/home/pc")));
+    assert_eq!(
+        fixture.app.session_home(&here),
+        fixture.app.home_on(&Machine::Local)
+    );
+}
+
+#[test]
+fn only_a_picture_can_be_attached_to_a_session_on_a_host() {
+    let (mut fixture, remote) = remote_app();
+    let (_dir, local) = local_project(&mut fixture);
+    let there = fixture.app.new_session(remote, Scope::Project).unwrap();
+    let here = fixture.app.new_session(local, Scope::Project).unwrap();
+    let notes = Path::new("/home/me/notes.txt");
+
+    let error = fixture.app.check_attachment(&there, notes).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "notes.txt is on this computer; copy it to pc and name its path"
+    );
+    let picture = Path::new("/home/me/shot.png");
+    fixture.app.check_attachment(&there, picture).unwrap();
+    fixture.app.check_attachment(&here, notes).unwrap();
+    let unknown = SessionId::new();
+    assert!(matches!(
+        fixture.app.check_attachment(&unknown, notes),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+/// `bytes` read and copied as the picture `x.png`.
+fn sent_as_picture(bytes: &[u8]) -> Prepared {
+    Prepared {
+        content: PromptContent::image("image/png", bytes),
+        sent: SentAttachment::Image {
+            name: "x.png".into(),
+            copy: "1.png".into(),
+            preview: None,
+        },
+    }
+}
+
+#[test]
+fn a_prompt_to_a_host_carries_pictures_alone() {
+    let (mut fixture, remote) = remote_app();
+    let (_dir, local) = local_project(&mut fixture);
+    let there = attached_session(&mut fixture, &remote, Scope::Project);
+    let here = attached_session(&mut fixture, &local, Scope::Project);
+    let picture = sent_as_picture(b"\x89PNG\r\n\x1a\n and what it shows");
+    let no_picture = sent_as_picture(b"a text by the name of x.png");
+    let notes = Prepared {
+        content: PromptContent::FileLink {
+            path: "/home/me/notes.txt".into(),
+        },
+        sent: SentAttachment::File {
+            name: "notes.txt".into(),
+            path: "/home/me/notes.txt".into(),
+        },
+    };
+    let calls = fixture.backend.calls();
+
+    for (refused, name) in [(&no_picture, "x.png"), (&notes, "notes.txt")] {
+        let list = vec![picture.clone(), refused.clone()];
+        let error = fixture.app.submit_prepared(&there, "look", list);
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            format!("{name} is on this computer; copy it to pc and name its path")
+        );
+    }
+    assert_eq!(fixture.backend.calls(), calls);
+
+    fixture
+        .app
+        .submit_prepared(&there, "look", vec![picture])
+        .unwrap();
+    fixture
+        .app
+        .submit_prepared(&here, "look", vec![no_picture, notes])
+        .unwrap();
+    answer_files(&mut fixture);
+    assert_eq!(prompts(&fixture.backend, &there).len(), 1);
+    assert_eq!(prompts(&fixture.backend, &here).len(), 1);
 }

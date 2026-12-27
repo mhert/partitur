@@ -72,6 +72,12 @@ impl App {
             .view(project, self.settings.backends(project.root.machine()))
     }
 
+    /// The home folder of the machine the session is prepared on, by which its paths are
+    /// shortened; `None` while that is not known and when the sheet is closed.
+    pub fn draft_home(&self) -> Option<&MachinePath> {
+        self.home_on(self.sessions.machine_of(self.draft.project()?))
+    }
+
     /// Moves the session being prepared to the configured backend `backend`: the warm
     /// session is closed and a fresh one, under a new id, starts on `backend`. The wanted
     /// model, effort and auto-allow stay, and the pickers wait for the new agent. Picking the

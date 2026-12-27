@@ -10,12 +10,16 @@
 //! A project's agents run on the machine its root is on, so every question about backends, the
 //! default backend, the home folder and the temporary folders is asked of that machine. While
 //! its host is not connected a project offers no backend, and what would start or prompt an
-//! agent there is refused as [`NotConnected`](crate::NotConnected).
+//! agent there is refused as [`NotConnected`](crate::NotConnected). A prompt to an agent on a host
+//! takes pictures alone, since it is sent what they show and could not read any other file.
 //!
 //! [`HostStates`]: crate::app::host_states::HostStates
 
+use std::path::Path;
+
 use crate::app::host_states::HostEffect;
-use crate::app::{App, AppError};
+use crate::app::{App, AppError, Prepared};
+use crate::attachments::image_mime;
 use crate::config_file::HostConfig;
 use crate::host::{HostEvent, HostState, HostView};
 use crate::host_links::HostLinks;
@@ -140,6 +144,59 @@ impl App {
     #[must_use]
     pub fn home_on(&self, machine: &Machine) -> Option<&MachinePath> {
         self.settings.home(machine)
+    }
+
+    /// The home folder of the machine `session` is on, by which its paths are shortened; `None`
+    /// while that is not known, as [`home_on`](Self::home_on) tells.
+    #[must_use]
+    pub fn session_home(&self, session: &SessionId) -> Option<&MachinePath> {
+        self.home_on(self.machine_of(session))
+    }
+
+    /// Whether `file` of this computer can be attached to `session`. The agent of a session on a
+    /// host sees what a prompt carries, and that is a picture alone: any other file is only named
+    /// to it, and the host does not have it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists and
+    /// [`AppError::FileNotOnHost`] when the session is on a host and `file` is no picture by its
+    /// name.
+    pub fn check_attachment(&self, session: &SessionId, file: &Path) -> Result<(), AppError> {
+        self.session(session)?;
+        match self.machine_of(session) {
+            Machine::Host(host) if image_mime(file).is_none() => {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                Err(AppError::FileNotOnHost {
+                    file: name.to_string_lossy().into_owned(),
+                    host: host.clone(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Fails when `session` is on a host and one of `prepared` is no picture its agent could be
+    /// shown, whatever the file is called.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::FileNotOnHost`] with the first of them then.
+    pub(in crate::app) fn check_prepared(
+        &self,
+        session: &SessionId,
+        prepared: &[Prepared],
+    ) -> Result<(), AppError> {
+        let Machine::Host(host) = self.machine_of(session) else {
+            return Ok(());
+        };
+        match prepared.iter().find(|one| !one.content.is_picture()) {
+            Some(Prepared { sent, .. }) => Err(AppError::FileNotOnHost {
+                file: sent.name().to_owned(),
+                host: host.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The machine `session` runs on, as

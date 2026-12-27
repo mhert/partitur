@@ -269,8 +269,8 @@ use crate::history_marks::{HistoryMarks, UNREAD_HISTORY};
 use crate::host::NotConnected;
 use crate::host_links::{HostLinks, NoHostLinks};
 use crate::ids::{
-    BackendId, BackendInfo, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProjectId,
-    ProposalId, RepositoryId, RequestId, SessionId,
+    BackendId, BackendInfo, ConfigId, ConfigValueId, HostId, PermissionId, PermissionOptionId,
+    ProjectId, ProposalId, RepositoryId, RequestId, SessionId,
 };
 use crate::instructions::SkippedInstruction;
 use crate::link_opener::LinkOpener;
@@ -430,6 +430,19 @@ pub enum AppError {
     /// prompted there.
     #[error(transparent)]
     NotConnected(#[from] NotConnected),
+    /// Nothing says how to open the files of a session on this host: neither its repository, nor
+    /// its project, nor the host's own entry names a command.
+    #[error("set a file opener for {0} in the settings, under Hosts, to open its files")]
+    NoFileOpener(HostId),
+    /// A file of this computer was to be attached to a session on a host, whose agent cannot read
+    /// it there.
+    #[error("{file} is on this computer; copy it to {host} and name its path")]
+    FileNotOnHost {
+        /// The file's name.
+        file: String,
+        /// The host the session is on.
+        host: HostId,
+    },
     /// The session's loaded transcript has no undecided proposal with this id: it was
     /// decided already, or never made.
     #[error("no undecided proposal {0}")]
@@ -1566,7 +1579,9 @@ impl App {
     /// # Errors
     ///
     /// Returns the errors of [`submit_prompt`](Self::submit_prompt), including
-    /// [`AppError::TurnInProgress`] while the session is in a turn.
+    /// [`AppError::TurnInProgress`] while the session is in a turn, and
+    /// [`AppError::FileNotOnHost`] when the session is on a host and one of `prepared` is not
+    /// sent as a picture, so its agent could not read it.
     pub fn submit_prepared(
         &mut self,
         session: &SessionId,
@@ -1574,6 +1589,7 @@ impl App {
         prepared: Vec<Prepared>,
     ) -> Result<(), AppError> {
         self.check_promptable(session)?;
+        self.check_prepared(session, &prepared)?;
         if text.trim().is_empty() && prepared.is_empty() {
             return Ok(());
         }
@@ -1951,17 +1967,27 @@ impl App {
     /// The command a file or folder clicked in the session's transcript is opened with.
     ///
     /// Resolved like [`App::link_opener`], from `file_opener`: the session's repository, then
-    /// the project, then the global settings.
+    /// the project, then the global settings. For a session on a host the host's own entry in the
+    /// configuration takes the place of the global settings, whose command and default open files
+    /// of this computer.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when no such session exists and
-    /// [`AppError::Store`] when the project's settings cannot be read or are invalid.
-    pub fn file_opener(&self, session: &SessionId) -> Result<FileOpener, AppError> {
-        let session = self.session(session)?;
+    /// Returns [`AppError::UnknownSession`] when no such session exists, [`AppError::Store`] when
+    /// the project's settings cannot be read or are invalid and [`AppError::NoFileOpener`] when
+    /// nothing names a command for a session on a host.
+    pub fn file_opener(&self, id: &SessionId) -> Result<FileOpener, AppError> {
+        let session = self.session(id)?;
         let settings = self.project_settings(&session.project)?;
         let repository = session.scope.repository();
-        Ok(settings.file_opener(self.settings.global(), repository))
+        let Machine::Host(host) = self.machine_of(id) else {
+            return Ok(settings.file_opener(self.settings.global(), repository));
+        };
+        settings
+            .own_file_opener(repository)
+            .or_else(|| self.host_states.file_opener(host))
+            .cloned()
+            .ok_or_else(|| AppError::NoFileOpener(host.clone()))
     }
 
     /// The settings the app holds for `project`: read when it was loaded or opened, then

@@ -190,6 +190,23 @@ impl PromptContent {
             base64: BASE64.encode(bytes),
         }
     }
+
+    /// Whether this is an image whose bytes begin the way a file of one of the kinds an agent can
+    /// be sent does (see [`image_mime`](crate::image_mime)), whatever its media type says.
+    pub(crate) fn is_picture(&self) -> bool {
+        let Self::Image { base64, .. } = self else {
+            return false;
+        };
+        // Sixteen characters are the twelve bytes that tell every kind.
+        let head = base64.get(..16).and_then(|head| BASE64.decode(head).ok());
+        head.is_some_and(|head| {
+            head.starts_with(b"\x89PNG\r\n\x1a\n")
+                || head.starts_with(b"\xff\xd8\xff")
+                || head.starts_with(b"GIF87a")
+                || head.starts_with(b"GIF89a")
+                || (head.starts_with(b"RIFF") && head.ends_with(b"WEBP"))
+        })
+    }
 }
 
 /// One attachment of a prompt, as it was sent and as the transcript shows it.
@@ -212,6 +229,15 @@ pub enum SentAttachment {
         /// Where the file was.
         path: PathBuf,
     },
+}
+
+impl SentAttachment {
+    /// The file name it had.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Image { name, .. } | Self::File { name, .. } => name,
+        }
+    }
 }
 
 /// One child session an orchestrator proposes, before the user decides on it.
@@ -762,6 +788,22 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+
+    #[test]
+    fn a_picture_is_told_by_how_its_bytes_begin() {
+        let is_picture = |bytes: &[u8]| PromptContent::image("image/png", bytes).is_picture();
+
+        assert!(is_picture(b"\x89PNG\r\n\x1a\n and more"));
+        assert!(is_picture(b"\xff\xd8\xff\xe0 and more of it"));
+        assert!(is_picture(b"GIF87a and more"));
+        assert!(is_picture(b"GIF89a and more"));
+        assert!(is_picture(b"RIFF\x24\0\0\0WEBPVP8 "));
+        assert!(!is_picture(b"RIFF\x24\0\0\0WAVEfmt "));
+        assert!(!is_picture(b"some text WEBP and more"));
+        assert!(!is_picture(b"a text of some length"));
+        assert!(!is_picture(b"\xff\xd8\xff"));
+        assert!(!PromptContent::Text("GIF89a and more, as text".into()).is_picture());
+    }
 
     #[test]
     fn an_image_prompt_content_is_base64() {
