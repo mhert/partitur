@@ -76,6 +76,9 @@ differs is the channel that carries the system text and the tool guide.
   four others does is not verified.
 - Text ahead of a first prompt is sent once. A session the agent resumes gets none, since its
   history holds it.
+- Claude Code shows its model a tool server's instructions with every `<` written `&lt;`, so
+  there the guide's tags read `&lt;partitur-tools>` and `&lt;partitur-workflow>`. The guide's
+  sentences hold no `<` and arrive as they are.
 
 Everything else is a prompt and reaches every agent the same way: the blocks ahead of a first
 prompt, and the prompts Partitur writes itself. The tools are listed by Partitur's server, which
