@@ -690,6 +690,7 @@ pub(crate) fn ports() -> (HostPorts, Side) {
         git_events,
         files_events,
         tool_calls,
+        keep: Box::new(()),
     };
     let side = Side {
         backend,

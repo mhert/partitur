@@ -847,6 +847,52 @@ async fn a_laptop_that_goes_during_the_hello_has_no_ports_made() {
     assert!(host.sides.try_recv().is_err());
 }
 
+/// What a connection keeps, and on drop whether the backend had been dropped before it.
+struct Kept {
+    backend: oneshot::Receiver<Option<String>>,
+    ended: std::sync::mpsc::Sender<bool>,
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let _ = self.ended.send(self.backend.try_recv().is_ok());
+    }
+}
+
+#[tokio::test]
+async fn what_a_connection_keeps_is_dropped_after_its_adapters() {
+    let (told, mut sides) = tokio::sync::mpsc::unbounded_channel();
+    let (ended, kept_ended) = std::sync::mpsc::channel();
+    let make = move || {
+        let (mut ports, mut side) = ports();
+        let backend = std::mem::replace(&mut side.dropped, oneshot::channel().1);
+        ports.keep = Box::new(Kept {
+            backend,
+            ended: ended.clone(),
+        });
+        told.send(side).unwrap();
+        Ok::<_, NoAgents>(ports)
+    };
+    let (server, keys) = serving(make, Limits::default());
+    let laptop = connect(&server, &keys).await;
+    let _control = laptop.greet(VERSION).await.unwrap();
+    let _side = within(sides.recv()).await.unwrap();
+    assert!(kept_ended.try_recv().is_err());
+
+    laptop.connection.close(0u8.into(), b"");
+
+    let after_the_backend = within(async {
+        loop {
+            if let Ok(after) = kept_ended.try_recv() {
+                return after;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(after_the_backend);
+}
+
 #[tokio::test]
 async fn ports_made_for_a_laptop_that_is_gone_are_dropped() {
     let (asked, mut making) = tokio::sync::mpsc::unbounded_channel();

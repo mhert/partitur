@@ -26,7 +26,8 @@
 //! events and calls is handed on, so none of it is taken for a part of the new opening.
 //!
 //! When the connection ends, for whatever reason, its tasks are ended first and then its
-//! adapters are dropped, which ends the agents. Nothing is kept for a laptop that comes back.
+//! adapters are dropped, which ends the agents, and after them what the ports [keep](HostPorts::keep)
+//! for the connection. Nothing is kept for a laptop that comes back.
 
 mod arriving;
 mod ended;
@@ -105,6 +106,9 @@ pub struct HostPorts {
     pub files_events: UnboundedReceiver<FilesEvent>,
     /// The tool calls that wait for the laptop's answer.
     pub tool_calls: UnboundedReceiver<ToolCall>,
+    /// Whatever has to last as long as the connection. The last field, so it is dropped after the
+    /// adapters, and so after the agents have ended.
+    pub keep: Box<dyn Send>,
 }
 
 /// What a host listens with.

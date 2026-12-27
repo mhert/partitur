@@ -316,6 +316,7 @@ fn ports(
         git_events,
         files_events,
         tool_calls,
+        keep: Box::new(()),
     })
 }
 
