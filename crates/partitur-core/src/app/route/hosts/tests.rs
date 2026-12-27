@@ -1254,6 +1254,15 @@ fn a_session_shortens_paths_by_the_home_of_its_machine() {
 }
 
 #[test]
+fn a_session_being_prepared_shortens_paths_by_the_home_of_its_machine() {
+    let (mut fixture, remote) = remote_app();
+    assert_eq!(fixture.app.draft_home(), None);
+
+    fixture.app.prepare_session(remote, Scope::Project).unwrap();
+    assert_eq!(fixture.app.draft_home(), Some(&on_pc("/home/pc")));
+}
+
+#[test]
 fn only_a_picture_can_be_attached_to_a_session_on_a_host() {
     let (mut fixture, remote) = remote_app();
     let (_dir, local) = local_project(&mut fixture);
