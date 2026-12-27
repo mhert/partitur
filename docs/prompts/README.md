@@ -31,6 +31,8 @@ A fence holds one text exactly as it is sent.
 - A tool that `loads at the start` is listed with a mark that has the agent load it with the
   session. Claude Code may otherwise show its model only a tool's name until it looks the tool
   up.
+- An input schema stands with the keys of every object in alphabetical order. The server may
+  send them in another order, which means nothing in JSON.
 
 ## The sample
 

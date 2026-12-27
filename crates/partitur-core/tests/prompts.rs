@@ -18,7 +18,8 @@
 //! `AGENTS.md` is one line, and `web`, which has none. The user approves every card as it
 //! starts. Session ids are random, so each is replaced by its name in the sample, and a path
 //! below the sample's root is written with `/` wherever the app joined it, so the files are the
-//! same on Linux, macOS and Windows.
+//! same on Linux, macOS and Windows. A schema is written with the keys of every object in
+//! alphabetical order, so the files are the same whichever crates this one is built with.
 //!
 //! The test writes every file under `target/prompts/` and then fails when one differs from its
 //! copy under `docs/prompts/`, naming the file to copy over. No line of it depends on the
@@ -40,6 +41,7 @@ use partitur_core::{
     SessionTool, SplitDraft, StopReason, Suggested, SuperpowersV7Event, TitleSource, ToolCall,
     ToolNotes, ToolRole, check_prompt, passes, system_text, tool_guide,
 };
+use serde_json::Value;
 
 /// The sample project's folder.
 const ROOT: &str = "/home/u/shop";
@@ -598,8 +600,28 @@ fn tool_part(part: &str, kind: &str, texts: Vec<(&'static str, String)>) -> Stri
     blocks.concat()
 }
 
+/// `value` with the keys of every object in alphabetical order, which mean nothing in JSON.
+/// `serde_json` writes an object's keys as they were inserted once any crate of a build turns on
+/// its `preserve_order`, and in alphabetical order otherwise, so a schema written as it comes
+/// would differ between a build of this crate alone and one of the workspace.
+fn in_key_order(value: &Value) -> Value {
+    match value {
+        Value::Object(members) => {
+            let mut keys: Vec<&String> = members.keys().collect();
+            keys.sort();
+            let ordered = keys
+                .into_iter()
+                .map(|key| (key.clone(), in_key_order(&members[key])));
+            Value::Object(ordered.collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(in_key_order).collect()),
+        scalar => scalar.clone(),
+    }
+}
+
 /// The section of the tool `name` in `tools.md`: the roles it is offered to, whether it loads
-/// at the start, and its description and input schema as each role is listed them.
+/// at the start, and its description and input schema as each role is listed them, the schema
+/// [in key order](in_key_order).
 fn tool_section(name: &str, listings: &[(&'static str, Vec<ListedTool>)]) -> String {
     let mut offered = Vec::new();
     for (role, tools) in listings {
@@ -623,7 +645,7 @@ fn tool_section(name: &str, listings: &[(&'static str, Vec<ListedTool>)]) -> Str
         .iter()
         .map(|(role, tool)| (*role, tool.description.clone()));
     let schemas = offered.iter().map(|(role, tool)| {
-        let schema = serde_json::to_string_pretty(&tool.schema).unwrap();
+        let schema = serde_json::to_string_pretty(&in_key_order(&tool.schema)).unwrap();
         (*role, schema)
     });
     [
