@@ -69,6 +69,7 @@ use super::sessions::Sessions;
 use super::workspace::Undo;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 use crate::git::{GitAnswer, GitError, GitStep};
+use crate::host::NotConnected;
 use crate::ids::{GitRequestId, ProjectId, SessionId};
 use crate::machine_path::MachinePath;
 use crate::project::Repository;
@@ -269,6 +270,21 @@ impl Workspaces {
         Some(GitAsk { request, queries })
     }
 
+    /// Makes `lines` the delete sheet of `session` without a reading, since git cannot be asked
+    /// now; every line offers nothing.
+    pub(super) fn open_unread(&mut self, session: &SessionId, mut lines: Vec<Line>) {
+        for line in &mut lines {
+            line.offer = Some(Offer::default());
+        }
+        let sheet = Sheet {
+            request: None,
+            resolving: None,
+            held: None,
+            lines,
+        };
+        self.sheets.insert(session.clone(), sheet);
+    }
+
     /// The reading `ask` was refused: its sheet waits for nothing and every line offers
     /// nothing.
     pub(super) fn open_refused(&mut self, ask: &GitAsk) {
@@ -353,11 +369,12 @@ impl Workspaces {
     }
 
     /// The lines of the delete sheet of `session`, as far as git has answered, each `busy`
-    /// when its repository is; empty when it has none.
+    /// when its repository is and `unavailable` while git cannot be asked; empty when it has none.
     pub(super) fn view(
         &self,
         session: &SessionId,
         busy: &dyn Fn(&MachinePath) -> bool,
+        unavailable: Option<&NotConnected>,
     ) -> Vec<CleanupView> {
         let Some(sheet) = self.sheets.get(session) else {
             return Vec::new();
@@ -370,6 +387,7 @@ impl Workspaces {
                 title: line.title.clone(),
                 repository: line.repository.name.clone(),
                 loading: line.offer.is_none(),
+                unavailable: unavailable.cloned(),
                 busy: busy(&line.repository.path),
                 worktree: line.offer.as_ref().and_then(|offer| offer.worktree.clone()),
                 branch: line.offer.as_ref().and_then(|offer| offer.branch.clone()),

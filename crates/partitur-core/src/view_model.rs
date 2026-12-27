@@ -24,7 +24,7 @@ use crate::archive::Archived;
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, PermissionOption};
 use crate::git::{CommitInfo, Diff};
 use crate::git_card::{Boundary, GitCardView, LiveGit, outside_paths};
-use crate::host::HostView;
+use crate::host::{HostView, NotConnected};
 use crate::ids::{
     BackendId, BackendInfo, ConfigValueId, PermissionId, ProjectId, ProposalId, RepositoryId,
     ReviewId, SessionId,
@@ -458,6 +458,10 @@ pub struct SessionViewModel<'a> {
     /// The folder holding the attachments sent in this session, `None` when the store cannot
     /// name it.
     pub attachment_dir: Option<PathBuf>,
+    /// The host the session is on, while it is not connected; `None` for a session of this
+    /// computer and of a host that is there. Nothing can be sent to the session's agent
+    /// meanwhile, and it has no agent.
+    pub away: Option<HostView>,
     /// Whether the session's history is still loading in the background; it has no entries
     /// until it arrives.
     pub loading: bool,
@@ -485,6 +489,8 @@ pub(crate) struct SessionViewParts {
     pub(crate) resumable: bool,
     /// The folder holding its attachments, `None` when the store cannot name it.
     pub(crate) attachment_dir: Option<PathBuf>,
+    /// The host it is on, while it is not connected.
+    pub(crate) away: Option<HostView>,
 }
 
 /// A permission request of a child session that waits for the user, shown in its
@@ -814,6 +820,9 @@ pub struct CleanupView {
     pub repository: String,
     /// Whether git has not answered yet; nothing is offered meanwhile.
     pub loading: bool,
+    /// Why git cannot be asked, while the session's host is not connected: nothing can be
+    /// checked then, and what is offered is what git said before.
+    pub unavailable: Option<NotConnected>,
     /// Whether the repository has a changing request in flight; nothing can be checked
     /// meanwhile.
     pub busy: bool,
@@ -1191,6 +1200,7 @@ impl<'a> SessionViewModel<'a> {
             resolving_permissions: Vec::new(),
             checking_commands: Vec::new(),
             attachment_dir: None,
+            away: None,
             loading: false,
             load_failed: false,
         }
@@ -1208,6 +1218,7 @@ impl<'a> SessionViewModel<'a> {
             checking_commands,
             resumable,
             attachment_dir,
+            away,
         } = parts;
         Self {
             resumable,
@@ -1216,6 +1227,7 @@ impl<'a> SessionViewModel<'a> {
             resolving_permissions,
             checking_commands,
             attachment_dir,
+            away,
             loading,
             load_failed,
             ..self
@@ -3391,6 +3403,10 @@ mod tests {
             pending: true,
             error: None,
         };
+        let away = HostView {
+            host: crate::testing::host("pc"),
+            state: crate::host::HostState::Connecting,
+        };
 
         let view = SessionViewModel::build(
             &project,
@@ -3410,6 +3426,7 @@ mod tests {
             checking_commands: vec![PermissionId(5)],
             resumable: true,
             attachment_dir: Some(PathBuf::from("/store/att")),
+            away: Some(away.clone()),
         });
 
         assert!(view.loading);
@@ -3420,6 +3437,7 @@ mod tests {
         assert_eq!(view.checking_commands, [PermissionId(5)]);
         assert!(view.resumable);
         assert_eq!(view.attachment_dir, Some(PathBuf::from("/store/att")));
+        assert_eq!(view.away, Some(away));
     }
 
     #[test]
@@ -3446,6 +3464,7 @@ mod tests {
             checking_commands: Vec::new(),
             resumable: false,
             attachment_dir: None,
+            away: None,
         });
 
         assert!(!view.loading && !view.load_failed && !view.resumable);
@@ -3529,6 +3548,7 @@ mod tests {
             title: "child".into(),
             repository: "api".into(),
             loading: true,
+            unavailable: None,
             busy: false,
             worktree: None,
             branch: None,

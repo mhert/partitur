@@ -111,6 +111,7 @@ impl MarkdownCache {
     ///     resolving_permissions: Vec::new(),
     ///     checking_commands: Vec::new(),
     ///     attachment_dir: None,
+    ///     away: None,
     ///     loading: false,
     ///     load_failed: false,
     /// };
@@ -283,6 +284,7 @@ mod tests {
             resolving_permissions: Vec::new(),
             checking_commands: Vec::new(),
             attachment_dir: None,
+            away: None,
             loading: false,
             load_failed: false,
         }

@@ -17,7 +17,7 @@
 use crate::app::host_states::HostEffect;
 use crate::app::{App, AppError};
 use crate::config_file::HostConfig;
-use crate::host::{HostEvent, HostView};
+use crate::host::{HostEvent, HostState, HostView};
 use crate::host_links::HostLinks;
 use crate::ids::{BackendInfo, HostId, ProjectId, SessionId};
 use crate::machine_path::{Machine, MachinePath};
@@ -49,6 +49,16 @@ impl App {
     #[must_use]
     pub fn host_of(&self, project: &ProjectId) -> Option<HostView> {
         self.host_states.on(self.sessions.machine_of(project))
+    }
+
+    /// The host the current session is on, while it is not connected; `None` when it is connected,
+    /// for a session of this computer and without a current session.
+    #[must_use]
+    pub fn away_host(&self) -> Option<HostView> {
+        let host = self
+            .host_states
+            .on(self.machine_of(self.sessions.current()?))?;
+        (!matches!(host.state, HostState::Connected { .. })).then_some(host)
     }
 
     /// Connects `host`, in the background. Does nothing while it is connected or connecting, nor

@@ -31,11 +31,13 @@ impl App {
     /// `session`, as far as git has answered; empty when it has no line or none was asked.
     pub fn cleanup(&self, session: &SessionId) -> Vec<CleanupView> {
         let busy = |path: &MachinePath| self.git_queue.is_busy(path);
-        self.workspaces.view(session, &busy)
+        let away = self.settings.connected(self.machine_of(session)).err();
+        self.workspaces.view(session, &busy, away.as_ref())
     }
 
     /// Makes the delete sheet of the top-level `session` and queues the reading of its
-    /// lines, as [`delete_summary`](Self::delete_summary) describes.
+    /// lines, as [`delete_summary`](Self::delete_summary) describes. While its host is not
+    /// connected nothing is queued.
     pub(in crate::app) fn read_cleanup(&mut self, session: &SessionId) {
         let family = self.family(session);
         let outsiders = self.sessions.all_without(&family);
@@ -46,6 +48,10 @@ impl App {
             {
                 lines.extend(line(project, member, &outsiders, self.sessions.projects()));
             }
+        }
+        if self.check_connected(session).is_err() {
+            self.workspaces.open_unread(session, lines);
+            return;
         }
         let Some(ask) = self.workspaces.open(session, lines, &mut self.ids) else {
             return;

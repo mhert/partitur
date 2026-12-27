@@ -278,6 +278,7 @@ fn the_delete_summary_reads_in_the_background() {
         title: "login".into(),
         repository: "api".into(),
         loading: true,
+        unavailable: None,
         busy: false,
         worktree: None,
         branch: None,

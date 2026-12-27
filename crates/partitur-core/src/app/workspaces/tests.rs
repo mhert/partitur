@@ -121,7 +121,7 @@ fn never(_: &MachinePath) -> bool {
 }
 
 fn view(workspaces: &Workspaces, session: &SessionId) -> Vec<CleanupView> {
-    workspaces.view(session, &never)
+    workspaces.view(session, &never, None)
 }
 
 fn both(session: &SessionId) -> Cleanup {
@@ -334,7 +334,7 @@ fn a_sheet_reads_each_line_in_order() {
     assert_eq!(titles, ["login", "page"]);
     assert!(lines.iter().all(|line| line.loading));
     let busy = |at: &MachinePath| *at == path("web");
-    let lines = workspaces.view(&in_api.id, &busy);
+    let lines = workspaces.view(&in_api.id, &busy, None);
     assert_eq!(
         lines.iter().map(|line| line.busy).collect::<Vec<_>>(),
         [false, true]

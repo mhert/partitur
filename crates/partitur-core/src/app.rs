@@ -1018,7 +1018,8 @@ impl App {
 
     /// Deletes `session` together with every session below it, live or archived, for good:
     /// they leave the tree and the store, their transcripts included, and their backend
-    /// sessions are closed, which ends any turn they are in.
+    /// sessions are closed, which ends any turn they are in. While their host is not connected
+    /// they have none, so nothing is closed then, and nothing of `cleanup` is removed.
     ///
     /// The project's session list is saved without the family first. Then every member's
     /// backend session is closed and its transcript deleted; a failure there does not stop
@@ -1071,11 +1072,13 @@ impl App {
             project: project.clone(),
             sessions: self.sessions.of_without(&project, &family),
         });
+        let connected = self.check_connected(&session).is_ok();
+        let cleanup = if connected { cleanup } else { &[] };
         let confirmed = self.workspaces.confirm(&session, cleanup);
         self.forget(&family);
         let mut first_error = None;
         for member in family {
-            if let Err(failure) = self.backend.close_session(member.clone()) {
+            if connected && let Err(failure) = self.backend.close_session(member.clone()) {
                 first_error.get_or_insert(AppError::from(failure));
             }
             self.queue.send(StoreCommand::Delete {
@@ -2158,6 +2161,7 @@ impl App {
                     .store
                     .attachment_dir(session.project.clone(), session.id.clone())
                     .ok(),
+                away: self.away_host(),
             }),
         )
     }

@@ -15,7 +15,7 @@ use crate::app::test_support::{
     select, send, store_with, stored_session, two_children, waiting_on_the_card,
 };
 use crate::app::tests::load_request;
-use crate::app::{AppError, Approval, ChildChoice};
+use crate::app::{App, AppError, Approval, ChildChoice, Cleanup};
 use crate::backend::{
     AgentUpdate, BackendError, BackendEvent, PermissionKind, PermissionOption, SessionFailure,
     StopReason, ToolKind, ToolStatus,
@@ -24,11 +24,12 @@ use crate::config_file::{
     AppliedConfig, ConfigEvent, ConfigSnapshot, ConfigValues, Fingerprint, HostConfig,
 };
 use crate::files::FilesQuery;
+use crate::git::{Head, WorktreeInfo};
 use crate::host::{HostEvent, HostFacts, HostState, HostView, NotConnected};
 use crate::host_links::HostTarget;
 use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigValueId, HostLinkId, PermissionId,
-    PermissionOptionId, ProjectId, RequestId, SessionId, ToolCallId,
+    PermissionOptionId, ProjectId, RepositoryId, RequestId, SessionId, ToolCallId,
 };
 use crate::machine_path::{Machine, MachinePath};
 use crate::project::Project;
@@ -40,7 +41,7 @@ use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
 use crate::store::Store as _;
 use crate::testing::{
     Call, ConfigCall, GitCall, HostCall, RecordingHostLinks, ScriptedConfigFile, at, at_host,
-    connect_host, host, single_claude,
+    connect_host, host, repo_info, settle, single_claude,
 };
 use crate::tool_notes::ToolNotes;
 
@@ -177,7 +178,7 @@ fn a_prompt_to_a_host_that_is_not_connected_says_so() {
 #[test]
 fn what_is_heard_of_a_connection_that_is_gone_changes_nothing() {
     let (mut fixture, _) = remote_app();
-    let host = crate::testing::host("pc");
+    let host = host("pc");
     let link = fixture.app.host_states.link(&host).unwrap();
     lose_pc(&mut fixture.app);
     let before = fixture.app.hosts();
@@ -191,9 +192,112 @@ fn what_is_heard_of_a_connection_that_is_gone_changes_nothing() {
 }
 
 #[test]
+fn the_view_of_a_session_tells_that_its_host_is_away() {
+    let (mut fixture, remote) = remote_app();
+    let session = attached_session(&mut fixture, &remote, Scope::Project);
+    fixture.app.select_session(session).unwrap();
+    let away = |app: &App| app.session_view().unwrap().away;
+    assert_eq!(away(&fixture.app), None);
+
+    lose_pc(&mut fixture.app);
+
+    assert_eq!(away(&fixture.app), fixture.app.host_of(&remote));
+    assert!(away(&fixture.app).is_some());
+    fixture.app.connect_host(&host("pc"));
+    assert_eq!(away(&fixture.app).unwrap().state, HostState::Connecting);
+    connect_pc(&mut fixture.app, &["remote"]);
+    assert_eq!(away(&fixture.app), None);
+}
+
+/// An app with a session on `pc` that made the worktree `/wt/feat-x`, whose host is connected.
+fn remote_worktree() -> (Fixture, SessionId) {
+    let project = remote_project();
+    let scope = Scope::Repository(RepositoryId::try_from("api").unwrap());
+    let session = Session {
+        scope,
+        workspace: Workspace::Worktree {
+            branch: "feat/x".into(),
+            base: "main".into(),
+            fetched: false,
+            path: on_pc("/wt/feat-x"),
+        },
+        ..stored_session(&project, "login", 1)
+    };
+    let id = session.id.clone();
+    let (backends, default) = single_claude();
+    let mut fixture = fixture_on(store_with(&project, &[session]), backends, default);
+    connect_pc(&mut fixture.app, &["remote"]);
+    (fixture, id)
+}
+
+fn all_of(session: &SessionId) -> [Cleanup; 1] {
+    [Cleanup {
+        session: session.clone(),
+        remove_worktree: true,
+        delete_branch: true,
+    }]
+}
+
+#[test]
+fn a_session_of_an_absent_host_is_deleted_without_its_worktree() {
+    let (mut fixture, session) = remote_worktree();
+    lose_pc(&mut fixture.app);
+    let (git, agents) = (fixture.git.calls(), fixture.backend.calls());
+
+    let summary = fixture.app.delete_summary(&session).unwrap();
+
+    let [line] = summary.cleanup.as_slice() else {
+        panic!("not one line: {:?}", summary.cleanup);
+    };
+    let gone = NotConnected(host("pc"));
+    assert_eq!(line.unavailable, Some(gone));
+    assert!(!line.loading);
+    assert_eq!((&line.worktree, &line.branch), (&None, &None));
+
+    fixture
+        .app
+        .delete(session.clone(), &all_of(&session))
+        .unwrap();
+
+    assert!(fixture.app.tree().projects[0].sessions.is_empty());
+    assert_eq!(fixture.git.calls(), git);
+    assert_eq!(fixture.backend.calls(), agents);
+}
+
+#[test]
+fn a_host_lost_while_the_delete_sheet_shows_removes_nothing() {
+    let (mut fixture, session) = remote_worktree();
+    let mut info = repo_info(on_pc("/w/api"), "main", &["main", "feat/x"], &[]);
+    info.worktrees.push(WorktreeInfo {
+        path: on_pc("/wt/feat-x"),
+        head: Head::Branch("feat/x".into()),
+        prunable: false,
+    });
+    fixture.git.add_repository(on_pc("/w/api"), info);
+    fixture.app.delete_summary(&session).unwrap();
+    settle(&mut fixture.app, &fixture.git);
+    answer_files(&mut fixture);
+    let read = fixture.app.cleanup(&session);
+    assert_eq!(read[0].unavailable, None);
+    assert!(read[0].worktree.is_some());
+
+    lose_pc(&mut fixture.app);
+
+    let shown = fixture.app.cleanup(&session);
+    assert!(shown[0].unavailable.is_some());
+    assert_eq!(shown[0].worktree, read[0].worktree);
+    let git = fixture.git.calls();
+    fixture
+        .app
+        .delete(session.clone(), &all_of(&session))
+        .unwrap();
+    assert_eq!(fixture.git.calls(), git);
+}
+
+#[test]
 fn each_machine_has_its_own_home() {
     let (mut fixture, _) = remote_app();
-    let pc = Machine::Host(crate::testing::host("pc"));
+    let pc = Machine::Host(host("pc"));
     let mac = Machine::Host(crate::testing::host("mac"));
     assert_eq!(fixture.app.home_on(&pc), Some(&on_pc("/home/pc")));
     assert_eq!(fixture.app.home_on(&mac), None);
@@ -211,7 +315,7 @@ fn a_host_lost_while_git_works_for_a_split_starts_none_of_its_children() {
     let session = attached_session(&mut fixture, &remote, Scope::Project);
     for name in ["api", "web"] {
         let path = on_pc("/w").join(name);
-        let info = crate::testing::repo_info(&path, "main", &["main"], &[]);
+        let info = repo_info(&path, "main", &["main"], &[]);
         fixture.git.add_repository(path, info);
     }
     let proposal = waiting_on_the_card(&mut fixture, &session, two_children());
@@ -734,7 +838,7 @@ fn a_load_that_a_lost_host_cut_off_is_done_again_once_it_is_back() {
             lose_pc(&mut fixture.app);
             fixture.app.apply_event(failure).unwrap();
         } else {
-            let refusal = BackendError::NotConnected(NotConnected(crate::testing::host("pc")));
+            let refusal = BackendError::NotConnected(NotConnected(host("pc")));
             fixture.backend.fail_next_call_with(refusal);
             fixture.app.apply_event(failure).unwrap();
             lose_pc(&mut fixture.app);
