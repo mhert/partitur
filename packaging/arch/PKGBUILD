@@ -68,6 +68,8 @@ package() {
   install -Dm644 packaging/linux/mhert.partitur.desktop "$pkgdir/usr/share/applications/mhert.partitur.desktop"
   install -Dm644 packaging/linux/mhert.partitur.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/mhert.partitur.svg"
   install -Dm644 packaging/linux/mhert.partitur-symbolic.svg "$pkgdir/usr/share/icons/hicolor/symbolic/apps/mhert.partitur-symbolic.svg"
+  # The service for `partitur serve`. The package does not enable it.
+  install -Dm644 packaging/linux/partitur-serve.service "$pkgdir/usr/lib/systemd/user/partitur-serve.service"
   # MIT is not one of the licenses /usr/share/licenses/common covers, so the package
   # has to carry its own copy.
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

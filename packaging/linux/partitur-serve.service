@@ -1,0 +1,14 @@
+[Unit]
+Description=Partitur for paired computers
+Documentation=https://github.com/mhert/partitur/blob/main/docs/remote.md
+
+[Service]
+ExecStart=/usr/bin/partitur serve
+Restart=on-failure
+RestartSec=5
+# serve ends its agents itself; systemd kills only what is left.
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

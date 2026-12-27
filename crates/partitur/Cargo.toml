@@ -101,4 +101,5 @@ assets = [
     ["../../packaging/linux/mhert.partitur.desktop", "usr/share/applications/mhert.partitur.desktop", "644"],
     ["../../packaging/linux/mhert.partitur.svg", "usr/share/icons/hicolor/scalable/apps/mhert.partitur.svg", "644"],
     ["../../packaging/linux/mhert.partitur-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/mhert.partitur-symbolic.svg", "644"],
+    ["../../packaging/linux/partitur-serve.service", "usr/lib/systemd/user/partitur-serve.service", "644"],
 ]

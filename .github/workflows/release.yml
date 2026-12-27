@@ -340,7 +340,7 @@ jobs:
             fi
           done
           exit "$missing"
-      - name: The package carries the widget engine, CEF and the adapter
+      - name: The package carries the widget engine, CEF, the adapter and the service
         run: |
           deb="partitur_${VERSION}_amd64_${TAG}.deb"
           sh scripts/package-contents.sh "$deb" <<'EOF'
@@ -352,6 +352,7 @@ jobs:
           usr/lib/partitur/locales/en-US.pak
           usr/lib/partitur/adapter/node/bin/node
           usr/lib/partitur/adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+          usr/lib/systemd/user/partitur-serve.service
           etc/apparmor.d/partitur
           EOF
       - name: Install the package and smoke it
@@ -457,7 +458,7 @@ jobs:
             fi
           done
           exit "$missing"
-      - name: The package carries the widget engine, CEF and the adapter
+      - name: The package carries the widget engine, CEF, the adapter and the service
         run: |
           sh scripts/package-contents.sh "partitur-$VERSION-1-x86_64.pkg.tar.zst" <<'EOF'
           usr/lib/partitur/partitur-widget-engine
@@ -467,6 +468,7 @@ jobs:
           usr/lib/partitur/resources.pak
           usr/lib/partitur/locales/en-US.pak
           usr/lib/partitur/adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+          usr/lib/systemd/user/partitur-serve.service
           usr/share/licenses/partitur/CEF-CREDITS.html
           EOF
       - name: Install the package and smoke it
