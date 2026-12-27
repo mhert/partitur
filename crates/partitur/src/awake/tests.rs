@@ -131,7 +131,14 @@ impl Bus {
 
     /// Whether the `n`th lock handed out was let go within `within`.
     fn let_go(&self, n: usize, within: Duration) -> bool {
-        let reader = self.locks.lock().unwrap().get(n).unwrap().try_clone().unwrap();
+        let reader = self
+            .locks
+            .lock()
+            .unwrap()
+            .get(n)
+            .unwrap()
+            .try_clone()
+            .unwrap();
         ended(reader, within)
     }
 }
@@ -277,7 +284,10 @@ fn a_refused_lock_is_asked_for_again() {
 #[test]
 fn no_bus_holds_nothing_and_serves_on() {
     let folder = tempfile::tempdir().unwrap();
-    let awake = Awake::on(format!("unix:path={}", folder.path().join("none").display()));
+    let awake = Awake::on(format!(
+        "unix:path={}",
+        folder.path().join("none").display()
+    ));
 
     let mut held = None;
     let log = logged(|| held = Some(awake.hold()));
@@ -302,7 +312,10 @@ fn a_failure_is_logged_once_until_it_changes() {
     });
 
     assert_eq!(log.matches(WARNING).count(), 1, "{log}");
-    assert!(log.contains("systemd-logind did not block sleep: "), "{log}");
+    assert!(
+        log.contains("systemd-logind did not block sleep: "),
+        "{log}"
+    );
 
     bus.refuse(false);
     let log = logged(|| {

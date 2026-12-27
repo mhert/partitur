@@ -169,6 +169,11 @@ impl Home {
             // A program that opened a window all the same would fail, not show one.
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
+            // Never the system's logind, which would keep the computer of the test awake.
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                format!("unix:path={}", self.path().join("no-bus").display()),
+            )
             .stdin(Stdio::null());
         command
     }
@@ -267,6 +272,15 @@ impl Serving {
     fn start(home: &Home) -> Self {
         let log = File::create(home.path().join("log")).unwrap();
         Self::logging_to(home, log)
+    }
+
+    /// Starts the program as [`start`](Self::start) does, with logind on the bus at `bus`.
+    #[cfg(target_os = "linux")]
+    fn with_system_bus(home: &Home, bus: &str) -> Self {
+        let log = File::create(home.path().join("log")).unwrap();
+        let mut command = home.serve("127.0.0.1:0");
+        command.env("DBUS_SYSTEM_BUS_ADDRESS", bus).stderr(log);
+        Self::run(home, command)
     }
 
     /// Starts the program as [`start`](Self::start) does, with `log` as its standard error.
@@ -1277,4 +1291,147 @@ fn the_code_is_in_no_log() {
     for secret in secrets {
         assert!(!log.contains(&secret), "{log}");
     }
+}
+
+/// A fake systemd-logind on a private `dbus-daemon`, for [`a_connected_laptop_keeps_the_host_awake`].
+#[cfg(target_os = "linux")]
+mod logind {
+    use std::io::{BufRead, BufReader, PipeReader, Read};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+    use zbus::connection::Builder;
+    use zbus::{Connection, block_on};
+
+    /// A bus that activates nothing and lets every client talk to every other.
+    const CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
+    pub(super) type Inhibit = (String, String, String, String);
+
+    struct Manager {
+        calls: Arc<Mutex<Vec<Inhibit>>>,
+        locks: Arc<Mutex<Vec<PipeReader>>>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.login1.Manager")]
+    impl Manager {
+        fn inhibit(&self, what: String, who: String, why: String, mode: String) -> zbus::OwnedFd {
+            self.calls.lock().unwrap().push((what, who, why, mode));
+            let (reader, writer) = std::io::pipe().unwrap();
+            self.locks.lock().unwrap().push(reader);
+            std::os::fd::OwnedFd::from(writer).into()
+        }
+    }
+
+    /// The bus with the fake on it. Dropping it kills the daemon.
+    pub(super) struct Logind {
+        pub(super) address: String,
+        calls: Arc<Mutex<Vec<Inhibit>>>,
+        locks: Arc<Mutex<Vec<PipeReader>>>,
+        _service: Connection,
+        daemon: Child,
+        _folder: TempDir,
+    }
+
+    impl Logind {
+        pub(super) fn start() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let config = folder.path().join("bus.conf");
+            std::fs::write(&config, CONFIG).unwrap();
+            let mut daemon = Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--nofork", "--print-address=1"])
+                .arg(format!("--address=unix:tmpdir={}", folder.path().display()))
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut address = String::new();
+            BufReader::new(daemon.stdout.take().unwrap())
+                .read_line(&mut address)
+                .unwrap();
+            let address = address.trim().to_owned();
+            let (calls, locks) = (Arc::default(), Arc::default());
+            let manager = Manager {
+                calls: Arc::clone(&calls),
+                locks: Arc::clone(&locks),
+            };
+            let service = block_on(
+                Builder::address(address.as_str())
+                    .name("org.freedesktop.login1")
+                    .serve_at("/org/freedesktop/login1", manager)
+                    .build(),
+            )
+            .unwrap();
+            Self {
+                address,
+                calls,
+                locks,
+                _service: service,
+                daemon,
+                _folder: folder,
+            }
+        }
+
+        pub(super) fn calls(&self) -> Vec<Inhibit> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        /// Whether the first lock handed out is let go within `within`.
+        pub(super) fn let_go(&self, within: Duration) -> bool {
+            let locks = self.locks.lock().unwrap();
+            let mut reader = locks.first().unwrap().try_clone().unwrap();
+            let (done, read) = mpsc::channel();
+            thread::spawn(move || {
+                let mut byte = [0; 1];
+                let _ = done.send(reader.read(&mut byte).ok());
+            });
+            matches!(read.recv_timeout(within), Ok(Some(0)))
+        }
+    }
+
+    impl Drop for Logind {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_connected_laptop_keeps_the_host_awake() {
+    let home = Home::new();
+    let logind = logind::Logind::start();
+    let serving = Serving::with_system_bus(&home, &logind.address);
+    assert_eq!(logind.calls(), []);
+
+    let laptop = Laptop::connect(serving.host());
+
+    let blocked: logind::Inhibit = (
+        "sleep".into(),
+        "Partitur".into(),
+        "a paired computer is connected".into(),
+        "block".into(),
+    );
+    until("the lock", || logind.calls() == [blocked.clone()]);
+    assert!(!logind.let_go(Duration::from_millis(100)));
+
+    drop(laptop);
+
+    assert!(logind.let_go(LIMIT));
 }

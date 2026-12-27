@@ -88,6 +88,12 @@ anew for each connection. While that file is broken, the built-in agent takes th
 `serve` does not start without `--listen`. It may run beside a window of Partitur, but only once
 per user, so not beside the service.
 
+While at least one computer is connected, the host does not go to sleep: `serve` asks
+systemd-logind to block suspend and hibernation, and `systemd-inhibit --list` shows that lock as
+`Partitur`. The screen still locks and turns off. Once the last computer has disconnected, or its
+connection timed out, the host's own sleep settings apply again. Without logind, or when it
+refuses, `serve` goes on all the same, and its messages say why the host may sleep.
+
 `serve` listens on UDP port 7411 on every IPv4 address of the computer. `listen` in the table
 `serve` of its `config.toml` names another IP address and port
 ([configuration](configuration.md#hosts)), and `--listen` wins over both:

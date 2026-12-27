@@ -46,8 +46,10 @@ pub(super) fn take_lock(address: Option<&str>) -> Result<Lock, SleepLockError> {
             .call_method(Some(SERVICE), PATH, Some(MANAGER), "Inhibit", &INHIBIT)
             .await
             .map_err(SleepLockError::Inhibit)?;
-        let lock: zbus::OwnedFd =
-            answer.body().deserialize().map_err(SleepLockError::Inhibit)?;
+        let lock: zbus::OwnedFd = answer
+            .body()
+            .deserialize()
+            .map_err(SleepLockError::Inhibit)?;
         Ok(lock.into())
     })
 }

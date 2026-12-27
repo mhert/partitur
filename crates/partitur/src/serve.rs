@@ -28,6 +28,11 @@
 //! file does not say that the user removed anybody. An offer that cannot be read is no offer. The
 //! log names such a file once.
 //!
+//! While a laptop is connected, this computer does not go to sleep: each connection holds the
+//! [`Awake`] the program shares from when its adapters are made until they have ended. The
+//! screen still locks and turns off, and once the last laptop is gone the computer's own sleep
+//! settings apply again.
+//!
 //! Everything it writes goes below the folder `serve` of the data folder. It therefore runs beside
 //! a window on the same data folder, but not beside another `serve`, which a lock in that folder
 //! sees to. Standard output says where the program listens, once it does.
@@ -53,6 +58,7 @@ use partitur_remote::{
 };
 use partitur_store::StatePaths;
 
+use crate::awake::Awake;
 use crate::compose::{chain, load_config, usable_config};
 use crate::machine::{self, MachineError, MachineSetup};
 use crate::pairings::HostFiles;
@@ -108,7 +114,8 @@ pub(crate) fn serve(
         records: Arc::<Pairings>::clone(&pairings),
         version: Version::parse(env!("CARGO_PKG_VERSION"))?,
     };
-    let ports = move || ports(&config_file, &paths, &process_env, exe.as_deref());
+    let awake = Awake::on_system_bus();
+    let ports = move || ports(&config_file, &paths, &process_env, exe.as_deref(), &awake);
     let server = Server::start(hosting, ports)?;
     // Declared after the server, so that it ends first also when the rest fails.
     let follower = Follower::start(LOOK_EVERY, move || pairings.look())
@@ -187,7 +194,10 @@ impl Pairings {
             }
         };
         self.access.set_laptops(laptops);
-        if let Some(error) = troubles.laptops.news(unread.as_ref().map(|error| chain(error))) {
+        if let Some(error) = troubles
+            .laptops
+            .news(unread.as_ref().map(|error| chain(error)))
+        {
             tracing::error!(%error, "a paired laptop cannot be read, so no new one is let in");
         }
         let (offer, unread) = match self.files.offer() {
@@ -195,7 +205,10 @@ impl Pairings {
             Err(error) => (None, Some(error)),
         };
         self.access.set_offer(offer);
-        if let Some(error) = troubles.code.news(unread.as_ref().map(|error| chain(error))) {
+        if let Some(error) = troubles
+            .code
+            .news(unread.as_ref().map(|error| chain(error)))
+        {
             tracing::error!(%error, "the offered code cannot be read, so none is valid");
         }
     }
@@ -258,12 +271,14 @@ impl Drop for Follower {
     }
 }
 
-/// The adapters that serve one connection, on the configuration as it is now.
+/// The adapters that serve one connection, on the configuration as it is now, and a hold on
+/// `awake` for as long as the connection lasts.
 fn ports(
     config_file: &Path,
     paths: &StatePaths,
     process_env: &ProcessEnv,
     exe: Option<&Path>,
+    awake: &Awake,
 ) -> Result<HostPorts, MachineError> {
     // The settings a configuration sets for all projects are the laptop's own.
     let (config, _, unusable) = load_config(config_file);
@@ -301,7 +316,7 @@ fn ports(
         git_events,
         files_events,
         tool_calls,
-        keep: Box::new(()),
+        keep: Box::new(awake.hold()),
     })
 }
 
