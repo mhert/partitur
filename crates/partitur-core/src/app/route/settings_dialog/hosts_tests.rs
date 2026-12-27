@@ -471,6 +471,36 @@ fn a_failure_without_the_dialog_goes_to_the_error_bar() {
     assert_eq!(told.as_deref(), Some(expected));
 }
 
+/// Nobody can press Reload there, so the file is not waited for.
+#[test]
+fn a_file_changed_outside_without_the_dialog_goes_to_the_error_bar() {
+    let mut page = Page::adding();
+    page.app().pair_host(0);
+    page.app().close_settings();
+    page.paired();
+    page.refuse_write(WriteRefusal::Conflict);
+
+    let told = page.app().take_config_error();
+    let expected = "pc was paired, but the configuration could not be written: \
+                    config.toml changed outside Partitur";
+    assert_eq!(told.as_deref(), Some(expected));
+    assert!(!page.fixture.app.settings_editor.kept());
+}
+
+#[test]
+fn a_change_that_is_refused_without_the_dialog_is_not_called_a_pairing() {
+    for refusal in [WriteRefusal::Conflict, WriteRefusal::Io("full".into())] {
+        let mut page = Page::new(&[("pc", "pc.test")], &[]);
+        page.type_in(0, HostPart::Address, "10.0.0.8");
+        page.app().commit_host(0);
+        page.app().close_settings();
+        let expected = format!("the change to pc could not be saved: {refusal}");
+        page.refuse_write(refusal);
+
+        assert_eq!(page.app().take_config_error(), Some(expected));
+    }
+}
+
 #[test]
 fn a_changed_address_is_written_and_used_at_the_next_connect() {
     let mut page = Page::new(&[("pc", "pc.test")], &[]);

@@ -557,6 +557,12 @@ impl SettingsDialog {
         }
     }
 
+    /// Whether the file, as it was last read or written, names `host`.
+    fn names_host(&self, host: &HostId) -> bool {
+        let values = self.snapshot.as_ref().map(|snapshot| &snapshot.values);
+        values.is_some_and(|values| values.hosts.iter().any(|(id, _)| id == host))
+    }
+
     /// Drops what the closed dialog showed: its drafts, rows and failure. Its waiting edits
     /// and the rows whose command check is out or whose host is being paired are kept as they are.
     fn close(&mut self) {
@@ -907,12 +913,10 @@ impl SettingsEditor {
         if let ConfigEdit::PutBackend { id, entry, .. } = &waiting.edit {
             dialog.written_backend(id, entry);
         }
-        let named = |host: &HostId| {
-            let values = dialog.snapshot.as_ref().map(|snapshot| &snapshot.values);
-            values.is_some_and(|values| values.hosts.iter().any(|(id, _)| id == host))
-        };
         let host = match waiting.edit {
-            ConfigEdit::PutHost { id, .. } if !named(&id) => Some(ConfigEffect::ConnectHost(id)),
+            ConfigEdit::PutHost { id, .. } if !dialog.names_host(&id) => {
+                Some(ConfigEffect::ConnectHost(id))
+            }
             ConfigEdit::RemoveHost(id) => Some(ConfigEffect::ForgetHost(id)),
             _ => None,
         };
@@ -924,7 +928,7 @@ impl SettingsEditor {
 
     /// Takes up a refused write: a conflict keeps the edit waiting for reload, any other
     /// refusal marks what it came from. That of a host whose dialog is closed goes to the error
-    /// bar, since the code it was paired with is spent.
+    /// bar whatever it is, since nobody can reload there and the code it was paired with is spent.
     fn config_refused(&mut self, request: ConfigRequestId, reason: WriteRefusal) {
         let Some(dialog) = &mut self.dialog else {
             return;
@@ -932,17 +936,20 @@ impl SettingsEditor {
         let Some(waiting) = dialog.writes.answered(request) else {
             return;
         };
+        if let (false, ConfigEdit::PutHost { id, .. }) = (dialog.open, &waiting.edit) {
+            let failed = if dialog.names_host(id) {
+                format!("the change to {id} could not be saved")
+            } else {
+                format!("{id} was paired, but the configuration could not be written")
+            };
+            self.config_error = Some(format!("{failed}: {reason}"));
+            return;
+        }
         match reason {
             WriteRefusal::Conflict => {
                 dialog.writes.conflicted(waiting);
             }
             WriteRefusal::Invalid(reason) | WriteRefusal::Io(reason) => {
-                if let (false, ConfigEdit::PutHost { id, .. }) = (dialog.open, &waiting.edit) {
-                    self.config_error = Some(format!(
-                        "{id} was paired, but the configuration could not be written: {reason}"
-                    ));
-                    return;
-                }
                 dialog.refuse(&waiting.edit, format!("{reason}{NOT_SAVED}"));
                 dialog.refused_backend(&waiting.edit);
             }
