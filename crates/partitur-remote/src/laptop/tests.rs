@@ -474,6 +474,26 @@ async fn a_host_that_shows_the_certificate_without_its_key_is_refused() {
     assert!(reason.contains("BadSignature"), "{reason}");
 }
 
+/// Everybody can answer at the address, and what they say when they close the connection is theirs.
+#[tokio::test]
+async fn the_words_of_a_stranger_are_not_shown() {
+    let (host, keys) = hosting();
+    let mut tls = server_tls(&host.identity, host.access).unwrap();
+    tls.alpn_protocols = vec![b"another".to_vec()];
+    let stranger = listening_with(host.listen, tls).unwrap();
+
+    let mut window = Setup::default().connect(stranger.local_addr().unwrap(), &keys);
+    let refused = within(async { stranger.accept().await.unwrap().await }).await;
+
+    // What it says, by which its words are found again.
+    let said = refused.unwrap_err().to_string();
+    let words = "peer doesn't support any known protocol";
+    assert!(said.contains(words), "{said}");
+    let reason = window.lost().await;
+    assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
+    assert!(!reason.contains(words), "{reason}");
+}
+
 const UNKNOWN: &str = "pc does not know this computer; pair it again";
 
 #[tokio::test]
