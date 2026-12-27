@@ -865,7 +865,8 @@ fn toggle(expanded: &mut HashSet<(SessionId, usize)>, entry: (SessionId, usize))
 /// the view only reads parsed Markdown and existing drafts.
 pub(crate) fn sync_markdown(state: &mut State) {
     if let Some(model) = state.app.session_view() {
-        state.session.markdown.sync(&model, state.home.as_ref());
+        let home = state.app.session_home(&model.id);
+        state.session.markdown.sync(&model, home);
     }
     proposal::sync_drafts(state);
 }

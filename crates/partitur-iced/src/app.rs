@@ -32,8 +32,8 @@ use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::{
     App, AppError, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, HostEvent,
-    MachinePath, NoAttachments, NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent,
-    SessionId, StoreEvent, ToolCall, TreeModel, UpdatesEvent,
+    NoAttachments, NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent, SessionId,
+    StoreEvent, ToolCall, TreeModel, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
 use partitur_widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
@@ -53,9 +53,7 @@ use crate::settings_sheet::{self, SettingsMessage, SettingsUi};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
 use crate::widgets::{self, WidgetViewMessage, Widgets};
-use crate::{
-    bridge, home_path, layout, notices, previews, spec_view, theme, thumbnails, toolbar, updates,
-};
+use crate::{bridge, layout, notices, previews, spec_view, theme, thumbnails, toolbar, updates};
 
 /// The views the toolbar switches between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,8 +275,6 @@ pub struct State {
     /// The list of the new-session sheet's existing-branch picker, kept in step with the
     /// sheet after every message.
     pub(crate) existing_pick: ExistingPick,
-    /// The user's home folder, read once at the start, which paths are written from with `~`.
-    pub(crate) home: Option<MachinePath>,
     pub(crate) projects: ProjectsState,
     pub(crate) session: SessionState,
     /// The documents of the sessions' workflows, read in the background, and which one the
@@ -365,7 +361,6 @@ pub fn boot(
         error,
         sheet_error: None,
         existing_pick: ExistingPick::default(),
-        home: home_path::home(),
         session: SessionState::default(),
         flow: FlowState::default(),
         review: ReviewState::default(),
@@ -818,7 +813,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::Projects(message) => projects_view::update(state, message),
         Message::SelectSession(session) => projects_view::select(state, session),
         Message::Session(message) => session_view::update(state, message),
-        Message::Env(message) => env_view::update(&state.process_env, message),
+        Message::Env(message) => env_view::update(state, message),
         Message::Flow(message) => flow::update(state, message),
         Message::Review(message) => review_view::update(state, message),
         Message::Jump(message) => jump::update(state, message),
@@ -1084,9 +1079,7 @@ fn overlaid(state: &State) -> Element<'_, Message> {
     let tree = || tree.get_or_init(|| state.app.tree());
     let approvable = state.app.approvable_gate().is_some();
     let body = match state.tab {
-        Tab::Projects => {
-            projects_view::view(tree(), &state.projects, &state.app.hosts(), state.now)
-        }
+        Tab::Projects => projects_view::view(tree(), &state.projects, &state.app, state.now),
         Tab::Session => state.app.session_view().map_or_else(no_session, |model| {
             session_view::view(
                 &model,
@@ -1113,7 +1106,13 @@ fn overlaid(state: &State) -> Element<'_, Message> {
             .current_session()
             .zip(state.app.env_view())
             .map_or_else(no_session, |(session, model)| {
-                env_view::view(&session, &model, approvable, theme::tokens_for(state.mode))
+                env_view::view(
+                    &session,
+                    &model,
+                    state.app.session_home(&session),
+                    approvable,
+                    theme::tokens_for(state.mode),
+                )
             }),
         Tab::Review => state.app.session_view().map_or_else(no_session, |session| {
             state.app.review_view().map_or_else(
@@ -1189,7 +1188,7 @@ fn covered<'a, 't>(
             page,
             &draft,
             &state.existing_pick,
-            state.home.as_ref(),
+            state.app.draft_home(),
             state.sheet_error.as_deref(),
             theme::tokens_for(state.mode),
         );
@@ -1202,6 +1201,7 @@ fn covered<'a, 't>(
             page,
             sheet,
             &confirm_sheet::lines(&state.app, sheet),
+            state.app.session_home(&sheet.summary.id),
             state.error.as_deref(),
             theme::tokens_for(state.mode),
         );

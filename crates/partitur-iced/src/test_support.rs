@@ -27,10 +27,10 @@ use partitur_core::testing::{
 use partitur_core::{
     AgentUpdate, App, AppliedConfig, Approval, BackendEvent, BackendId, BackendInfo,
     BackendSessionId, BranchChoice, ChildChoice, ConfigEdit, ConfigEvent, ConfigProblem,
-    ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, Folder, GlobalSettings, HostConfig,
-    HostEntry, HostEvent, HostFacts, HostId, Machine, MachinePath, ModuleEvent, PartiturTool,
-    ProblemAt, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason,
-    SuperpowersV7Event, ToolCall, TranscriptRecord, WriteRefusal,
+    ConfigRequestId, ConfigSnapshot, ConfigValues, FileOpener, Fingerprint, Folder, GlobalSettings,
+    HostConfig, HostEntry, HostEvent, HostFacts, HostId, Machine, MachinePath, ModuleEvent,
+    PartiturTool, ProblemAt, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId,
+    StopReason, SuperpowersV7Event, ToolCall, TranscriptRecord, WriteRefusal,
 };
 use partitur_widget_host::WidgetHostEvent;
 use partitur_widget_host::testing::RecordingWidgetHost;
@@ -753,9 +753,22 @@ fn plain_of(
     }
 }
 
+/// Has the configuration name the host `pc` alone, connected through `links`, whose files open
+/// with the command `opener`.
+pub(crate) fn configure_pc(app: &mut App, links: &RecordingHostLinks, opener: Option<&str>) {
+    let config = HostConfig {
+        host: host("pc"),
+        address: "pc.test".parse().unwrap(),
+        file_opener: opener.map(|command| FileOpener::parse(command).unwrap()),
+    };
+    app.set_hosts(Box::new(links.clone()), vec![config]);
+}
+
 /// A window without projects over a files fake in memory, whose configuration names the host `pc`.
+/// This computer's home folder is `/home/me` and its own openers are named `laptop-opener`.
 pub(crate) struct OnHost {
     pub(crate) state: State,
+    pub(crate) store: MemoryStore,
     pub(crate) files: MemoryFiles,
     pub(crate) links: RecordingHostLinks,
     pub(crate) backend: RecordingBackend,
@@ -771,25 +784,24 @@ pub(crate) fn on_host() -> OnHost {
     let app = App::load(
         Box::new(backend.clone()),
         Box::new(store.clone()),
-        Box::new(store),
+        Box::new(store.clone()),
         Box::new(git.clone()),
         Box::new(files.clone()),
         backends,
         default,
-        GlobalSettings::default(),
+        GlobalSettings {
+            home: Some(at("/home/me")),
+            ..global_openers("laptop-opener", "laptop-opener")
+        },
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
     let mut state = booted(app);
     let links = RecordingHostLinks::new();
-    let config = HostConfig {
-        host: host("pc"),
-        address: "pc.test".parse().unwrap(),
-        file_opener: None,
-    };
-    state.app.set_hosts(Box::new(links.clone()), vec![config]);
+    configure_pc(&mut state.app, &links, None);
     OnHost {
         state,
+        store,
         files,
         links,
         backend,

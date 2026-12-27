@@ -2,9 +2,11 @@
 //!
 //! Under the session's breadcrumb row sit cards of labelled values. Two share a row:
 //! `Instructions` lists the `AGENTS.md` files that apply to the session (each opens in the
-//! desktop's default application when clicked, and tells when it was not sent to the agent)
+//! desktop's default application when clicked, or with the session's `file_opener` when it is on
+//! a host, and tells when it was not sent to the agent)
 //! and, for a session an orchestrator started, how the orchestrator's first prompt begins;
-//! `Backend` names the backend, its command, the folder it runs in, the model and the
+//! `Backend` names the backend, its command, the folder it runs in (and the host that is on),
+//! the model and the
 //! reasoning effort, and, while an approved settings proposal waits for the session's turn to
 //! end, the pending settings as one line (`pending: <backend> · <model> · <effort> · review
 //! <mode> · applies when its turn ends`). Below them, for a session that runs in a repository, `Git` spans the
@@ -21,12 +23,11 @@ use iced::widget::Widget as _;
 use iced::widget::{Column, Row, Space, Text, button, column, container, row, scrollable, stack};
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
-    EnvViewModel, FileOpener, GitCardView, InstructionFileView, InstructionScope, LiveGit,
+    EnvViewModel, GitCardView, InstructionFileView, InstructionScope, LiveGit, Machine,
     MachinePath, SessionId, Workspace, head_label,
 };
-use partitur_process::ProcessEnv;
 
-use crate::app::Message;
+use crate::app::{Message, State};
 use crate::controls::usage_fill;
 use crate::ellipsis::{keep_end, keep_start};
 use crate::theme::Tokens;
@@ -79,11 +80,13 @@ const USAGE_BAR: &str = "context-usage";
 /// An interaction on the Env tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvMessage {
-    /// The user clicked an instruction file: it opens in the desktop's default application.
+    /// The user clicked an instruction file: it opens in the desktop's default application, or
+    /// with the session's `file_opener` when it is on a host.
     Open(MachinePath),
 }
 
-/// The Env tab for the selected `session`, whose environment is `model`, with the flow rail
+/// The Env tab for the selected `session`, whose environment is `model` and whose machine has
+/// the home folder `home`, with the flow rail
 /// under the breadcrumb when the session reports a workflow (its approve button enabled when
 /// `approvable`, its colours those of `tokens`, the token set of the active theme), and the
 /// banner that restores it under them when it is archived.
@@ -93,10 +96,10 @@ pub enum EnvMessage {
 pub fn view<'a>(
     session: &SessionId,
     model: &EnvViewModel,
+    home: Option<&MachinePath>,
     approvable: bool,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let home = home_path::home();
     let remark = [
         Text::new("·").size(theme::SMALL).style(style::dim).boxed(),
         Text::new("what shaped this session")
@@ -104,13 +107,9 @@ pub fn view<'a>(
             .style(style::muted)
             .boxed(),
     ];
-    let cards = column![side_by_side(
-        instructions(model),
-        backend(model, home.as_ref())
-    ),]
-    .spacing(CARD_GAP);
+    let cards = column![side_by_side(instructions(model), backend(model, home)),].spacing(CARD_GAP);
     let cards = match &model.git {
-        Some(card) => cards.push(git_card(card, &model.cwd, home.as_ref())),
+        Some(card) => cards.push(git_card(card, &model.cwd, home)),
         None => cards,
     }
     .push(context(model.usage));
@@ -132,13 +131,15 @@ pub fn view<'a>(
     .boxed()
 }
 
-/// Applies `message` to the Env tab and returns the follow-up work: a clicked file is
-/// handed to the desktop's launcher on a thread of its own (see [`link::open_file`], which takes
-/// the process environment `env` and whose system launcher ignores it), which opens it in
-/// its default application, and the error bar tells when the launcher cannot be started.
-pub fn update(env: &ProcessEnv, message: EnvMessage) -> Task<Message> {
+/// Applies `message` to the Env tab and returns the follow-up work: a clicked file is opened
+/// on a thread of its own, in its default application or, on a host, with the session's
+/// `file_opener` (see [`link::open_of`]), and the error bar tells when that cannot be started.
+pub(crate) fn update(state: &mut State, message: EnvMessage) -> Task<Message> {
     match message {
-        EnvMessage::Open(path) => link::open_file(FileOpener::System, path, None, env.clone()),
+        EnvMessage::Open(path) => match state.app.current_session() {
+            Some(session) => link::open_of(state, &session, path),
+            None => Task::none(),
+        },
     }
 }
 
@@ -292,8 +293,9 @@ fn brief_beginning(brief: &str) -> String {
 }
 
 /// The `Backend` card: the backend's id and command, the folder the session runs in with
-/// the `home` directory shortened, the model and the reasoning effort, then the line of the
-/// settings an approved proposal keeps pending until the session's turn ends, if any.
+/// the `home` directory shortened and ` on <host>` after it when it is on a host, the model and the
+/// reasoning effort, then the line of the settings an approved proposal keeps pending until the
+/// session's turn ends, if any.
 fn backend<'a>(model: &EnvViewModel, home: Option<&MachinePath>) -> Column<Element<'a, Message>> {
     let command: Element<'a, Message> = match &model.command {
         Some(command) => mono(keep_start(command, PATH_BUDGET))
@@ -302,6 +304,10 @@ fn backend<'a>(model: &EnvViewModel, home: Option<&MachinePath>) -> Column<Eleme
         None => prose("not configured").style(style::muted).boxed(),
     };
     let folder = keep_end(&home_path::abbreviated(&model.cwd, home), PATH_BUDGET);
+    let folder = match model.cwd.machine() {
+        Machine::Host(host) => format!("{folder} on {host}"),
+        Machine::Local => folder,
+    };
     let mut rows = column![
         field("backend", prose(model.backend.clone()).style(style::soft)),
         field("command", command),
@@ -502,7 +508,7 @@ mod tests {
     };
     use partitur_core::{
         App, BackendEvent, BackendSessionId, ConfigCategory, ConfigChoice, ConfigId, ConfigOption,
-        ConfigValueId, GlobalSettings, Head, Scope, StopReason, TranscriptRecord,
+        ConfigValueId, Folder, GlobalSettings, Head, Scope, StopReason, TranscriptRecord,
     };
     use tempfile::TempDir;
 
@@ -510,8 +516,8 @@ mod tests {
     use crate::app::{State, Tab, boot, update, view};
     use crate::projects_view::ProjectsMessage;
     use crate::test_support::{
-        feed, first_output, orchestrated, settle_files, state_on_removed_backend, temp_dir,
-        two_backends,
+        configure_pc, feed, first_output, orchestrated, session_on_host, settle_files,
+        state_on_removed_backend, temp_dir, two_backends,
     };
 
     /// A project folder with an `AGENTS.md` (holding `global`) and the repository `api` with
@@ -733,31 +739,43 @@ mod tests {
 
     #[test]
     fn env_open_returns_a_task_and_starts_nothing() {
-        let dir = temp_dir();
+        let dir = project_dir(b"global rules");
+        let mut state = repository_session(&dir);
         let path = dir.path().join("AGENTS.md");
-        let env = ProcessEnv::ready(Vec::new());
 
         // The opener starts only once the task runs, off the update loop.
-        let task = super::update(&env, EnvMessage::Open(at(path)));
+        let task = super::update(&mut state, EnvMessage::Open(at(path)));
 
         assert!(task.units() > 0);
+        assert_eq!(state.error, None);
     }
 
     #[test]
-    fn a_file_of_the_env_tab_opens_with_the_system() {
-        let env = ProcessEnv::ready(Vec::new());
+    fn a_hosts_file_of_the_env_tab_opens_with_the_hosts_opener() {
+        let (mut on, _) = session_on_host(Folder::MainCheckout);
+        let open = || EnvMessage::Open(at_host("pc", "/home/pc/partitur/AGENTS.md"));
 
-        // A file of another machine is refused before anything starts, which names the opener.
-        let task = super::update(&env, EnvMessage::Open(at_host("pc", "/w/AGENTS.md")));
+        assert_eq!(super::update(&mut on.state, open()).units(), 0);
+        let told = "set a file opener for pc in the settings, under Hosts, to open its files";
+        assert_eq!(on.state.error.as_deref(), Some(told));
 
-        assert_eq!(
-            first_output(task),
-            Message::Error(
-                "cannot open /w/AGENTS.md with the system's default handler: \
-                 /w/AGENTS.md is on pc, not on this computer"
-                    .into()
-            )
-        );
+        let opener = Some("partitur-no-such-opener");
+        configure_pc(&mut on.state.app, &on.links, opener);
+        let Message::Error(error) = first_output(super::update(&mut on.state, open())) else {
+            panic!("the opener does not exist");
+        };
+        let expected = "cannot open /home/pc/partitur/AGENTS.md with partitur-no-such-opener: ";
+        assert!(error.starts_with(expected), "{error}");
+    }
+
+    #[test]
+    fn the_folder_of_a_session_on_a_host_names_the_host() {
+        let (mut on, _) = session_on_host(Folder::MainCheckout);
+        on.state.tab = Tab::Env;
+
+        let folder = std::path::Path::new("~").join("partitur").join("api");
+        let mut ui = simulator(view(&on.state));
+        ui.find(format!("{} on pc", folder.display())).unwrap();
     }
 
     #[test]
@@ -828,8 +846,7 @@ mod tests {
     fn the_backend_card_names_the_backend_its_command_and_the_folder() {
         let dir = project_dir(b"global rules");
         let state = repository_session(&dir);
-        let home = home_path::home();
-        let folder = home_path::abbreviated(&at(dir.path().join("api")), home.as_ref());
+        let folder = home_path::abbreviated(&at(dir.path().join("api")), None);
 
         let mut ui = simulator(view(&state));
 
@@ -1207,6 +1224,7 @@ mod tests {
         let mut ui = simulator(crate::env_view::view(
             &state.app.current_session().unwrap(),
             &bare_model(),
+            None,
             false,
             theme::tokens_for(state.mode),
         ));

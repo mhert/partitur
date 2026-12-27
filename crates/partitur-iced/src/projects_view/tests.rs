@@ -284,10 +284,7 @@ fn an_open_project_lists_its_sessions() {
     let dir = project_dir();
     let (state, _backend, [first, second]) = state_with_project(&dir);
     let project = state.app.tree().projects[0].clone();
-    let folder = keep_end(
-        &home_path::abbreviated(&project.root, home_path::home().as_ref()),
-        PATH_BUDGET,
-    );
+    let folder = keep_end(&home_path::abbreviated(&project.root, None), PATH_BUDGET);
     let mut ui = simulator(view(&state));
 
     ui.find(project.name.as_str()).unwrap();
@@ -350,10 +347,7 @@ fn the_header_reads_name_repos_path_then_instruction_files() {
     fs::write(dir.path().join("CLAUDE.md"), "global").unwrap();
     let (state, _backend, _) = state_with_project(&dir);
     let project = state.app.tree().projects[0].clone();
-    let folder = keep_end(
-        &home_path::abbreviated(&project.root, home_path::home().as_ref()),
-        PATH_BUDGET,
-    );
+    let folder = keep_end(&home_path::abbreviated(&project.root, None), PATH_BUDGET);
 
     let mut ui = simulator(view(&state));
     let name = ui.find(project.name.as_str()).unwrap().bounds();

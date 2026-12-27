@@ -186,6 +186,8 @@ pub struct ProposalDraft {
     /// What each child can pick for its backend, model and effort, index-aligned with
     /// `split.children` like `prompts`, as the app answered after the last edit or change.
     pub(crate) settings: Vec<RowSettings>,
+    /// The home folder of the machine the children work on, which their paths are written from.
+    home: Option<MachinePath>,
 }
 
 /// Which children of a draft show the form that edits them instead of their row.
@@ -289,6 +291,7 @@ impl ProposalDraft {
             editing: Editing::default(),
             picks,
             settings: Vec::new(),
+            home: None,
         }
     }
 
@@ -303,9 +306,11 @@ impl ProposalDraft {
     }
 
     /// Keeps a picker for every child and each picker's list in step with the branches the
-    /// last check of its child offers, their worktrees written from `home` with `~`; what is
-    /// typed in a picker survives while its branches stay the same.
-    fn sync_picks(&mut self, home: Option<&MachinePath>) {
+    /// last check of its child offers, their worktrees written with `~` for the home folder of the
+    /// machine of `session`, which the draft is of, as `app` knows it now; what is typed in a
+    /// picker survives while its branches stay the same.
+    fn sync_picks(&mut self, app: &App, session: &SessionId) {
+        self.home = app.session_home(session).cloned();
         self.picks
             .resize_with(self.split.children.len(), ExistingPick::default);
         for (index, pick) in self.picks.iter_mut().enumerate() {
@@ -314,7 +319,7 @@ impl ProposalDraft {
                 .check_of(index)
                 .map(|check| check.existing_options.as_slice())
                 .unwrap_or_default();
-            pick.sync(options, home);
+            pick.sync(options, self.home.as_ref());
         }
     }
 }
@@ -334,7 +339,6 @@ impl ProposalDraft {
 pub(crate) fn sync_drafts(state: &mut State) {
     make_drafts(state);
     settings_proposal::make_drafts(state);
-    let home = state.home.as_ref();
     // What agents reported since may offer a suggestion a child could not use before.
     for ((session, id), draft) in &mut state.session.proposals {
         let before = draft.split.children.clone();
@@ -342,7 +346,7 @@ pub(crate) fn sync_drafts(state: &mut State) {
         if draft.split.children != before {
             // A draft that is no longer wanted goes with the next refresh of the checks.
             let _wanted = draft.split.check(&mut state.app, session, id, false);
-            draft.sync_picks(home);
+            draft.sync_picks(&state.app, session);
         }
     }
     settings_proposal::settle(state);
@@ -390,7 +394,7 @@ fn make_drafts(state: &mut State) {
         {
             // A draft made just now is for an undecided proposal of the current session.
             let _wanted = draft.split.check(&mut state.app, &session, &id, false);
-            draft.sync_picks(state.home.as_ref());
+            draft.sync_picks(&state.app, &session);
         }
     }
 }
@@ -419,10 +423,9 @@ fn start_of(
 /// that waited for git, or whose orchestrator is gone, is dropped.
 pub(crate) fn refresh_checks(state: &mut State) {
     let app = &mut state.app;
-    let home = state.home.as_ref();
     state.session.proposals.retain(|(session, id), draft| {
         let undecided = draft.split.check(app, session, id, false);
-        draft.sync_picks(home);
+        draft.sync_picks(app, session);
         undecided
     });
     // The sessions changed: a child's turn may have ended or its pending settings applied.
@@ -496,6 +499,7 @@ pub(crate) fn card<'a>(
                     pick: draft.picks.get(index),
                     settings,
                     proposer: &proposer,
+                    home: draft.home.as_ref(),
                 };
                 form(&edit, &name, child, &parts, !editing_all)
             } else {
@@ -1050,13 +1054,14 @@ impl Edit<'_> {
 }
 
 /// What the form of one child shows besides the child: the editor of its prompt, its
-/// existing-branch picker, what it can pick for its backend, model and effort, and the
-/// proposer its values are compared with.
+/// existing-branch picker, what it can pick for its backend, model and effort, the
+/// proposer its values are compared with and the home folder its paths are written from.
 struct Parts<'a, 'p> {
     editor: &'a text_editor::Content,
     pick: Option<&'a ExistingPick>,
     settings: Option<&'p RowSettings>,
     proposer: &'p Proposer<'p>,
+    home: Option<&'p MachinePath>,
 }
 
 /// The form of the child, as `edit` describes it, which works in the repository `name`: its
@@ -1121,7 +1126,7 @@ fn form<'a>(
         controls = controls.push(container(done).id(edit.widget("done")).boxed());
     }
     let settings = settings::rows(edit, child, parts.settings, parts.proposer);
-    let branch = branch_form(edit, &child.branch, pick, home_path::home().as_ref());
+    let branch = branch_form(edit, &child.branch, pick, parts.home);
     let line = row![
         container(repository_cell(name).font(theme::UI_MEDIUM))
             .width(REPOSITORY_WIDTH)
@@ -1579,7 +1584,7 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
             // The draft was found undecided on the current session above. The check keeps
             // the core's rows as they are now, so it fetches the model lists they need.
             let _wanted = draft.split.check(&mut state.app, &current, &id, changed);
-            draft.sync_picks(state.home.as_ref());
+            draft.sync_picks(&state.app, &current);
             draft.sync_settings(&state.app, &current);
             Task::none()
         }

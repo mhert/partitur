@@ -16,9 +16,12 @@
 //! A path is looked for in the folders its click offers, in order: the files port is asked
 //! which of those places hold something, and the first that does is opened; when none does,
 //! the last is, so the error names where the file was expected. A file is opened by its path,
-//! never by its text, so any name works with the system's handler. The openers run on this
-//! computer: a file on another machine is refused with a message, and this is the only place
-//! in the window that asks for a path on this computer.
+//! never by its text, so any name works with the system's handler.
+//!
+//! The openers run on this computer, and this is the only place in the window that asks a path
+//! for its text. A file on a host is opened by a configured command alone, which is given the
+//! path as the host knows it and knows how to reach it there. The system's handler would look for
+//! that path here, so it is refused.
 
 use std::error::Error;
 use std::io;
@@ -29,7 +32,8 @@ use std::thread;
 
 use iced::Task;
 use partitur_core::{
-    AppError, FileOpener, FilesQuery, LinkOpener, LinkTarget, Machine, MachinePath, classify,
+    App, AppError, FileOpener, FilesQuery, LinkOpener, LinkTarget, Machine, MachinePath, SessionId,
+    classify,
 };
 use partitur_process::{ProcessEnv, no_window};
 
@@ -109,12 +113,33 @@ pub fn open_file(
     })
 }
 
+/// Opens the file at `path`, which belongs to the `session`, in the background: one of this
+/// computer in the desktop's default application, and one on a host with the command
+/// [`App::file_opener`](partitur_core::App::file_opener) names. Without one the error bar says
+/// where to set it.
+pub(crate) fn open_of(state: &mut State, session: &SessionId, path: MachinePath) -> Task<Message> {
+    let opener = opener_of(&state.app, session, &path);
+    app::report(&mut state.error, opener).map_or_else(Task::none, |opener| {
+        open_file(opener, path, None, state.process_env.clone())
+    })
+}
+
+/// What [`open_of`] opens the file at `path` of `session` with.
+fn opener_of(app: &App, session: &SessionId, path: &MachinePath) -> Result<FileOpener, AppError> {
+    match path.machine() {
+        Machine::Local => Ok(FileOpener::System),
+        Machine::Host(_) => app.file_opener(session),
+    }
+}
+
 /// Starts `opener` on the file at `path` on a thread of its own, and resolves once the
-/// process is spawned, with why it could not be when it was not. The openers run on this
-/// computer, so a file on another machine is refused.
+/// process is spawned, with why it could not be when it was not. A configured command is given
+/// the path as its machine knows it; the system's handler opens this computer's files alone, so
+/// one on another machine is refused.
 #[expect(
     clippy::disallowed_methods,
-    reason = "the openers run here, so this is where a path must be on this computer"
+    reason = "a command is told a host's path as it is, and the system's handler needs one of this \
+              computer"
 )]
 async fn spawn_file(
     opener: FileOpener,
@@ -124,7 +149,11 @@ async fn spawn_file(
 ) -> Result<(), String> {
     let what = path.display().to_string();
     let shown = opener.to_string();
-    let launch = match path.on(&Machine::Local) {
+    let reached = match &opener {
+        FileOpener::System => &Machine::Local,
+        FileOpener::Command { .. } => path.machine(),
+    };
+    let launch = match path.on(reached) {
         Ok(path) => launch(&opener, path, line),
         Err(error) => return Err(not_opened(&what, &shown, &error)),
     };
@@ -208,13 +237,18 @@ fn start_command<'a>(
 /// web link with its `link_opener`, a file or folder with its `file_opener`. A relative path
 /// is looked for in each of `bases` in turn: the files port is asked which of them holds it,
 /// and [`resolved`] opens it when the port answers. A target that opens nothing, such as an
-/// anchor, does nothing. Without a current session or opener the error bar says why.
+/// anchor, does nothing. A leading `~` is the home folder of the session's machine. Without a
+/// current session or opener the error bar says why.
 pub fn open_clicked(state: &mut State, uri: &str, bases: &[MachinePath]) -> Task<Message> {
     let session = state
         .app
         .current_session()
         .ok_or(AppError::NoCurrentSession);
-    match classify(uri, state.home.as_ref()) {
+    let home = session
+        .as_ref()
+        .ok()
+        .and_then(|session| state.app.session_home(session));
+    match classify(uri, home) {
         LinkTarget::Anchor => Task::none(),
         #[expect(clippy::disallowed_methods, reason = "opens a web link")]
         LinkTarget::Web(link) => {
@@ -289,14 +323,18 @@ fn take(slot: &Mutex<Option<Child>>) -> Option<Child> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-    use partitur_core::testing::{at, at_host};
+    use partitur_core::Folder;
+    use partitur_core::testing::{MemoryStore, at, at_host};
     use std::time::{Duration, Instant};
 
     use futures::executor::block_on;
 
     use super::*;
+    use crate::test_support::{
+        answer_files, configure_pc, global_openers, plain_with, session_on_host,
+    };
 
     fn no_env() -> ProcessEnv {
         ProcessEnv::ready(Vec::new())
@@ -339,13 +377,18 @@ mod tests {
         setter.set(vec![("PARTITUR_LINK_TEST".into(), "from the shell".into())]);
         assert_eq!(spawned.join().unwrap(), Ok(()));
 
+        assert_eq!(content_of(&written), "from the shell");
+    }
+
+    /// What a program that was started writes to the file `written`, once it did.
+    fn content_of(written: &Path) -> String {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut content = String::new();
         while content.is_empty() && Instant::now() < deadline {
-            content = std::fs::read_to_string(&written).unwrap_or_default();
+            content = std::fs::read_to_string(written).unwrap_or_default();
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(content, "from the shell");
+        content
     }
 
     /// A program that exits at once, started.
@@ -431,32 +474,74 @@ mod tests {
 
         let result = block_on(spawn_file(opener, at(&existing), Some(7), no_env()));
         assert_eq!(result, Ok(()));
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut content = String::new();
-        while content.is_empty() && Instant::now() < deadline {
-            content = std::fs::read_to_string(&written).unwrap_or_default();
-            thread::sleep(Duration::from_millis(10));
-        }
-        assert_eq!(content, format!("{} 7", existing.display()));
+        assert_eq!(content_of(&written), format!("{} 7", existing.display()));
     }
 
     #[test]
-    fn a_file_on_another_machine_is_not_opened() {
+    fn a_file_on_a_host_opens_with_its_command() {
         let dir = tempfile::TempDir::new().unwrap();
         let written = dir.path().join("out");
-        let command = write_placeholders(&written);
-        let elsewhere = at_host("pc", "/w/a.rs");
+        let there = "/w/my notes/a.rs";
 
-        for opener in [command, FileOpener::System] {
-            let error = block_on(spawn_file(opener, elsewhere.clone(), None, no_env()));
-            let error = error.unwrap_err();
-            assert!(
-                error.ends_with(": /w/a.rs is on pc, not on this computer"),
-                "{error}"
-            );
-        }
-        assert!(!written.exists());
+        let opener = write_placeholders(&written);
+        let result = block_on(spawn_file(opener, at_host("pc", there), Some(7), no_env()));
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(content_of(&written), format!("{there} 7"));
+        // The spaces of the path part no arguments.
+        let opener = FileOpener::parse("code --remote ssh-remote+pc -g {path}:{line}").unwrap();
+        let Launch::Command { args, .. } = launch(&opener, Path::new(there), Some(7)) else {
+            panic!("a command is launched");
+        };
+        assert_eq!(args.last().unwrap(), "/w/my notes/a.rs:7");
+        assert_eq!(args.len(), 4);
+    }
+
+    #[test]
+    fn a_file_on_a_host_never_goes_to_the_system() {
+        let there = at_host("pc", "/w/a.rs");
+
+        let error = block_on(spawn_file(FileOpener::System, there, None, no_env()));
+
+        assert_eq!(
+            error.unwrap_err(),
+            "cannot open /w/a.rs with the system's default handler: \
+             /w/a.rs is on pc, not on this computer"
+        );
+    }
+
+    #[test]
+    fn a_file_a_tab_shows_opens_in_its_application_unless_it_is_on_a_host() {
+        let global = global_openers("laptop-opener", "laptop-opener");
+        let here = plain_with(MemoryStore::new(), global);
+        let opener = opener_of(&here.state.app, &here.session, &at("/w/AGENTS.md"));
+        assert_eq!(opener.unwrap(), FileOpener::System);
+
+        let (mut on, session) = session_on_host(Folder::MainCheckout);
+        configure_pc(&mut on.state.app, &on.links, Some("pc-opener"));
+        let opener = opener_of(&on.state.app, &session, &at_host("pc", "/w/AGENTS.md"));
+        assert_eq!(opener.unwrap(), FileOpener::parse("pc-opener").unwrap());
+    }
+
+    #[test]
+    fn a_tilde_in_an_answer_is_the_home_folder_of_the_sessions_machine() {
+        let (mut on, _) = session_on_host(Folder::MainCheckout);
+        configure_pc(
+            &mut on.state.app,
+            &on.links,
+            Some("partitur-no-such-opener"),
+        );
+        let bases = [at_host("pc", "/home/pc/partitur/api")];
+
+        assert_eq!(open_clicked(&mut on.state, "~/x.md", &bases).units(), 0);
+
+        let opened = answer_files(&mut on.state, &on.files);
+        let there = Path::new("/home/pc").join("x.md");
+        let expected = format!("cannot open {} with partitur-no-such", there.display());
+        assert!(
+            matches!(&opened[..], [Message::Error(error)] if error.starts_with(&expected)),
+            "{opened:?}"
+        );
     }
 
     #[cfg(unix)]

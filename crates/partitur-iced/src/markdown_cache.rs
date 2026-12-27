@@ -30,8 +30,10 @@ struct Session {
     checks: HashMap<PathBuf, Check>,
     /// The paths seen but not yet handed out by [`MarkdownCache::take_checks`].
     asks: Vec<PathBuf>,
-    /// Counts the existence answers recorded, so an answer linked before the latest one is
-    /// linked again.
+    /// The home folder of the session's machine, as it was last known.
+    home: Option<MachinePath>,
+    /// Counts the existence answers recorded and the home folders learned, so an answer linked
+    /// before the latest one is linked again.
     generation: u64,
 }
 
@@ -60,7 +62,8 @@ struct Parsed {
 
 impl MarkdownCache {
     /// Brings the session's answers up to date with `model`'s entries, `home` standing in
-    /// for a leading `~` in the paths they name.
+    /// for a leading `~` in the paths they name. The home folder of a host is known once it is
+    /// connected, which links the answers again, and is kept after the connection is lost.
     ///
     /// An answer is complete unless it is the last entry of a running session; of an
     /// incomplete one, the word or code span that reaches its end is held back until more
@@ -123,10 +126,15 @@ impl MarkdownCache {
     pub fn sync(&mut self, model: &SessionViewModel<'_>, home: Option<&MachinePath>) {
         let session = self.sessions.entry(model.id.clone()).or_default();
         session.cwd = Some(model.cwd.clone());
+        if home.is_some() && session.home.as_ref() != home {
+            session.home = home.cloned();
+            session.generation += 1;
+        }
         let Session {
             answers,
             checks,
             asks,
+            home,
             generation,
             ..
         } = session;
@@ -142,15 +150,20 @@ impl MarkdownCache {
                 continue;
             }
             parsed.seen = seen;
-            let linked = linkify(text, complete, home, &mut |path| match checks.get(path) {
-                Some(Check::Known(exists)) => Some(*exists),
-                Some(Check::Pending) => None,
-                None => {
-                    checks.insert(path.to_path_buf(), Check::Pending);
-                    asks.push(path.to_path_buf());
-                    None
-                }
-            });
+            let linked = linkify(
+                text,
+                complete,
+                home.as_ref(),
+                &mut |path| match checks.get(path) {
+                    Some(Check::Known(exists)) => Some(*exists),
+                    Some(Check::Pending) => None,
+                    None => {
+                        checks.insert(path.to_path_buf(), Check::Pending);
+                        asks.push(path.to_path_buf());
+                        None
+                    }
+                },
+            );
             parsed.catch_up(linked);
         }
     }
@@ -480,6 +493,32 @@ mod tests {
 
         assert!(link_targets(cache.items(&session, 0).unwrap()).is_empty());
         assert!(cache.take_checks().is_empty());
+    }
+
+    #[test]
+    fn an_answer_is_linked_again_once_the_home_folder_is_known() {
+        let session = SessionId::new();
+        let entries = [Entry::Agent("see ~/notes.md now".into())];
+        let mut cache = MarkdownCache::default();
+        cache.sync(&model(&session, &entries), None);
+        // Until then the `~` is a folder like any other.
+        assert_eq!(cache.take_checks()[0].1, PathBuf::from("~/notes.md"));
+
+        let home = at("/home/me");
+        cache.sync(&model(&session, &entries), Some(&home));
+
+        let asked = cache.take_checks();
+        assert_eq!(asked.len(), 1);
+        let path = asked[0].1.clone();
+        assert_eq!(path, PathBuf::from("/home/me").join("notes.md"));
+        cache.record(&session, path, true);
+        cache.sync(&model(&session, &entries), Some(&home));
+        let linked = cache.pushed_len(&session, 0);
+
+        // It stays linked while the machine is away.
+        cache.sync(&model(&session, &entries), None);
+        assert_eq!(cache.pushed_len(&session, 0), linked);
+        assert!(linked.unwrap() > "see ~/notes.md now".len());
     }
 
     #[test]

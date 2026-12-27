@@ -77,8 +77,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use partitur_core::{
-    Cleanup, Fold, HostId, HostState, HostView, MachinePath, OpeningNode, ProjectId, ProjectNode,
-    Scope, SessionId, SessionNode, Status, StepCell, TreeModel, age_label, day_month,
+    App, Cleanup, Fold, HostId, HostState, HostView, MachinePath, OpeningNode, ProjectId,
+    ProjectNode, Scope, SessionId, SessionNode, Status, StepCell, TreeModel, age_label, day_month,
 };
 
 use crate::app::{self, BareKey, Message, Neighbour, State, Tab, report};
@@ -328,18 +328,17 @@ pub enum ProjectsMessage {
 
 /// The Projects tab: every project of `tree` with its sessions and repositories, drawn with
 /// the cursor and the title field of `state` and each session's activity told as of `now`
-/// (seconds since the Unix epoch), over the status line. A folder is opened on this computer or on
-/// one of `hosts`.
+/// (seconds since the Unix epoch), over the status line. The hosts of `app` offer to open a folder
+/// on them, and paths are shortened by the home folder of their machine, which `app` knows.
 ///
 /// The element owns what it shows, so it does not borrow `tree`, which the caller builds
 /// afresh for every frame.
 pub fn view<'a>(
     tree: &TreeModel,
     state: &'a ProjectsState,
-    hosts: &[HostView],
+    app: &App,
     now: u64,
 ) -> Element<'a, Message> {
-    let home = home_path::home();
     let mut content = Column::<Element<'_, Message>>::new()
         .spacing(PROJECT_GAP)
         .width(Length::Fill.max(CONTENT_WIDTH));
@@ -351,12 +350,20 @@ pub fn view<'a>(
         );
     }
     for project in &tree.projects {
-        content = content.push(project_section(project, state, home.as_ref(), now));
+        content = content.push(project_section(
+            project,
+            state,
+            app.home_on(project.root.machine()),
+            now,
+        ));
     }
     for opening in &tree.opening {
-        content = content.push(opening_header(opening, home.as_ref()));
+        content = content.push(opening_header(
+            opening,
+            app.home_on(opening.folder.machine()),
+        ));
     }
-    content = content.push(open_folder_rows(hosts, state.machine));
+    content = content.push(open_folder_rows(&app.hosts(), state.machine));
     // The rows' backgrounds span the frame and every row pads its content by `BLEED`, so the
     // tree's text stands where the transcript's does.
     let centred = container(content)

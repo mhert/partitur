@@ -894,7 +894,7 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
         ui.find(widget(&id, part)).unwrap();
     }
     let worktree = fixture.check(&id, 0).worktree.unwrap();
-    let written = home_path::abbreviated(&worktree, home_path::home().as_ref());
+    let written = home_path::abbreviated(&worktree, None);
     assert_eq!(shown(&mut ui, &written), 1);
     assert_eq!(shown(&mut ui, "Fetch origin and start from origin/main"), 1);
     drop(ui);
@@ -1566,7 +1566,7 @@ fn a_child_switches_to_an_existing_branch() {
         "{}",
         worktree.display()
     );
-    let written = home_path::abbreviated(&worktree, home_path::home().as_ref());
+    let written = home_path::abbreviated(&worktree, None);
     assert_eq!(fixture.count(&written), 1);
 
     // The row names the existing branch.

@@ -1,19 +1,11 @@
-//! Folder paths as the interface writes them: with the user's home directory shortened to
+//! Folder paths as the interface writes them: with the user's home directory on the path's
+//! machine, which the app knows ([`App::home_on`](partitur_core::App::home_on)), shortened to
 //! `~`, the way a shell prompt shows them. The `~` is followed by the platform's separator,
 //! so a Windows path reads `~\AppData\Local` rather than mixing `/` and `\`.
 
 use std::path::{Display, MAIN_SEPARATOR, Path};
 
 use partitur_core::MachinePath;
-
-/// The user's home folder on this computer; `None` when it is not known.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the environment names this computer's home folder"
-)]
-pub(crate) fn home() -> Option<MachinePath> {
-    std::env::home_dir().map(MachinePath::local)
-}
 
 /// `path` as text, with the leading `home` directory replaced by `~`; a path outside
 /// `home` or on another machine than it, or any path while the home directory is unknown, is
@@ -41,9 +33,99 @@ fn shortened(rest: Option<Display<'_>>, whole: &Display<'_>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use partitur_core::testing::{at, at_host};
+    #![allow(clippy::unwrap_used)]
+
+    use partitur_core::testing::{at, at_host, open_project};
+    use partitur_core::{
+        BranchKind, Folder, ProposalId, ProposedChild, RepositoryId, Scope, TranscriptRecord,
+    };
 
     use super::*;
+    use crate::app::{Message, State, Tab, update, view};
+    use crate::projects_view::ProjectsMessage;
+    use crate::session_view::{ProposalMessage, SessionMessage};
+    use crate::test_support::{feed, on_host, session_on_host, settle_ports, simulator};
+
+    fn shows(state: &State, text: &str) -> bool {
+        simulator(view(state)).find(text.to_owned()).is_ok()
+    }
+
+    /// The path of `parts` below the home folder, as it is written.
+    fn below_home(parts: &[&str]) -> String {
+        let mut path = std::path::PathBuf::from("~");
+        path.extend(parts);
+        path.display().to_string()
+    }
+
+    #[test]
+    fn the_tree_shortens_a_path_by_the_home_of_its_machine() {
+        let mut on = on_host();
+        on.state
+            .app
+            .connect_host(&partitur_core::testing::host("pc"));
+        on.connect();
+        let roots = [
+            at("/home/me/shop"),
+            at_host("pc", "/home/pc/api"),
+            at_host("pc", "/home/me/web"),
+        ];
+        for root in roots {
+            on.files.add_folder(root.clone());
+            open_project(&mut on.state.app, &on.files, root).unwrap();
+        }
+        on.state.tab = Tab::Projects;
+
+        assert!(shows(&on.state, &below_home(&["shop"])));
+        assert!(shows(&on.state, &below_home(&["api"])));
+        assert!(shows(&on.state, "/home/me/web"));
+    }
+
+    #[test]
+    fn the_sheets_and_the_split_shorten_a_hosts_paths_by_its_home() {
+        let (mut on, session) = session_on_host(Folder::Worktree);
+        let worktree = |name: &str| below_home(&["partitur", "api-wt", "feat", name]);
+
+        let delete = Message::Projects(ProjectsMessage::Delete(session.clone()));
+        let _task = update(&mut on.state, delete);
+        let _task = settle_ports(&mut on.state, &on.git, &on.files);
+        let label = format!("Remove worktree {}", worktree("x"));
+        assert!(shows(&on.state, &label));
+        on.state.confirm = None;
+
+        let id = ProposalId::new();
+        let proposed = TranscriptRecord::ChildrenProposed {
+            id: id.clone(),
+            children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
+                repository: RepositoryId::try_from("api").unwrap(),
+                prompt: "Add the page".into(),
+                title: "Web page".into(),
+                title_source: partitur_core::TitleSource::Given,
+                base: None,
+            }],
+        };
+        feed(&mut on.state, &session, proposed);
+        for message in [
+            ProposalMessage::OpenRow(0),
+            ProposalMessage::SetFolder(0, Folder::Worktree),
+            ProposalMessage::SetKind(0, BranchKind::New),
+            ProposalMessage::EditBranch(0, "feat/y".into()),
+        ] {
+            let message = SessionMessage::Proposal(id.clone(), message);
+            let _task = update(&mut on.state, Message::Session(message));
+            let _task = settle_ports(&mut on.state, &on.git, &on.files);
+        }
+        assert!(shows(&on.state, &worktree("y")));
+
+        let project = on.state.app.tree().projects.first().unwrap().id.clone();
+        let api = Scope::Repository(RepositoryId::try_from("api").unwrap());
+        on.state.app.prepare_session(project, api).unwrap();
+        let _task = settle_ports(&mut on.state, &on.git, &on.files);
+        on.state.app.draft_folder(Folder::Worktree).unwrap();
+        on.state.app.draft_kind(BranchKind::New).unwrap();
+        on.state.app.draft_branch("feat/z".into()).unwrap();
+        assert!(shows(&on.state, &worktree("z")));
+    }
 
     #[test]
     fn a_path_under_the_home_directory_starts_with_a_tilde() {

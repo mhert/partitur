@@ -40,7 +40,7 @@ use iced::widget::Widget as _;
 use iced::widget::{Column, Id, Row, button, column, container, rich_text, row, span};
 use iced::widget::{space, text};
 use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
-use partitur_core::{App, Cleanup, CleanupView, SessionId, SessionSummary};
+use partitur_core::{App, Cleanup, CleanupView, MachinePath, SessionId, SessionSummary};
 
 use crate::app::{BareKey, Message, State, report};
 use crate::branch_controls::{CHECKBOX_SIZE, CHECKBOX_SPACING, fetch_checkbox};
@@ -313,13 +313,15 @@ pub(crate) fn press(state: &mut State, key: BareKey) -> Task<Message> {
     }
 }
 
-/// `page` with `sheet` over it, with its cleanup `lines` and the error of a failed action in
+/// `page` with `sheet` over it, with its cleanup `lines`, their paths under `home`, the home folder
+/// of the session's machine, written with `~`, and the error of a failed action in
 /// the sheet when there is one. The backdrop takes every click meant for the page; a click
 /// on it cancels.
 pub fn view<'a>(
     page: Element<'a, Message>,
     sheet: &ConfirmSheet,
     lines: &[CleanupView],
+    home: Option<&MachinePath>,
     error: Option<&str>,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
@@ -341,7 +343,7 @@ pub fn view<'a>(
         meaning,
     ]
     .spacing(GAP);
-    if let Some(cleanup) = cleanup(sheet, lines) {
+    if let Some(cleanup) = cleanup(sheet, lines, home) {
         content = content.push(cleanup);
     }
     if let Some(error) = error {
@@ -368,12 +370,16 @@ pub fn view<'a>(
 }
 
 /// The blocks of the cleanup `lines` of `sheet` with something to show, one under the
-/// other; `None` when none has.
-fn cleanup<'a>(sheet: &ConfirmSheet, lines: &[CleanupView]) -> Option<Element<'a, Message>> {
+/// other, paths under `home` written with `~`; `None` when none has.
+fn cleanup<'a>(
+    sheet: &ConfirmSheet,
+    lines: &[CleanupView],
+    home: Option<&MachinePath>,
+) -> Option<Element<'a, Message>> {
     let blocks: Vec<Element<'a, Message>> = lines
         .iter()
         .enumerate()
-        .filter_map(|(index, line)| cleanup_block(index, line, sheet.cleanup.get(index)))
+        .filter_map(|(index, line)| cleanup_block(index, line, sheet.cleanup.get(index), home))
         .collect();
     (!blocks.is_empty()).then(|| Column::from_vec(blocks).spacing(12).boxed())
 }
@@ -386,6 +392,7 @@ fn cleanup_block<'a>(
     index: usize,
     line: &CleanupView,
     boxes: Option<&Cleanup>,
+    home: Option<&MachinePath>,
 ) -> Option<Element<'a, Message>> {
     let heading = || {
         text(format!("{} · {}", line.repository, line.title))
@@ -408,11 +415,7 @@ fn cleanup_block<'a>(
     let removing = boxes.is_some_and(|boxes| boxes.remove_worktree);
     let mut block = column![heading()].spacing(6);
     if let Some(worktree) = &line.worktree {
-        let home = home_path::home();
-        let path = keep_end(
-            &home_path::abbreviated(&worktree.path, home.as_ref()),
-            PATH_BUDGET,
-        );
+        let path = keep_end(&home_path::abbreviated(&worktree.path, home), PATH_BUDGET);
         let blocked = in_use(&worktree.used_by);
         let on_toggle = blocked.is_none().then_some(move |checked| {
             Message::Confirm(ConfirmMessage::RemoveWorktree(index, checked))
@@ -1171,10 +1174,7 @@ mod tests {
         let mut ui = simulator(app_view(&fixture.state));
         assert!(ui.find("checking…").is_err());
         // The view cuts a long path, and a temp folder's length depends on the platform.
-        let path = keep_end(
-            &home_path::abbreviated(&at(&fixture.wt), home_path::home().as_ref()),
-            PATH_BUDGET,
-        );
+        let path = keep_end(&home_path::abbreviated(&at(&fixture.wt), None), PATH_BUDGET);
         ui.find(format!("Remove worktree {path}").as_str()).unwrap();
         ui.find("3 uncommitted files").unwrap();
         ui.find("Delete branch feat/x").unwrap();

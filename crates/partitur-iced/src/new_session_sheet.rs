@@ -284,7 +284,7 @@ pub(crate) fn sync(state: &mut State) {
         .draft()
         .map(|draft| draft.branch.existing_options)
         .unwrap_or_default();
-    state.existing_pick.sync(&options, state.home.as_ref());
+    state.existing_pick.sync(&options, state.app.draft_home());
 }
 
 /// Shows the session just created on the Session tab and returns the task that focuses its

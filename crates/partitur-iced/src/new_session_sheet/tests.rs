@@ -75,7 +75,10 @@ fn fixture_in(backends: (Vec<BackendInfo>, BackendId), repositories: &[&str]) ->
         Box::new(files.clone()),
         backends,
         default,
-        GlobalSettings::default(),
+        GlobalSettings {
+            home: Some(at("/home/me")),
+            ..GlobalSettings::default()
+        },
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
@@ -723,7 +726,7 @@ fn worktree_mode_shows_name_base_fetch_and_the_resolved_path() {
         .join("api-wt")
         .join("feat")
         .join("x");
-    let path = home_path::abbreviated(&at(&worktree), home_path::home().as_ref());
+    let path = home_path::abbreviated(&at(&worktree), None);
     let mut ui = simulator(app_view(&fixture.state));
     for label in [
         "name",
@@ -1471,10 +1474,7 @@ fn a_closed_sheet_ignores_its_messages() {
 /// Where the worktree of `feat/x` sits in [`existing_fixture`]: under the home folder, so the
 /// box writes it with `~`.
 fn existing_worktree() -> PathBuf {
-    std::env::home_dir()
-        .unwrap()
-        .join("partitur-wt")
-        .join("feat-x")
+    PathBuf::from("/home/me").join("partitur-wt").join("feat-x")
 }
 
 /// A fixture whose repository `api` has `main` checked out, `dev` besides, and `feat/x`
@@ -1545,7 +1545,7 @@ fn picking_worktree_then_existing_shows_the_picker() {
         .labels()
         .map(ToString::to_string)
         .collect();
-    let folder = home_path::abbreviated(&at(existing_worktree()), home_path::home().as_ref());
+    let folder = home_path::abbreviated(&at(existing_worktree()), Some(&at("/home/me")));
     assert_eq!(
         labels,
         [
@@ -1691,7 +1691,7 @@ fn picking_an_existing_branch_with_a_worktree_shows_its_folder() {
         send(&mut fixture.state, message);
     }
 
-    let folder = home_path::abbreviated(&at(existing_worktree()), home_path::home().as_ref());
+    let folder = home_path::abbreviated(&at(existing_worktree()), Some(&at("/home/me")));
     assert!(folder.starts_with('~'), "{folder}");
     let mut ui = simulator(app_view(&fixture.state));
     assert_eq!(shown(&mut ui, "worktree at"), 1);
@@ -1804,7 +1804,7 @@ fn review_row_shows_the_shared_checkout_note() {
     let folder = api(&fixture);
     let note = format!(
         "shares {} with other sessions: their commits and edits count too",
-        home_path::abbreviated(&at(&folder), home_path::home().as_ref())
+        home_path::abbreviated(&at(&folder), None)
     );
     assert_eq!(count(&fixture.state, &note), 1);
 

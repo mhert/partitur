@@ -30,8 +30,8 @@ use std::collections::HashMap;
 use iced::Task;
 use iced::widget::markdown;
 use partitur_core::{
-    FileOpener, FilesAnswer, FilesAnswers, FilesError, FilesQuery, MachinePath, ReportedDoc,
-    SessionId, SessionViewModel, WorkflowView, linkify,
+    FilesAnswer, FilesAnswers, FilesError, FilesQuery, MachinePath, ReportedDoc, SessionId,
+    SessionViewModel, WorkflowView, linkify,
 };
 
 use crate::app::{self, Message, State, Tab};
@@ -330,7 +330,7 @@ pub(crate) fn sync(state: &mut State) {
                 bases: document_bases(&path, &model.cwd),
                 path,
                 rev: reported.rev,
-                home: state.home.clone(),
+                home: state.app.session_home(&model.id).cloned(),
             });
         }
     }
@@ -516,23 +516,25 @@ fn refresh(state: &mut State) -> Task<Message> {
         bases: document_bases(&path, &model.cwd),
         path,
         rev: reported.rev,
-        home: state.home.clone(),
+        home: state.app.session_home(&model.id).cloned(),
     };
     let query = FilesQuery::Read(reading.path.clone());
     lookups::ask(state, vec![query], Lookup::Document(reading));
     Task::none()
 }
 
-/// Opens the document the current session's gate offers with the desktop's opener, in the
-/// background; nothing happens without such a document.
+/// Opens the document the current session's gate offers with the desktop's opener, or with the
+/// session's `file_opener` when it is on a host, in the background; nothing happens without such
+/// a document.
 fn open_in_editor(state: &mut State) -> Task<Message> {
-    let path = state.app.session_view().and_then(|model| {
+    let doc = state.app.session_view().and_then(|model| {
         let workflow = model.workflow.as_ref()?;
         let doc = workflow.gate.as_ref()?.doc.as_deref()?;
-        Some(absolute(&model, workflow.document(doc)?.reported.as_ref()?))
+        let path = absolute(&model, workflow.document(doc)?.reported.as_ref()?);
+        Some((model.id, path))
     });
-    path.map_or_else(Task::none, |path| {
-        link::open_file(FileOpener::System, path, None, state.process_env.clone())
+    doc.map_or_else(Task::none, |(session, path)| {
+        link::open_of(state, &session, path)
     })
 }
 
@@ -639,8 +641,8 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, update as apply, view};
     use crate::test_support::{
-        Orchestrated, Plain, answer_files, composer_of, deliver_tool, end_turn, feed, first_output,
-        orchestrated, plain, plain_on_another_machine, read_message, shown_composer,
+        Orchestrated, Plain, answer_files, composer_of, configure_pc, deliver_tool, end_turn, feed,
+        first_output, orchestrated, plain, plain_on_another_machine, read_message, shown_composer,
     };
     use iced::widget::text_editor;
 
@@ -1617,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    fn the_gates_document_opens_with_the_system() {
+    fn a_hosts_document_opens_with_the_hosts_opener() {
         let mut fixture = plain_on_another_machine();
         let session = fixture.session.clone();
         request_plan(&mut fixture.state, &session);
@@ -1630,17 +1632,20 @@ mod tests {
             .join("plans/p.md");
         let path = path.display();
 
-        // A document of another machine is refused before anything starts, which names the
-        // opener.
         let task = update(&mut fixture.state, FlowMessage::OpenInEditor);
+        assert_eq!(task.units(), 0);
+        let told = "set a file opener for pc in the settings, under Hosts, to open its files";
+        assert_eq!(fixture.state.error.as_deref(), Some(told));
 
-        assert_eq!(
-            first_output(task),
-            Message::Error(format!(
-                "cannot open {path} with the system's default handler: \
-                 {path} is on pc, not on this computer"
-            ))
-        );
+        let links = partitur_core::testing::RecordingHostLinks::new();
+        let opener = Some("partitur-no-such-opener");
+        configure_pc(&mut fixture.state.app, &links, opener);
+        let task = update(&mut fixture.state, FlowMessage::OpenInEditor);
+        let Message::Error(error) = first_output(task) else {
+            panic!("the opener does not exist");
+        };
+        let expected = format!("cannot open {path} with partitur-no-such-opener: ");
+        assert!(error.starts_with(&expected), "{error}");
     }
 
     #[test]
