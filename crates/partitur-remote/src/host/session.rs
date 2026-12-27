@@ -1,5 +1,5 @@
-//! The host's side of one session: which command of the laptop goes to which method of the
-//! backend, what is reported back, and the tool calls that wait for the laptop.
+//! The host's side of one session: which command of the client goes to which method of the
+//! backend, what is reported back, and the tool calls that wait for the client.
 //!
 //! Nothing here touches the connection. What is reported goes into a channel, from which the
 //! session's stream is written, and stays in the order it was reported in.
@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::message::{CallId, SessionCommand, SessionReport};
 
-/// The calls of one session that wait for the laptop.
+/// The calls of one session that wait for the client.
 #[derive(Debug, Default)]
 struct Calls {
     /// The id the next call gets.
@@ -56,7 +56,7 @@ impl Calls {
     }
 }
 
-/// A session the laptop opened a stream for. It lasts as long as the connection, also over a
+/// A session the client opened a stream for. It lasts as long as the connection, also over a
 /// close and a new open of the session.
 #[derive(Debug)]
 pub(super) struct HostedSession {
@@ -75,12 +75,12 @@ impl HostedSession {
         }
     }
 
-    /// Tells the laptop what the session's backend reported.
+    /// Tells the client what the session's backend reported.
     pub(super) fn event(&self, event: BackendEvent) {
         self.report(SessionReport::Event(event));
     }
 
-    /// Asks the laptop for the answer to `call`.
+    /// Asks the client for the answer to `call`.
     pub(super) fn call(&mut self, call: ToolCall) {
         let id = self.calls.add(call.reply);
         self.report(SessionReport::Call {
@@ -89,12 +89,12 @@ impl HostedSession {
         });
     }
 
-    /// Whether a call waits for the laptop's answer.
+    /// Whether a call waits for the client's answer.
     pub(super) fn waits(&self) -> bool {
         self.calls.any()
     }
 
-    /// Tells the laptop which calls nobody waits for any more.
+    /// Tells the client which calls nobody waits for any more.
     pub(super) fn report_abandoned(&mut self) {
         for call in self.calls.abandoned() {
             self.report(SessionReport::Abandoned { call });
@@ -138,7 +138,7 @@ impl HostedSession {
             }
             SessionCommand::Answer { call, answer } => {
                 let waited = self.calls.answer(call, answer);
-                tracing::debug!(session = %id, waited, "the laptop answered a call");
+                tracing::debug!(session = %id, waited, "the client answered a call");
                 return;
             }
         };

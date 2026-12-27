@@ -128,7 +128,7 @@ mod tests {
                 frame_type: None,
                 reason: Vec::new().into(),
             });
-            Ended::gone(error, &"pc".parse().unwrap())
+            Ended::gone(error, &"host".parse().unwrap())
         };
 
         let refused = closed(ACCESS_DENIED);

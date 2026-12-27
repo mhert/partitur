@@ -676,14 +676,14 @@ pub(crate) fn plain_in(repositories: &[&str]) -> Plain {
     )
 }
 
-/// A [`plain`] session whose project is on the host `pc`, which is connected and offers the same
+/// A [`plain`] session whose project is on the host `host`, which is connected and offers the same
 /// backends as this computer.
 pub(crate) fn plain_on_another_machine() -> Plain {
     plain_of(
         MemoryStore::new(),
         GlobalSettings::default(),
         &[],
-        |folder| at_host("pc", folder),
+        |folder| at_host("host", folder),
     )
 }
 
@@ -730,7 +730,7 @@ fn plain_of(
         let links = RecordingHostLinks::new();
         let config = HostConfig {
             host: host.clone(),
-            address: "pc.test".parse().unwrap(),
+            address: "host.test".parse().unwrap(),
             file_opener: None,
         };
         state.app.set_hosts(Box::new(links.clone()), vec![config]);
@@ -753,19 +753,19 @@ fn plain_of(
     }
 }
 
-/// Has the configuration name the host `pc` alone, connected through `links`, whose files open
+/// Has the configuration name the host `host` alone, connected through `links`, whose files open
 /// with the command `opener`.
-pub(crate) fn configure_pc(app: &mut App, links: &RecordingHostLinks, opener: Option<&str>) {
+pub(crate) fn configure_host(app: &mut App, links: &RecordingHostLinks, opener: Option<&str>) {
     let config = HostConfig {
-        host: host("pc"),
-        address: "pc.test".parse().unwrap(),
+        host: host("host"),
+        address: "host.test".parse().unwrap(),
         file_opener: opener.map(|command| FileOpener::parse(command).unwrap()),
     };
     app.set_hosts(Box::new(links.clone()), vec![config]);
 }
 
-/// A window without projects over a files fake in memory, whose configuration names the host `pc`.
-/// This computer's home folder is `/home/me` and its own openers are named `laptop-opener`.
+/// A window without projects over a files fake in memory, whose configuration names the host `host`.
+/// This computer's home folder is `/home/me` and its own openers are named `client-opener`.
 pub(crate) struct OnHost {
     pub(crate) state: State,
     pub(crate) store: MemoryStore,
@@ -791,14 +791,14 @@ pub(crate) fn on_host() -> OnHost {
         default,
         GlobalSettings {
             home: Some(at("/home/me")),
-            ..global_openers("laptop-opener", "laptop-opener")
+            ..global_openers("client-opener", "client-opener")
         },
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
     let mut state = booted(app);
     let links = RecordingHostLinks::new();
-    configure_pc(&mut state.app, &links, None);
+    configure_host(&mut state.app, &links, None);
     OnHost {
         state,
         store,
@@ -813,7 +813,7 @@ pub(crate) fn on_host() -> OnHost {
 /// the Session tab.
 pub(crate) fn session_on_host(folder: Folder) -> (OnHost, SessionId) {
     let mut on = on_host();
-    on.state.app.connect_host(&host("pc"));
+    on.state.app.connect_host(&host("host"));
     on.connect();
     let session = on.add_session(folder);
     (on, session)
@@ -824,7 +824,7 @@ impl OnHost {
     /// of its repository `api`: reviewed at its end in the main checkout, on the new branch
     /// `feat/x` in a worktree. Its first turn, for the prompt `Fix login`, has ended with `Done.`.
     pub(crate) fn add_session(&mut self, folder: Folder) -> SessionId {
-        let root = at_host("pc", "/home/pc/partitur");
+        let root = at_host("host", "/home/host/partitur");
         let api = root.join("api");
         self.files.add_folder(api.join(".git"));
         self.git
@@ -859,9 +859,9 @@ impl OnHost {
         assert_eq!(self.state.error, None);
         session
     }
-    /// The host answers the connection that was asked for last, with the home folder `/home/pc`.
+    /// The host answers the connection that was asked for last, with the home folder `/home/host`.
     pub(crate) fn connect(&mut self) {
-        self.connect_with_home(Some(at_host("pc", "/home/pc")));
+        self.connect_with_home(Some(at_host("host", "/home/host")));
     }
 
     /// The host answers the connection that was asked for last.
@@ -873,14 +873,14 @@ impl OnHost {
             backends: self.state.app.backends().to_vec(),
             default: self.state.app.default_backend().clone(),
         };
-        let host = host("pc");
+        let host = host("host");
         let link = self.links.link(&host).unwrap();
         self.hear(HostEvent::Connected { host, link, facts });
     }
 
     /// The connection to the host is lost because of `reason`.
     pub(crate) fn lose(&mut self, reason: &str) {
-        let host = host("pc");
+        let host = host("host");
         let link = self.links.link(&host).unwrap();
         let reason = reason.to_owned();
         self.hear(HostEvent::Lost { host, link, reason });

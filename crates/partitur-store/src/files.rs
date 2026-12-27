@@ -454,7 +454,7 @@ mod tests {
         let in_two =
             |source: &Path| match answers(vec![FilesQuery::ReadImage(at(source))]).remove(0) {
                 Ok(FilesAnswer::ImageRead(bytes)) => answers(vec![FilesQuery::StoreImage {
-                    source: at_host("pc", source),
+                    source: at_host("host", source),
                     dir: two.clone(),
                     picture: bytes,
                 }])
@@ -478,7 +478,7 @@ mod tests {
     fn a_stored_picture_is_checked_again() {
         let tmp = tempfile::tempdir().unwrap();
         let kept = tmp.path().join("kept");
-        let source = at_host("pc", "/w/shot.png");
+        let source = at_host("host", "/w/shot.png");
         let store = |bytes: Vec<u8>| FilesQuery::StoreImage {
             source: source.clone(),
             dir: kept.clone(),
@@ -511,8 +511,8 @@ mod tests {
         let file = tmp.path().join("shot.png");
         image::RgbImage::new(4, 2).save(&file).unwrap();
         let kept = tmp.path().join("kept");
-        let folder = at_host("pc", tmp.path());
-        let picture = at_host("pc", &file);
+        let folder = at_host("host", tmp.path());
+        let picture = at_host("host", &file);
         let refused = |path: &MachinePath| {
             Err(FilesError::WrongMachine(
                 path.on(&Machine::Local).unwrap_err(),

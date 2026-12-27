@@ -279,10 +279,10 @@ fn an_answer_to_no_opening_changes_nothing() {
     assert_eq!(ids.files(FilesOwner::Lookups), FilesRequestId(2));
 }
 
-/// A project found in the empty folder `root` of the host `pc`.
-fn on_the_pc(root: &str) -> Project {
+/// A project found in the empty folder `root` of the host `host`.
+fn on_the_host(root: &str) -> Project {
     discover_project(&ProjectListing {
-        root: at_host("pc", root),
+        root: at_host("host", root),
         ..listing(root)
     })
 }
@@ -290,7 +290,7 @@ fn on_the_pc(root: &str) -> Project {
 #[test]
 fn opening_resolves_only_the_projects_of_the_same_machine() {
     let mut openings = Openings::default();
-    let projects = [project("/a"), on_the_pc("/b")];
+    let projects = [project("/a"), on_the_host("/b")];
 
     let ask = openings.open(&at("/c"), &projects, &mut Ids::new());
 
@@ -307,7 +307,7 @@ fn opening_resolves_only_the_projects_of_the_same_machine() {
 fn a_project_of_another_machine_is_not_found_again() {
     let mut openings = Openings::default();
     let mut ids = Ids::new();
-    let projects = [on_the_pc("/w")];
+    let projects = [on_the_host("/w")];
     openings.open(&at("/w"), &projects, &mut ids);
 
     let effects = openings
@@ -329,7 +329,7 @@ fn a_project_of_another_machine_is_not_found_again() {
 fn the_right_project_is_found_behind_one_of_another_machine() {
     let mut openings = Openings::default();
     let mut ids = Ids::new();
-    let projects = [on_the_pc("/x"), project("/link")];
+    let projects = [on_the_host("/x"), project("/link")];
     openings.open(&at("/w"), &projects, &mut ids);
 
     let effects = openings.answered(

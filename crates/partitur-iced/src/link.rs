@@ -333,7 +333,7 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        answer_files, configure_pc, global_openers, plain_with, session_on_host,
+        answer_files, configure_host, global_openers, plain_with, session_on_host,
     };
 
     fn no_env() -> ProcessEnv {
@@ -484,12 +484,17 @@ mod tests {
         let there = "/w/my notes/a.rs";
 
         let opener = write_placeholders(&written);
-        let result = block_on(spawn_file(opener, at_host("pc", there), Some(7), no_env()));
+        let result = block_on(spawn_file(
+            opener,
+            at_host("host", there),
+            Some(7),
+            no_env(),
+        ));
 
         assert_eq!(result, Ok(()));
         assert_eq!(content_of(&written), format!("{there} 7"));
         // The spaces of the path part no arguments.
-        let opener = FileOpener::parse("code --remote ssh-remote+pc -g {path}:{line}").unwrap();
+        let opener = FileOpener::parse("code --remote ssh-remote+host -g {path}:{line}").unwrap();
         let Launch::Command { args, .. } = launch(&opener, Path::new(there), Some(7)) else {
             panic!("a command is launched");
         };
@@ -499,44 +504,44 @@ mod tests {
 
     #[test]
     fn a_file_on_a_host_never_goes_to_the_system() {
-        let there = at_host("pc", "/w/a.rs");
+        let there = at_host("host", "/w/a.rs");
 
         let error = block_on(spawn_file(FileOpener::System, there, None, no_env()));
 
         assert_eq!(
             error.unwrap_err(),
             "cannot open /w/a.rs with the system's default handler: \
-             /w/a.rs is on pc, not on this computer"
+             /w/a.rs is on host, not on this computer"
         );
     }
 
     #[test]
     fn a_file_a_tab_shows_opens_in_its_application_unless_it_is_on_a_host() {
-        let global = global_openers("laptop-opener", "laptop-opener");
+        let global = global_openers("client-opener", "client-opener");
         let here = plain_with(MemoryStore::new(), global);
         let opener = opener_of(&here.state.app, &here.session, &at("/w/AGENTS.md"));
         assert_eq!(opener.unwrap(), FileOpener::System);
 
         let (mut on, session) = session_on_host(Folder::MainCheckout);
-        configure_pc(&mut on.state.app, &on.links, Some("pc-opener"));
-        let opener = opener_of(&on.state.app, &session, &at_host("pc", "/w/AGENTS.md"));
-        assert_eq!(opener.unwrap(), FileOpener::parse("pc-opener").unwrap());
+        configure_host(&mut on.state.app, &on.links, Some("host-opener"));
+        let opener = opener_of(&on.state.app, &session, &at_host("host", "/w/AGENTS.md"));
+        assert_eq!(opener.unwrap(), FileOpener::parse("host-opener").unwrap());
     }
 
     #[test]
     fn a_tilde_in_an_answer_is_the_home_folder_of_the_sessions_machine() {
         let (mut on, _) = session_on_host(Folder::MainCheckout);
-        configure_pc(
+        configure_host(
             &mut on.state.app,
             &on.links,
             Some("partitur-no-such-opener"),
         );
-        let bases = [at_host("pc", "/home/pc/partitur/api")];
+        let bases = [at_host("host", "/home/host/partitur/api")];
 
         assert_eq!(open_clicked(&mut on.state, "~/x.md", &bases).units(), 0);
 
         let opened = answer_files(&mut on.state, &on.files);
-        let there = Path::new("/home/pc").join("x.md");
+        let there = Path::new("/home/host").join("x.md");
         let expected = format!("cannot open {} with partitur-no-such", there.display());
         assert!(
             matches!(&opened[..], [Message::Error(error)] if error.starts_with(&expected)),

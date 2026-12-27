@@ -345,7 +345,7 @@ fn every_query_is_answered_even_after_one_fails() {
 fn another_machines_path_is_refused() {
     let mut fixture = fixture();
     let api = fixture.api.clone();
-    let elsewhere = at_host("pc", &api);
+    let elsewhere = at_host("host", &api);
 
     let answers = ask(
         &fixture.cli,
@@ -368,7 +368,7 @@ fn another_machines_path_is_refused() {
 fn steps_that_name_another_machine_change_nothing() {
     let mut fixture = fixture();
     let api = fixture.api.clone();
-    let elsewhere = at_host("pc", fixture.root.join("wt-x"));
+    let elsewhere = at_host("host", fixture.root.join("wt-x"));
 
     let ran = fixture.apply(vec![
         create_branch(&api, "early"),

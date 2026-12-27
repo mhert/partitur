@@ -1,4 +1,4 @@
-//! The laptop's side: it uses another machine, a host, through the same ports as this computer.
+//! The client's side: it uses another machine, a host, through the same ports as this computer.
 //!
 //! [`RemoteHost`] connects to one host on a thread of its own and turns each command of the
 //! [`Backend`], [`Git`] and [`Files`] ports into a message for that thread to send. What the host
@@ -41,7 +41,7 @@ use tokio::time::Instant;
 
 use crate::address::{Dialer, Resolver, system_resolver};
 use crate::answer::{files_failed, files_refused};
-use crate::endpoint::{ConnectError, client_tls, laptop_config};
+use crate::endpoint::{ConnectError, client_config, host_tls};
 use crate::identity::{Certificate, Identity};
 use crate::message::{OpeningId, SessionCommand, ToHost};
 use connection::Connector;
@@ -168,7 +168,7 @@ impl RemoteHost {
             .enable_all()
             .build()
             .map_err(ConnectError::Runtime)?;
-        let config = laptop_config(client_tls(&certificate, &identity)?)?;
+        let config = client_config(host_tls(&certificate, &identity)?)?;
         let deadline = Instant::now() + limit;
         let dialer = Dialer::new(address.clone(), resolver, config, deadline);
         let (orders, given) = mpsc::unbounded_channel();

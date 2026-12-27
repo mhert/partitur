@@ -602,7 +602,7 @@ fn a_session_on_a_host_that_is_not_connected_takes_no_prompt_attached_or_not() {
         let refusal = prompt_refusal(
             &session(true),
             attached,
-            || Err(NotConnected(crate::testing::host("pc"))),
+            || Err(NotConnected(crate::testing::host("host"))),
             |_| panic!("not asked"),
             || panic!("not asked"),
         );

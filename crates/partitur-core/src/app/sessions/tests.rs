@@ -1060,15 +1060,15 @@ fn a_session_runs_on_the_machine_its_projects_root_is_on() {
     let (here, there) = (plain(&local, "here"), plain(&remote, "there"));
     let mut sessions = holding(&[here.clone(), there.clone()]);
     sessions.load_projects(vec![local.clone(), remote.clone()]);
-    let pc = remote.root.machine();
+    let the_host = remote.root.machine();
 
     assert_eq!(sessions.machine_of(&local.id), &Machine::Local);
-    assert_eq!(sessions.machine_of(&remote.id), pc);
+    assert_eq!(sessions.machine_of(&remote.id), the_host);
     assert_eq!(sessions.machine_of_session(&here.id), &Machine::Local);
-    assert_eq!(sessions.machine_of_session(&there.id), pc);
+    assert_eq!(sessions.machine_of_session(&there.id), the_host);
 
     sessions.update_project(&remote.id, |closed| closed.closed = true);
-    assert_eq!(sessions.machine_of(&remote.id), pc);
+    assert_eq!(sessions.machine_of(&remote.id), the_host);
 }
 
 #[test]

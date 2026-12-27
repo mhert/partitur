@@ -26,11 +26,11 @@ use partitur_core::{
     TypedCode, Version,
 };
 
+use crate::client::{HostAddress, RemoteHost, Sinks};
 use crate::code::PairingCode;
 use crate::endpoint::ConnectError;
 use crate::identity::Certificate;
 use crate::known_hosts::KnownHosts;
-use crate::laptop::{HostAddress, RemoteHost, Sinks};
 use crate::pairing::{PairError, pair};
 use crate::reason::reason;
 
@@ -228,7 +228,7 @@ impl Worker {
         let code: PairingCode = code.as_str().parse().map_err(|error| reason(&error))?;
         let identity = self.with.known.identity();
         let identity = identity.map_err(|error| reason(&error))?;
-        let name = self.with.known.laptop();
+        let name = self.with.known.client();
         let orders = self.orders.clone();
         let work = move || {
             let paired = pair(&address, &identity, &code, &name);

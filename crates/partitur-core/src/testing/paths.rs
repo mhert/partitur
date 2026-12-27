@@ -91,6 +91,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "WrongMachine")]
     fn a_path_on_another_machine_is_not_on_this_disk() {
-        on_disk(&at_host("pc", "/w/a"));
+        on_disk(&at_host("host", "/w/a"));
     }
 }

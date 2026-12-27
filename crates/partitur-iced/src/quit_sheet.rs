@@ -153,7 +153,7 @@ mod tests {
     use crate::chrome::WindowAction;
     use crate::test_support::{OnHost, end_turn, plain, session_on_host, simulator};
 
-    const ONE: &str = "1 session on pc is still running. Quitting ends its agent.";
+    const ONE: &str = "1 session on host is still running. Quitting ends its agent.";
 
     /// Whether `task` ends the program.
     fn ends(task: Task<Message>) -> bool {
@@ -179,7 +179,7 @@ mod tests {
         ui.into_messages().collect()
     }
 
-    /// A window whose session on `pc` is in a turn.
+    /// A window whose session on `host` is in a turn.
     fn running() -> OnHost {
         let (mut on, _) = session_on_host(Folder::MainCheckout);
         on.state.app.submit_prompt("Go on").unwrap();
@@ -207,11 +207,11 @@ mod tests {
     #[test]
     fn each_host_has_a_line_of_its_own() {
         let page = || iced::widget::space().boxed();
-        let mut ui = simulator(super::view(page(), &[(host("nas"), 1), (host("pc"), 3)]));
+        let mut ui = simulator(super::view(page(), &[(host("nas"), 1), (host("host"), 3)]));
 
         ui.find("1 session on nas is still running. Quitting ends its agent.")
             .unwrap();
-        ui.find("3 sessions on pc are still running. Quitting ends their agents.")
+        ui.find("3 sessions on host are still running. Quitting ends their agents.")
             .unwrap();
     }
 

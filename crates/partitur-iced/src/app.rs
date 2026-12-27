@@ -1722,23 +1722,23 @@ mod tests {
     fn a_host_event_reaches_the_app() {
         let mut plain = plain();
         let links = partitur_core::testing::RecordingHostLinks::new();
-        let pc = partitur_core::testing::host("pc");
+        let the_host = partitur_core::testing::host("host");
         let config = partitur_core::HostConfig {
-            host: pc.clone(),
-            address: "pc.test".parse().unwrap(),
+            host: the_host.clone(),
+            address: "host.test".parse().unwrap(),
             file_opener: None,
         };
         let app = &mut plain.state.app;
         app.set_hosts(Box::new(links.clone()), vec![config]);
-        app.connect_host(&pc);
+        app.connect_host(&the_host);
         assert_eq!(app.hosts()[0].state, partitur_core::HostState::Connecting);
 
-        let reason = "pc does not answer".to_owned();
+        let reason = "host does not answer".to_owned();
         apply(
             &mut plain.state,
             [Message::Host(Box::new(HostEvent::Lost {
-                link: links.link(&pc).unwrap(),
-                host: pc,
+                link: links.link(&the_host).unwrap(),
+                host: the_host,
                 reason: reason.clone(),
             }))],
         );
@@ -1786,20 +1786,22 @@ mod tests {
         };
         apply(&mut state, [Message::Config(Box::new(read))]);
         state.app.add_host();
-        state.app.edit_host(0, HostPart::Name, "pc".into());
-        state.app.edit_host(0, HostPart::Address, "pc.test".into());
+        state.app.edit_host(0, HostPart::Name, "host".into());
+        state
+            .app
+            .edit_host(0, HostPart::Address, "host.test".into());
         let code = partitur_core::TypedCode::new("ABCD-EFGH");
         state.app.type_host_code(0, code);
         state.app.pair_host(0);
         state.app.close_settings();
 
         let failed = HostEvent::PairingFailed {
-            host: host("pc"),
+            host: host("host"),
             reason: "the code is wrong".into(),
         };
         apply(&mut state, [Message::Host(Box::new(failed))]);
 
-        let told = "pc was not paired: the code is wrong";
+        let told = "host was not paired: the code is wrong";
         assert_eq!(state.error.as_deref(), Some(told));
     }
 

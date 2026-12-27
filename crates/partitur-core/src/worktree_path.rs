@@ -350,19 +350,19 @@ mod tests {
                 .resolve(
                     &PatternValues {
                         branch: "x",
-                        ..values(&at_host("pc", "/w/api"))
+                        ..values(&at_host("host", "/w/api"))
                     },
                     None
                 )
                 .unwrap(),
-            at_host("pc", "/w/api-wt/x")
+            at_host("host", "/w/api-wt/x")
         );
     }
 
     #[test]
     fn the_home_of_another_machine_is_not_used() {
         let pattern = WorktreePattern::parse("~/wt/{branch}").unwrap();
-        let repository = at_host("pc", "/w/api");
+        let repository = at_host("host", "/w/api");
 
         assert_eq!(
             pattern.resolve(&values(&repository), Some(&at("/home/me"))),
@@ -370,9 +370,9 @@ mod tests {
         );
         assert_eq!(
             pattern
-                .resolve(&values(&repository), Some(&at_host("pc", "/home/me")))
+                .resolve(&values(&repository), Some(&at_host("host", "/home/me")))
                 .unwrap(),
-            at_host("pc", "/home/me/wt/feat/login-retry")
+            at_host("host", "/home/me/wt/feat/login-retry")
         );
     }
 

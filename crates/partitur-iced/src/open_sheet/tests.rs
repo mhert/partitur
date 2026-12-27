@@ -12,18 +12,18 @@ use super::*;
 use crate::app::{update as app_update, view as app_view};
 use crate::test_support::{OnHost, on_host, simulator};
 
-/// The sheet of `pc`, which has some folders and is not connected yet.
+/// The sheet of `host`, which has some folders and is not connected yet.
 fn sheet() -> OnHost {
     let mut on = on_host();
     for folder in ["work/shop/.git", "work/Api", "work/notes", "music"] {
         on.files
-            .add_folder(at_host("pc", format!("/home/pc/{folder}")));
+            .add_folder(at_host("host", format!("/home/host/{folder}")));
     }
-    let _task = open(&mut on.state, host("pc"));
+    let _task = open(&mut on.state, host("host"));
     on
 }
 
-/// [`sheet`] once `pc` is connected and has answered.
+/// [`sheet`] once `host` is connected and has answered.
 fn listing() -> OnHost {
     let mut on = sheet();
     on.connect();
@@ -36,7 +36,7 @@ fn send(on: &mut OnHost, message: OpenMessage) -> usize {
 }
 
 fn enter(on: &mut OnHost, folder: &str) {
-    send(on, OpenMessage::Enter(at_host("pc", folder)));
+    send(on, OpenMessage::Enter(at_host("host", folder)));
     on.settle();
 }
 
@@ -79,9 +79,9 @@ fn asked(on: &OnHost) -> usize {
 #[test]
 fn a_host_that_is_not_connected_is_connected_first() {
     let mut on = sheet();
-    assert!(on.links.link(&host("pc")).is_some());
-    assert!(shows(&on, "Open a folder on pc"));
-    assert!(shows(&on, "connecting to pc…"));
+    assert!(on.links.link(&host("host")).is_some());
+    assert!(shows(&on, "Open a folder on host"));
+    assert!(shows(&on, "connecting to host…"));
     assert_eq!(asked(&on), 0);
     assert!(click(&on, "open-folder-open").is_empty());
     send(&mut on, OpenMessage::Open);
@@ -102,7 +102,7 @@ fn a_connected_host_lists_its_folders_at_once() {
     let mut on = listing();
     send(&mut on, OpenMessage::Close);
 
-    let _task = open(&mut on.state, host("pc"));
+    let _task = open(&mut on.state, host("host"));
     on.settle();
 
     assert!(shows(&on, "work"));
@@ -111,8 +111,8 @@ fn a_connected_host_lists_its_folders_at_once() {
 #[test]
 fn a_host_without_a_home_starts_at_the_root() {
     let mut on = on_host();
-    on.files.add_folder(at_host("pc", "/srv"));
-    let _task = open(&mut on.state, host("pc"));
+    on.files.add_folder(at_host("host", "/srv"));
+    let _task = open(&mut on.state, host("host"));
 
     on.connect_with_home(None);
     on.settle();
@@ -126,9 +126,9 @@ fn a_host_without_a_home_starts_at_the_root() {
 fn a_lost_host_shows_in_the_sheet() {
     let mut on = listing();
 
-    on.lose("pc does not answer");
+    on.lose("host does not answer");
 
-    assert!(shows(&on, "pc does not answer"));
+    assert!(shows(&on, "host does not answer"));
     assert!(!shows(&on, "work"));
     let connect = click(&on, crate::away::CONNECT);
     let [connect] = connect.as_slice() else {
@@ -137,7 +137,7 @@ fn a_lost_host_shows_in_the_sheet() {
 
     // Its folders are read anew once it is back.
     let _task = app_update(&mut on.state, connect.clone());
-    assert!(shows(&on, "connecting to pc…"));
+    assert!(shows(&on, "connecting to host…"));
     on.connect();
     assert!(!shows(&on, "work"));
     on.settle();
@@ -150,7 +150,7 @@ fn a_host_that_is_removed_meanwhile_is_not_offered_to_be_connected() {
     let links = on.links.clone();
     on.state.app.set_hosts(Box::new(links), Vec::new());
 
-    let expected = "pc is not set up on this computer; add it in the settings";
+    let expected = "host is not set up on this computer; add it in the settings";
     assert!(shows(&on, expected));
     assert!(!has(&on, crate::away::CONNECT));
 }
@@ -158,24 +158,24 @@ fn a_host_that_is_removed_meanwhile_is_not_offered_to_be_connected() {
 #[test]
 fn a_click_goes_into_a_folder_and_dot_dot_leaves_it() {
     let mut on = listing();
-    let work = at_host("pc", "/home/pc/work");
+    let work = at_host("host", "/home/host/work");
     assert_eq!(
         click(&on, "open-folder-1"),
         [Message::Open(OpenMessage::Enter(work))]
     );
 
-    enter(&mut on, "/home/pc/work");
+    enter(&mut on, "/home/host/work");
 
     assert_eq!(typed(&on), "~/work/");
     for shown in ["Api", "notes", "shop", "git"] {
         assert!(shows(&on, shown), "{shown}");
     }
-    let home = at_host("pc", "/home/pc");
+    let home = at_host("host", "/home/host");
     assert_eq!(
         click(&on, "open-folder-up"),
         [Message::Open(OpenMessage::Enter(home))]
     );
-    enter(&mut on, "/home/pc");
+    enter(&mut on, "/home/host");
     assert_eq!(typed(&on), "~/");
     assert!(shows(&on, "music"));
 
@@ -217,9 +217,15 @@ fn typing_lists_the_folder_after_the_last_slash_and_narrows_by_the_rest() {
 #[test]
 fn a_late_listing_is_ignored() {
     let mut on = listing();
-    send(&mut on, OpenMessage::Enter(at_host("pc", "/home/pc/work")));
+    send(
+        &mut on,
+        OpenMessage::Enter(at_host("host", "/home/host/work")),
+    );
     let late = on.files.answer();
-    send(&mut on, OpenMessage::Enter(at_host("pc", "/home/pc/music")));
+    send(
+        &mut on,
+        OpenMessage::Enter(at_host("host", "/home/host/music")),
+    );
 
     on.hear_files(late);
 
@@ -236,7 +242,7 @@ fn a_folder_that_is_not_there_says_so_in_the_list() {
     type_in(&mut on, "/gone/");
     on.settle();
 
-    assert!(shows(&on, "/gone is not a directory on pc"));
+    assert!(shows(&on, "/gone is not a directory on host"));
     type_in(&mut on, "gone");
     assert!(shows(&on, "a folder starts with / or ~/"));
 }
@@ -246,9 +252,9 @@ fn a_listing_that_is_cut_says_so() {
     let mut on = on_host();
     for number in 0..=partitur_core::FOLDERS_LIMIT {
         on.files
-            .add_folder(at_host("pc", format!("/home/pc/{number:04}")));
+            .add_folder(at_host("host", format!("/home/host/{number:04}")));
     }
-    let _task = open(&mut on.state, host("pc"));
+    let _task = open(&mut on.state, host("host"));
     on.connect();
     on.settle();
 
@@ -264,9 +270,9 @@ fn a_listing_that_is_cut_says_so() {
 #[test]
 fn a_name_with_a_line_break_is_one_row() {
     let mut on = on_host();
-    on.files.add_folder(at_host("pc", "/home/pc/a\nb"));
-    on.files.add_folder(at_host("pc", "/home/pc/c"));
-    let _task = open(&mut on.state, host("pc"));
+    on.files.add_folder(at_host("host", "/home/host/a\nb"));
+    on.files.add_folder(at_host("host", "/home/host/c"));
+    let _task = open(&mut on.state, host("host"));
     on.connect();
     on.settle();
 
@@ -278,7 +284,7 @@ fn a_name_with_a_line_break_is_one_row() {
     drop(ui);
 
     // It is still the folder of that name.
-    enter(&mut on, "/home/pc/a\nb");
+    enter(&mut on, "/home/host/a\nb");
     assert!(shows(&on, "there are no folders in it"));
 }
 
@@ -301,7 +307,10 @@ fn open_opens_the_typed_folder() {
     on.settle();
     let tree = on.state.app.tree();
     assert_eq!(tree.projects[0].name, "shop");
-    assert_eq!(tree.projects[0].root, at_host("pc", "/home/pc/work/shop"));
+    assert_eq!(
+        tree.projects[0].root,
+        at_host("host", "/home/host/work/shop")
+    );
 }
 
 #[test]
@@ -325,7 +334,8 @@ fn enter_goes_into_the_only_folder_that_matches() {
     }
     // Nothing is typed after the last slash, so the folder itself is meant.
     let mut on = listing();
-    on.files.add_folder(at_host("pc", "/home/pc/music/live"));
+    on.files
+        .add_folder(at_host("host", "/home/host/music/live"));
     type_in(&mut on, "~/music/");
     on.settle();
     assert!(shows(&on, "live"));
@@ -355,7 +365,7 @@ fn a_folder_that_is_gone_shows_the_error_with_the_host() {
     on.settle();
 
     let told = on.state.error.as_deref();
-    assert_eq!(told, Some("/gone is not a directory on pc"));
+    assert_eq!(told, Some("/gone is not a directory on host"));
 }
 
 #[test]

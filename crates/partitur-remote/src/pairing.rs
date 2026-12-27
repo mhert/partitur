@@ -1,20 +1,20 @@
-//! Pairing: how a laptop and a host come to know each other's certificate, by a code that the user
+//! Pairing: how a client and a host come to know each other's certificate, by a code that the user
 //! carries from the one to the other.
 //!
 //! ```text
-//! laptop                                    host
-//! LaptopProves { proof }      ─────►        counts the guess, checks it and spends the code
+//! client                                    host
+//! ClientProves { proof }      ─────►        counts the guess, checks it and spends the code
 //!                             ◄─────        HostProves { proof }   or   Refused
-//! LaptopIs { name }           ─────►        keeps the laptop
+//! ClientIs { name }           ─────►        keeps the client
 //!                             ◄─────        Remembered             or   Refused
 //! ```
 //!
 //! They talk over a connection of its own, whose [`Protocol::Pairing`] has the number of this
-//! exchange, on the one stream that the laptop opens. The connection itself proves nothing: the
-//! laptop takes the certificate of any host, and the host that of any laptop. All that counts are
+//! exchange, on the one stream that the client opens. The connection itself proves nothing: the
+//! client takes the certificate of any host, and the host that of any client. All that counts are
 //! the two proofs. Each is bound to the TLS connection it is sent on and to the certificates of
 //! both sides, see [`binding`]. Somebody in the middle has a connection to each side, so a proof
-//! that it passes on is wrong at the other end. The laptop says its name only after the host has
+//! that it passes on is wrong at the other end. The client says its name only after the host has
 //! proved that it knows the code, and what it returns is the certificate that this proof was
 //! bound to.
 //!
@@ -27,7 +27,7 @@
 //! code may be guessed five times and works once, so whoever answers first is the only one that
 //! gets a proof, and what it says is final.
 //!
-//! This module has the laptop's side, [`pair`], and what both sides share.
+//! This module has the client's side, [`pair`], and what both sides share.
 //! [`host::pairing`](crate::host) has the host's.
 
 #[cfg(test)]
@@ -46,22 +46,22 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
-use crate::access::LaptopName;
+use crate::access::ClientName;
 use crate::address::{Dialer, Failed, Resolver, Unreachable, system_resolver};
 use crate::code::{Binding, PairingCode, Side, proof, proves};
 use crate::endpoint::{
-    CLOSING_LIMIT, ConnectError, Protocol, laptop_config, laptop_tls, peer_certificate, provider,
+    CLOSING_LIMIT, ConnectError, Protocol, client_config, client_tls, peer_certificate, provider,
     refused_by_the_host, without_words,
 };
 use crate::frame::{FrameError, MAX_PAIRING, encode, read};
 use crate::identity::{Certificate, Identity};
-use crate::message::{PairingRefusal, PairingToHost, PairingToLaptop};
+use crate::message::{PairingRefusal, PairingToClient, PairingToHost};
 use crate::verify::only_tls13;
 
 /// How long a pairing may take, the end of its connection included.
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// The name of the thread a laptop pairs on.
+/// The name of the thread a client pairs on.
 const THREAD_NAME: &str = "remote-pairing";
 
 /// What the keying material that a proof is bound to is exported for.
@@ -146,7 +146,7 @@ pub fn pair(
     address: &NetAddress,
     identity: &Identity,
     code: &PairingCode,
-    name: &LaptopName,
+    name: &ClientName,
 ) -> Result<Certificate, PairError> {
     pair_within(address, identity, code, name, LIMIT, system_resolver())
 }
@@ -156,7 +156,7 @@ fn pair_within(
     address: &NetAddress,
     identity: &Identity,
     code: &PairingCode,
-    name: &LaptopName,
+    name: &ClientName,
     limit: Duration,
     resolver: Resolver,
 ) -> Result<Certificate, PairError> {
@@ -174,8 +174,8 @@ fn pair_within(
             .build()
             .map_err(ConnectError::Runtime)?;
         let check = Arc::new(AnyHost::new());
-        let tls = laptop_tls(check, Protocol::Pairing, identity).map_err(ConnectError::from)?;
-        let config = laptop_config(tls).map_err(ConnectError::from)?;
+        let tls = client_tls(check, Protocol::Pairing, identity).map_err(ConnectError::from)?;
+        let config = client_config(tls).map_err(ConnectError::from)?;
         let mut dialer = Dialer::new(address.clone(), resolver, config, deadline);
         let paired = runtime.block_on(async {
             let paired = pairing.reach(&mut dialer).await;
@@ -204,12 +204,12 @@ fn on_its_own_thread<T: Send>(
     })
 }
 
-/// What a laptop pairs with.
+/// What a client pairs with.
 struct Pairing<'a> {
     address: &'a NetAddress,
     identity: &'a Identity,
     code: &'a PairingCode,
-    name: &'a LaptopName,
+    name: &'a ClientName,
     /// When it has to be done.
     deadline: Instant,
 }
@@ -240,7 +240,7 @@ impl Pairing<'_> {
         Err(failed.unwrap_or_else(no_answer))
     }
 
-    /// Does the laptop's part over `connection`, which is closed when this returns. The certificate
+    /// Does the client's part over `connection`, which is closed when this returns. The certificate
     /// is that of a host that has proved to know the code.
     async fn exchange(&self, connection: Connection) -> Result<Certificate, PairError> {
         let address = self.address;
@@ -258,40 +258,40 @@ impl Pairing<'_> {
             to_host,
             from_host,
         };
-        let proof = proof(self.code, Side::Laptop, &binding);
-        talk.tell(&PairingToHost::LaptopProves { proof }).await?;
+        let proof = proof(self.code, Side::Client, &binding);
+        talk.tell(&PairingToHost::ClientProves { proof }).await?;
         match talk.next().await? {
-            PairingToLaptop::HostProves { proof } => {
+            PairingToClient::HostProves { proof } => {
                 if !proves(self.code, Side::Host, &binding, &proof) {
                     return Err(PairError::NotTheHost {
                         address: address.clone(),
                     });
                 }
             }
-            PairingToLaptop::Refused(PairingRefusal::WrongCode) => {
+            PairingToClient::Refused(PairingRefusal::WrongCode) => {
                 return Err(PairError::WrongCode);
             }
-            PairingToLaptop::Refused(PairingRefusal::NoCode) => return Err(PairError::NoCode),
-            PairingToLaptop::Refused(PairingRefusal::NotRemembered) => {
+            PairingToClient::Refused(PairingRefusal::NoCode) => return Err(PairError::NoCode),
+            PairingToClient::Refused(PairingRefusal::NotRemembered) => {
                 return Err(PairError::NotRemembered);
             }
-            PairingToLaptop::Remembered => return Err(unexpected()),
+            PairingToClient::Remembered => return Err(unexpected()),
         }
         // Only now is it the host that the code is from.
         let name = self.name.to_string();
-        talk.tell(&PairingToHost::LaptopIs { name }).await?;
+        talk.tell(&PairingToHost::ClientIs { name }).await?;
         match talk.next().await? {
-            PairingToLaptop::Remembered => Ok(host),
-            PairingToLaptop::Refused(PairingRefusal::NotRemembered) => {
+            PairingToClient::Remembered => Ok(host),
+            PairingToClient::Refused(PairingRefusal::NotRemembered) => {
                 Err(PairError::NotRemembered)
             }
-            PairingToLaptop::Refused(PairingRefusal::WrongCode | PairingRefusal::NoCode)
-            | PairingToLaptop::HostProves { .. } => Err(unexpected()),
+            PairingToClient::Refused(PairingRefusal::WrongCode | PairingRefusal::NoCode)
+            | PairingToClient::HostProves { .. } => Err(unexpected()),
         }
     }
 }
 
-/// The laptop's end of the stream of a pairing. Dropping it closes the connection.
+/// The client's end of the stream of a pairing. Dropping it closes the connection.
 struct Talk {
     address: NetAddress,
     connection: Connection,
@@ -306,7 +306,7 @@ impl Talk {
         written.map_err(|error| self.failed(&FrameError::Io(error.into())))
     }
 
-    async fn next(&mut self) -> Result<PairingToLaptop, PairError> {
+    async fn next(&mut self) -> Result<PairingToClient, PairError> {
         let message = read(&mut self.from_host, MAX_PAIRING).await;
         let message = message.map_err(|error| self.failed(&error))?;
         message.ok_or(PairError::Unexpected {
@@ -342,24 +342,24 @@ fn lost(address: &NetAddress, error: ConnectionError) -> PairError {
 /// secrets of this one connection, so that only its two ends have them, and the certificates of
 /// both ends. `None` when TLS does not give the bytes, which it does once the handshake is done.
 ///
-/// The bytes alone would not be enough: they are derived before the laptop has shown its
+/// The bytes alone would not be enough: they are derived before the client has shown its
 /// certificate.
 pub(crate) fn binding(
     connection: &Connection,
-    laptop: &Certificate,
+    client: &Certificate,
     host: &Certificate,
 ) -> Option<Binding> {
     let mut exporter = [0; 32];
     let given = connection.export_keying_material(&mut exporter, EXPORTER_LABEL, b"");
     given.ok().map(|()| Binding {
         exporter,
-        laptop: laptop.fingerprint(),
+        client: client.fingerprint(),
         host: host.fingerprint(),
     })
 }
 
-/// The check of a laptop that pairs: any host is taken that has the key of the certificate it
-/// shows, since the laptop does not know the host's yet. Who the host is, its proof tells. No other
+/// The check of a client that pairs: any host is taken that has the key of the certificate it
+/// shows, since the client does not know the host's yet. Who the host is, its proof tells. No other
 /// connection may be made with this.
 #[derive(Debug)]
 struct AnyHost {

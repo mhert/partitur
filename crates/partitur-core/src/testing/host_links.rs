@@ -110,25 +110,25 @@ mod tests {
             address: "10.0.0.7".parse().unwrap(),
         };
 
-        handle.pair(to("pc"), TypedCode::new("ABCD"));
-        handle.connect(HostLinkId(1), to("pc"));
+        handle.pair(to("host"), TypedCode::new("ABCD"));
+        handle.connect(HostLinkId(1), to("host"));
         handle.connect(HostLinkId(2), to("server"));
-        handle.connect(HostLinkId(3), to("pc"));
-        handle.disconnect(&host("pc"));
+        handle.connect(HostLinkId(3), to("host"));
+        handle.disconnect(&host("host"));
         handle.forget(&host("server"));
 
         assert_eq!(
             links.calls(),
             [
-                HostCall::Pair(to("pc"), TypedCode::new("ABCD")),
-                HostCall::Connect(HostLinkId(1), to("pc")),
+                HostCall::Pair(to("host"), TypedCode::new("ABCD")),
+                HostCall::Connect(HostLinkId(1), to("host")),
                 HostCall::Connect(HostLinkId(2), to("server")),
-                HostCall::Connect(HostLinkId(3), to("pc")),
-                HostCall::Disconnect(host("pc")),
+                HostCall::Connect(HostLinkId(3), to("host")),
+                HostCall::Disconnect(host("host")),
                 HostCall::Forget(host("server")),
             ]
         );
-        assert_eq!(links.link(&host("pc")), Some(HostLinkId(3)));
+        assert_eq!(links.link(&host("host")), Some(HostLinkId(3)));
         assert_eq!(links.link(&host("server")), Some(HostLinkId(2)));
         assert_eq!(links.link(&host("other")), None);
     }

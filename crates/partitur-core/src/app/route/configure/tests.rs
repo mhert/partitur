@@ -12,11 +12,11 @@ use std::sync::Arc;
 use crate::app::reviews::{review_instructions, reviews_off_note};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
-    backend_id, call_propose, call_send_to_child, call_tool, connect_pc, decision, deferred,
-    end_with, ended_at_checkpoint, event, finish, fixture_on, last_prompt, lose_pc, orchestrate,
-    pc_config, project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint,
-    read_request, remote_app, remote_project, repository, saved, select, send, status, store_with,
-    stored_session, two_children, unattached_child,
+    backend_id, call_propose, call_send_to_child, call_tool, connect_host_offering, decision,
+    deferred, end_with, ended_at_checkpoint, event, finish, fixture_on, host_config, last_prompt,
+    lose_host, orchestrate, project_dir, prompts, proposal_id, proposal_settings, proposed,
+    reach_checkpoint, read_request, remote_app, remote_project, repository, saved, select, send,
+    status, store_with, stored_session, two_children, unattached_child,
 };
 use crate::app::tests::agent_options;
 use crate::app::{App, AppError};
@@ -4660,11 +4660,11 @@ fn pending_settings_apply_at_load_in_the_order_of_the_session_list() {
     );
 }
 
-/// A family on the host `pc`, which offers the backends `remote` and `other`, while this
+/// A family on the host `host`, which offers the backends `remote` and `other`, while this
 /// computer has only `claude`.
 fn remote_family() -> Family {
     let (mut fixture, project) = remote_app();
-    connect_pc(&mut fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut fixture.app, &["remote", "other"]);
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     Family {
@@ -4692,7 +4692,7 @@ fn a_remote_childs_settings_are_about_its_hosts_backends() {
         "{probe:?}"
     );
 
-    lose_pc(&mut family.fixture.app);
+    lose_host(&mut family.fixture.app);
     let choices = vec![(child.clone(), settings("other", None, None))];
     let refused = family
         .fixture
@@ -4701,7 +4701,7 @@ fn a_remote_childs_settings_are_about_its_hosts_backends() {
     assert!(matches!(refused, Err(AppError::NotConnected(_))));
     assert_eq!(settings_decision(&family, &id), None);
 
-    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
     family
         .fixture
         .app
@@ -4760,7 +4760,7 @@ fn a_backend_change_approved_for_a_host_waits_from_load_until_the_host_is_connec
     }
 
     let mut fixture = loaded(&store);
-    connect_pc(&mut fixture.app, &["claude", "other"]);
+    connect_host_offering(&mut fixture.app, &["claude", "other"]);
 
     let moved = fixture.app.session(&leaves.id).unwrap().clone();
     assert_eq!(moved.backend, backend_id("other"));
@@ -4777,7 +4777,7 @@ fn settings_that_waited_for_a_host_are_dropped_when_it_lacks_their_backend() {
     let store = store_with(&project, std::slice::from_ref(&leaves));
     let mut fixture = loaded(&store);
 
-    connect_pc(&mut fixture.app, &["claude"]);
+    connect_host_offering(&mut fixture.app, &["claude"]);
 
     let left = fixture.app.session(&leaves.id).unwrap();
     assert_eq!(left.pending_settings, None);
@@ -4788,9 +4788,9 @@ fn settings_that_waited_for_a_host_are_dropped_when_it_lacks_their_backend() {
     );
 }
 
-/// Loses the host `pc` and then ends the agent of `session`, as the host's end makes it.
-fn lose_pc_with(family: &mut Family, session: &SessionId) {
-    lose_pc(&mut family.fixture.app);
+/// Loses the host `host` and then ends the agent of `session`, as the host's end makes it.
+fn lose_host_with(family: &mut Family, session: &SessionId) {
+    lose_host(&mut family.fixture.app);
     family
         .fixture
         .app
@@ -4807,14 +4807,14 @@ fn settings_approved_in_a_turn_the_lost_host_ended_apply_once_it_is_connected_ag
     let child = family.child.clone();
     approved_mid_turn(&mut family, &settings("other", None, None));
 
-    lose_pc_with(&mut family, &child);
+    lose_host_with(&mut family, &child);
 
     let waits = family.fixture.app.session(&child).unwrap().clone();
     assert_eq!(waits.backend, backend_id("remote"));
     assert_eq!(waits.pending_settings, Some(settings("other", None, None)));
     assert_eq!(not_applied_notices(&family.fixture.store, &waits), [""; 0]);
 
-    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
 
     let moved = family.fixture.app.session(&child).unwrap().clone();
     assert_eq!(moved.backend, backend_id("other"));
@@ -4823,8 +4823,8 @@ fn settings_approved_in_a_turn_the_lost_host_ended_apply_once_it_is_connected_ag
     let calls = family.fixture.backend.calls().len();
 
     // Applied once: the next connection finds nothing that waits.
-    lose_pc(&mut family.fixture.app);
-    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    lose_host(&mut family.fixture.app);
+    connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
 
     assert_eq!(*family.fixture.app.session(&child).unwrap(), moved);
     assert_eq!(records_of(&family, &child), records);
@@ -4832,7 +4832,7 @@ fn settings_approved_in_a_turn_the_lost_host_ended_apply_once_it_is_connected_ag
 }
 
 /// Ends the turn of the child of [`remote_family`], whose `approved` settings waited for that,
-/// when the connection to `pc` is gone but the app has not heard of it: the port refuses the
+/// when the connection to `host` is gone but the app has not heard of it: the port refuses the
 /// first command.
 fn turn_ends_as_the_host_is_lost(approved: &ChildSettings) -> Family {
     let mut family = remote_family();
@@ -4843,7 +4843,7 @@ fn turn_ends_as_the_host_is_lost(approved: &ChildSettings) -> Family {
         AgentUpdate::ConfigOptions(agent_options("sonnet")),
     );
     approved_mid_turn(&mut family, approved);
-    let lost = NotConnected(crate::testing::host("pc"));
+    let lost = NotConnected(crate::testing::host("host"));
     family.fixture.backend.fail_next_call_with(lost.into());
     send(
         &mut family.fixture,
@@ -4871,8 +4871,8 @@ fn settings_the_port_refuses_as_the_host_was_just_lost_apply_once_it_is_connecte
             "{backend}"
         );
 
-        lose_pc_with(&mut family, &child);
-        connect_pc(&mut family.fixture.app, &["remote", "other"]);
+        lose_host_with(&mut family, &child);
+        connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
 
         let applied = family.fixture.app.session(&child).unwrap();
         assert_eq!(applied.backend, backend_id(backend));
@@ -4889,7 +4889,7 @@ fn a_child_still_in_its_turn_when_its_host_connects_keeps_its_settings_until_the
     let child = family.child.clone();
     approved_mid_turn(&mut family, &settings("other", None, None));
 
-    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
 
     let running = family.fixture.app.session(&child).unwrap();
     assert_eq!(running.backend, backend_id("remote"));
@@ -4925,9 +4925,9 @@ fn a_connected_host_applies_only_the_settings_that_waited_for_it() {
     let links = crate::testing::RecordingHostLinks::new();
     let elsewhere = HostConfig {
         host: crate::testing::host("elsewhere"),
-        ..pc_config()
+        ..host_config()
     };
-    let hosts = vec![elsewhere.clone(), pc_config()];
+    let hosts = vec![elsewhere.clone(), host_config()];
     let app = &mut family.fixture.app;
     app.set_hosts(Box::new(links.clone()), hosts);
     let facts = HostFacts {
@@ -4959,7 +4959,7 @@ fn remote_waiting_at_review() -> (Family, SessionId) {
     open_review(&mut family);
     call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
     assert_eq!(deferred(&family.fixture.app, &child), 1);
-    lose_pc_with(&mut family, &child);
+    lose_host_with(&mut family, &child);
     let app = &mut family.fixture.app;
     app.set_status(child.clone(), Status::WaitingForYou)
         .unwrap();
@@ -4977,7 +4977,7 @@ fn settings_that_waited_for_their_host_release_the_child_from_the_review_they_en
     let (mut family, _) = remote_waiting_at_review();
     let child = family.child.clone();
 
-    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
     answer_files(&mut family.fixture);
 
     let session = family.fixture.app.session(&child).unwrap();
@@ -4994,7 +4994,7 @@ fn a_follow_up_one_child_cannot_send_holds_up_no_other_childs_settings() {
     // The first child's agent cannot be started for the follow-up its review held back.
     family.fixture.backend.fail_next_call();
 
-    connect_pc(&mut family.fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut family.fixture.app, &["remote", "other"]);
 
     for moved in [&child, &web] {
         let session = family.fixture.app.session(moved).unwrap();

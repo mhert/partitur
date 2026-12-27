@@ -697,7 +697,7 @@ mod tests {
             program: versioned_program(dir.path(), "git version 2.35.9"),
             ..missing_program()
         };
-        let folder = partitur_core::testing::at_host("pc", "/w");
+        let folder = partitur_core::testing::at_host("host", "/w");
         let refused = GitError::WrongMachine(here(&folder).unwrap_err());
 
         for query in [

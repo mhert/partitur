@@ -882,7 +882,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("serve");
-        let path = folder.join("laptops").join("identity.json");
+        let path = folder.join("clients").join("identity.json");
 
         write_privately(&path, b"key").unwrap();
 

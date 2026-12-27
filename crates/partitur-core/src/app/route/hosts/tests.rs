@@ -11,11 +11,11 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use crate::app::test_support::{
-    Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
-    fixture_global, fixture_on, from_card, lose_pc, model, on_pc, pc_config, project_dir, prompts,
-    proposal_settings, proposed, read_request, remote_app, remote_app_with, remote_project,
-    repository, saved, select, send, status, store_with, stored_session, two_children,
-    waiting_on_the_card,
+    Fixture, answer_files, attached_session, backend_id, choice, connect_host_offering, decision,
+    effort, fixture_global, fixture_on, from_card, host_config, lose_host, model, on_host,
+    project_dir, prompts, proposal_settings, proposed, read_request, remote_app, remote_app_with,
+    remote_project, repository, saved, select, send, status, store_with, stored_session,
+    two_children, waiting_on_the_card,
 };
 use crate::app::tests::load_request;
 use crate::app::{App, AppError, Approval, ChildChoice, Cleanup, Prepared};
@@ -49,9 +49,9 @@ use crate::testing::{
 };
 use crate::tool_notes::ToolNotes;
 
-/// The machine `pc`.
-fn pc() -> Machine {
-    on_pc("/w").machine().clone()
+/// The machine `host`.
+fn the_host() -> Machine {
+    on_host("/w").machine().clone()
 }
 
 /// The ids of `backends`.
@@ -80,11 +80,11 @@ fn last_backend(fixture: &Fixture) -> BackendId {
         .unwrap()
 }
 
-/// Checks that `result` says `pc` is not connected.
+/// Checks that `result` says `host` is not connected.
 fn assert_not_connected<T: std::fmt::Debug>(result: Result<T, AppError>) {
     let error = result.unwrap_err();
     assert!(matches!(error, AppError::NotConnected(_)), "{error:?}");
-    assert_eq!(error.to_string(), "pc is not connected");
+    assert_eq!(error.to_string(), "host is not connected");
 }
 
 /// Everything the store holds of `project`.
@@ -128,7 +128,7 @@ fn a_remote_project_offers_its_hosts_backends() {
     assert_eq!(ids(fixture.app.backends()), ["claude"]);
     assert_eq!(fixture.app.default_backend(), &backend_id("claude"));
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     assert!(fixture.app.backends_of(&remote).is_empty());
     assert_eq!(ids(fixture.app.backends_of(&local)), ["claude"]);
@@ -155,7 +155,7 @@ fn a_prompt_to_a_host_that_is_not_connected_says_so() {
     let calls = fixture.backend.calls();
     let before = stored(&fixture, &remote);
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     assert_not_connected(fixture.app.submit_prompt("Go on"));
     assert_not_connected(fixture.app.new_session(remote.clone(), Scope::Project));
@@ -169,7 +169,7 @@ fn a_prompt_to_a_host_that_is_not_connected_says_so() {
     assert_eq!(decision(&fixture.app, &session, &proposal), None);
 
     // The proposal waits until the host is back.
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     let approved = fixture
         .app
         .approve_proposal(session, proposal, children)
@@ -182,9 +182,9 @@ fn a_prompt_to_a_host_that_is_not_connected_says_so() {
 #[test]
 fn what_is_heard_of_a_connection_that_is_gone_changes_nothing() {
     let (mut fixture, _) = remote_app();
-    let host = host("pc");
+    let host = host("host");
     let link = fixture.app.host_states.link(&host).unwrap();
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
     let before = fixture.app.hosts();
 
     let reason = "told a second time".to_owned();
@@ -203,17 +203,17 @@ fn the_view_of_a_session_tells_that_its_host_is_away() {
     let away = |app: &App| app.session_view().unwrap().away;
     assert_eq!(away(&fixture.app), None);
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     assert_eq!(away(&fixture.app), fixture.app.host_of(&remote));
     assert!(away(&fixture.app).is_some());
-    fixture.app.connect_host(&host("pc"));
+    fixture.app.connect_host(&host("host"));
     assert_eq!(away(&fixture.app).unwrap().state, HostState::Connecting);
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     assert_eq!(away(&fixture.app), None);
 }
 
-/// An app with a session on `pc` that made the worktree `/wt/feat-x`, whose host is connected.
+/// An app with a session on `host` that made the worktree `/wt/feat-x`, whose host is connected.
 fn remote_worktree() -> (Fixture, SessionId) {
     let project = remote_project();
     let scope = Scope::Repository(RepositoryId::try_from("api").unwrap());
@@ -223,14 +223,14 @@ fn remote_worktree() -> (Fixture, SessionId) {
             branch: "feat/x".into(),
             base: "main".into(),
             fetched: false,
-            path: on_pc("/wt/feat-x"),
+            path: on_host("/wt/feat-x"),
         },
         ..stored_session(&project, "login", 1)
     };
     let id = session.id.clone();
     let (backends, default) = single_claude();
     let mut fixture = fixture_on(store_with(&project, &[session]), backends, default);
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     (fixture, id)
 }
 
@@ -245,7 +245,7 @@ fn all_of(session: &SessionId) -> [Cleanup; 1] {
 #[test]
 fn a_session_of_an_absent_host_is_deleted_without_its_worktree() {
     let (mut fixture, session) = remote_worktree();
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
     let (git, agents) = (fixture.git.calls(), fixture.backend.calls());
 
     let summary = fixture.app.delete_summary(&session).unwrap();
@@ -253,7 +253,7 @@ fn a_session_of_an_absent_host_is_deleted_without_its_worktree() {
     let [line] = summary.cleanup.as_slice() else {
         panic!("not one line: {:?}", summary.cleanup);
     };
-    let gone = NotConnected(host("pc"));
+    let gone = NotConnected(host("host"));
     assert_eq!(line.unavailable, Some(gone));
     assert!(!line.loading);
     assert_eq!((&line.worktree, &line.branch), (&None, &None));
@@ -271,13 +271,13 @@ fn a_session_of_an_absent_host_is_deleted_without_its_worktree() {
 #[test]
 fn a_host_lost_while_the_delete_sheet_shows_removes_nothing() {
     let (mut fixture, session) = remote_worktree();
-    let mut info = repo_info(on_pc("/w/api"), "main", &["main", "feat/x"], &[]);
+    let mut info = repo_info(on_host("/w/api"), "main", &["main", "feat/x"], &[]);
     info.worktrees.push(WorktreeInfo {
-        path: on_pc("/wt/feat-x"),
+        path: on_host("/wt/feat-x"),
         head: Head::Branch("feat/x".into()),
         prunable: false,
     });
-    fixture.git.add_repository(on_pc("/w/api"), info);
+    fixture.git.add_repository(on_host("/w/api"), info);
     fixture.app.delete_summary(&session).unwrap();
     settle(&mut fixture.app, &fixture.git);
     answer_files(&mut fixture);
@@ -285,7 +285,7 @@ fn a_host_lost_while_the_delete_sheet_shows_removes_nothing() {
     assert_eq!(read[0].unavailable, None);
     assert!(read[0].worktree.is_some());
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     let shown = fixture.app.cleanup(&session);
     assert!(shown[0].unavailable.is_some());
@@ -301,16 +301,16 @@ fn a_host_lost_while_the_delete_sheet_shows_removes_nothing() {
 #[test]
 fn each_machine_has_its_own_home() {
     let (mut fixture, _) = remote_app();
-    let pc = Machine::Host(host("pc"));
+    let the_host = Machine::Host(host("host"));
     let mac = Machine::Host(crate::testing::host("mac"));
-    assert_eq!(fixture.app.home_on(&pc), Some(&on_pc("/home/pc")));
+    assert_eq!(fixture.app.home_on(&the_host), Some(&on_host("/home/host")));
     assert_eq!(fixture.app.home_on(&mac), None);
     let here = fixture.app.home_on(&Machine::Local);
     assert!(here.is_none_or(|home| *home.machine() == Machine::Local));
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
-    assert_eq!(fixture.app.home_on(&pc), None);
+    assert_eq!(fixture.app.home_on(&the_host), None);
 }
 
 #[test]
@@ -318,7 +318,7 @@ fn a_host_lost_while_git_works_for_a_split_starts_none_of_its_children() {
     let (mut fixture, remote) = remote_app();
     let session = attached_session(&mut fixture, &remote, Scope::Project);
     for name in ["api", "web"] {
-        let path = on_pc("/w").join(name);
+        let path = on_host("/w").join(name);
         let info = repo_info(&path, "main", &["main"], &[]);
         fixture.git.add_repository(path, info);
     }
@@ -346,11 +346,11 @@ fn a_host_lost_while_git_works_for_a_split_starts_none_of_its_children() {
     assert_eq!(pending, Approval::Pending);
     let sessions = fixture.store.load_sessions(remote.clone()).unwrap().len();
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
     let errors = crate::testing::settle(&mut fixture.app, &fixture.git);
 
     let texts: Vec<String> = errors.iter().map(ToString::to_string).collect();
-    assert_eq!(texts, ["pc is not connected"]);
+    assert_eq!(texts, ["host is not connected"]);
     assert_eq!(fixture.store.load_sessions(remote).unwrap().len(), sessions);
     assert_eq!(decision(&fixture.app, &session, &proposal), None);
 }
@@ -358,11 +358,11 @@ fn a_host_lost_while_git_works_for_a_split_starts_none_of_its_children() {
 #[test]
 fn nothing_is_moved_to_a_backend_of_a_host_that_is_not_connected() {
     let (mut fixture, remote) = remote_app();
-    connect_pc(&mut fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut fixture.app, &["remote", "other"]);
     let session = attached_session(&mut fixture, &remote, Scope::Project);
     let calls = fixture.backend.calls().len();
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
     assert_not_connected(
         fixture
             .app
@@ -370,7 +370,7 @@ fn nothing_is_moved_to_a_backend_of_a_host_that_is_not_connected() {
     );
     assert_eq!(fixture.backend.calls().len(), calls);
 
-    connect_pc(&mut fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut fixture.app, &["remote", "other"]);
     let local_only = fixture
         .app
         .switch_backend(session.clone(), backend_id("claude"));
@@ -385,7 +385,7 @@ fn nothing_is_moved_to_a_backend_of_a_host_that_is_not_connected() {
 #[test]
 fn the_new_session_sheet_of_a_remote_project_offers_its_host() {
     let (mut fixture, remote) = remote_app();
-    connect_pc(&mut fixture.app, &["remote", "other"]);
+    connect_host_offering(&mut fixture.app, &["remote", "other"]);
 
     fixture
         .app
@@ -403,7 +403,7 @@ fn the_new_session_sheet_of_a_remote_project_offers_its_host() {
     assert_eq!(last_backend(&fixture), backend_id("other"));
 
     let calls = fixture.backend.calls().len();
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     assert_not_connected(fixture.app.draft_backend(backend_id("remote")));
     assert_not_connected(fixture.app.create_from_draft());
@@ -415,7 +415,7 @@ fn the_new_session_sheet_of_a_remote_project_offers_its_host() {
 #[test]
 fn the_same_backend_name_on_two_machines_keeps_its_own_models() {
     let (mut fixture, remote) = remote_app();
-    connect_pc(&mut fixture.app, &["claude"]);
+    connect_host_offering(&mut fixture.app, &["claude"]);
     let (_dir, local) = local_project(&mut fixture);
     let here = attached_session(&mut fixture, &local, Scope::Project);
     let there = attached_session(&mut fixture, &remote, Scope::Project);
@@ -431,7 +431,7 @@ fn the_same_backend_name_on_two_machines_keeps_its_own_models() {
     let app = &fixture.app;
     assert!(app.cached_models(&Machine::Local, &claude).is_none());
     assert_eq!(
-        app.cached_models(&pc(), &claude).unwrap()[0].id,
+        app.cached_models(&the_host(), &claude).unwrap()[0].id,
         ConfigValueId::new("opus")
     );
     let offered = |session: &SessionId| {
@@ -450,7 +450,7 @@ fn the_same_backend_name_on_two_machines_keeps_its_own_models() {
     );
 
     assert_eq!(
-        fixture.app.cached_models(&pc(), &claude).unwrap()[0].id,
+        fixture.app.cached_models(&the_host(), &claude).unwrap()[0].id,
         ConfigValueId::new("opus")
     );
     let efforts = |machine: &Machine, model: &str| {
@@ -459,7 +459,7 @@ fn the_same_backend_name_on_two_machines_keeps_its_own_models() {
             .cached_efforts(machine, &claude, &ConfigValueId::new(model))
             .is_some()
     };
-    assert!(efforts(&pc(), "opus") && !efforts(&pc(), "haiku"));
+    assert!(efforts(&the_host(), "opus") && !efforts(&the_host(), "haiku"));
     assert!(efforts(&Machine::Local, "haiku") && !efforts(&Machine::Local, "opus"));
 }
 
@@ -490,7 +490,7 @@ fn a_worktree_pattern_uses_the_hosts_home() {
 
     assert_eq!(
         fixture.app.draft().unwrap().branch.worktree,
-        Some(on_pc("/home/pc/wt/x"))
+        Some(on_host("/home/host/wt/x"))
     );
 }
 
@@ -521,12 +521,12 @@ fn outside(fixture: &mut Fixture, session: &SessionId, written: &[&str]) -> Vec<
 #[test]
 fn the_hosts_temp_folder_is_inside_for_its_sessions() {
     let drive = if cfg!(windows) { "C:" } else { "" };
-    let (here_temp, pc_temp) = (format!("{drive}/tmp/a"), format!("{drive}/scratch/a"));
-    let (here_agent, pc_agent) = (
+    let (here_temp, host_temp) = (format!("{drive}/tmp/a"), format!("{drive}/scratch/a"));
+    let (here_agent, host_agent) = (
         format!("{drive}/home/me/.claude/a"),
-        format!("{drive}/home/pc/.claude/a"),
+        format!("{drive}/home/host/.claude/a"),
     );
-    let written = [&*here_temp, &*pc_temp, &*here_agent, &*pc_agent];
+    let written = [&*here_temp, &*host_temp, &*here_agent, &*host_agent];
     let (mut fixture, remote) = remote_app_with(GlobalSettings {
         home: Some(at(format!("{drive}/home/me"))),
         temp_dirs: vec![at(format!("{drive}/tmp"))],
@@ -539,11 +539,11 @@ fn the_hosts_temp_folder_is_inside_for_its_sessions() {
 
     assert_eq!(
         outside(&mut fixture, &here, &written),
-        [at(&pc_temp), at(&pc_agent)]
+        [at(&host_temp), at(&host_agent)]
     );
     assert_eq!(
         outside(&mut fixture, &there, &written),
-        [at_host("pc", &here_temp), at_host("pc", &here_agent)]
+        [at_host("host", &here_temp), at_host("host", &here_agent)]
     );
 }
 
@@ -556,7 +556,7 @@ fn a_remote_sessions_views_name_its_hosts_backends() {
     let view = fixture.app.session_view().unwrap();
     assert_eq!(ids(&view.backends), ["remote"]);
     let env = fixture.app.env_view().unwrap();
-    assert_eq!(env.command.as_deref(), Some("pc-remote"));
+    assert_eq!(env.command.as_deref(), Some("host-remote"));
 }
 
 #[test]
@@ -578,7 +578,7 @@ fn the_rules_of_a_remote_project_are_about_its_hosts_backends() {
         .unwrap();
     assert_eq!(start.backend, backend_id("remote"));
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
     assert_eq!(notes.note(&session), None);
     let start = fixture
         .app
@@ -586,7 +586,7 @@ fn the_rules_of_a_remote_project_are_about_its_hosts_backends() {
         .unwrap();
     assert_eq!(start.backend, backend_id("remote"));
 
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     assert_eq!(notes.note(&session), Some(note));
 }
 
@@ -600,7 +600,7 @@ fn a_card_whose_host_is_not_connected_says_so() {
     let proposal = waiting_on_the_card(&mut fixture, &session, two_children());
     let children = as_they_are(&fixture, &session);
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     assert_not_connected(fixture.app.check_split(&session, &proposal, &children));
 }
@@ -633,7 +633,7 @@ fn a_lost_host_takes_its_probes_with_it() {
         .app
         .check_split(&session, &proposal, &children)
         .unwrap();
-    let api = on_pc("/w/api");
+    let api = on_host("/w/api");
     let started = probes_in(&fixture, &api);
     let [(probe, backend)] = started.as_slice() else {
         panic!("one probe: {started:?}");
@@ -642,14 +642,14 @@ fn a_lost_host_takes_its_probes_with_it() {
     assert!(fixture.app.is_probe(probe));
     let calls = fixture.backend.calls().len();
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
 
     assert!(!fixture.app.is_probe(probe));
     assert!(fixture.app.sessions.is_deleted(probe));
     assert_eq!(fixture.backend.calls().len(), calls);
 
     // The card still wants the models, so the host that is back is asked again.
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     assert_eq!(probes_in(&fixture, &api).len(), 2);
 }
 
@@ -701,7 +701,7 @@ fn a_command_of_a_remote_orchestrator_is_checked_on_its_host() {
 #[test]
 fn a_backend_of_this_computer_is_named_by_no_remote_project() {
     let (mut fixture, remote) = remote_app();
-    connect_pc(&mut fixture.app, &["claude"]);
+    connect_host_offering(&mut fixture.app, &["claude"]);
     let (_dir, local) = local_project(&mut fixture);
     for project in [&remote, &local] {
         fixture.app.project_settings_changed(
@@ -732,7 +732,7 @@ fn bare(path: &MachinePath) -> MachinePath {
 #[test]
 fn a_remote_projects_sessions_load_on_its_host() {
     let project = remote_project();
-    let tree = on_pc("/trees/x");
+    let tree = on_host("/trees/x");
     let branch = || "feat/x".to_owned();
     let mut made = read_back(
         &project,
@@ -804,9 +804,9 @@ fn a_project_of_an_unknown_host_loads() {
     assert!(fixture.backend.calls().is_empty());
 }
 
-/// An app with a session of a project on `pc`, which is connected, whose agent conversation
+/// An app with a session of a project on `host`, which is connected, whose agent conversation
 /// `backend-remote` is being loaded for the prompt `Go on`; the session and the load's request.
-fn loading_on_pc() -> (Fixture, Session, RequestId) {
+fn loading_on_host() -> (Fixture, Session, RequestId) {
     let project = remote_project();
     let stored = Session {
         backend: backend_id("remote"),
@@ -816,7 +816,7 @@ fn loading_on_pc() -> (Fixture, Session, RequestId) {
     let (backends, default) = single_claude();
     let store = store_with(&project, std::slice::from_ref(&stored));
     let mut fixture = fixture_on(store, backends, default);
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     select(&mut fixture.app, &fixture.store, stored.id.clone());
     fixture.app.submit_prompt("Go on").unwrap();
     let request = load_request(&fixture.backend);
@@ -835,31 +835,31 @@ fn load_failed(session: &Session, request: RequestId, why: &str) -> BackendEvent
 #[test]
 fn a_load_that_a_lost_host_cut_off_is_done_again_once_it_is_back() {
     for loss_known in [true, false] {
-        let (mut fixture, session, request) = loading_on_pc();
-        let failure = load_failed(&session, request, "the connection to pc was lost");
+        let (mut fixture, session, request) = loading_on_host();
+        let failure = load_failed(&session, request, "the connection to host was lost");
 
         if loss_known {
-            lose_pc(&mut fixture.app);
+            lose_host(&mut fixture.app);
             fixture.app.apply_event(failure).unwrap();
         } else {
-            let refusal = BackendError::NotConnected(NotConnected(host("pc")));
+            let refusal = BackendError::NotConnected(NotConnected(host("host")));
             fixture.backend.fail_next_call_with(refusal);
             fixture.app.apply_event(failure).unwrap();
-            lose_pc(&mut fixture.app);
+            lose_host(&mut fixture.app);
         }
 
         let after = saved(&fixture.store, &session.project, &session.id);
         assert_eq!(after.status, Status::Failed, "loss known: {loss_known}");
         assert_eq!(after.backend_session, session.backend_session);
         assert!(after.instructions_injected);
-        let notice = TranscriptRecord::Notice("the connection to pc was lost".into());
+        let notice = TranscriptRecord::Notice("the connection to host was lost".into());
         let records = fixture
             .store
             .load_records(session.project.clone(), session.id.clone())
             .unwrap();
         assert_eq!(records.last(), Some(&notice), "loss known: {loss_known}");
 
-        connect_pc(&mut fixture.app, &["remote"]);
+        connect_host_offering(&mut fixture.app, &["remote"]);
         fixture.app.submit_prompt("Again").unwrap();
 
         let again = load_request(&fixture.backend);
@@ -887,9 +887,9 @@ fn a_load_that_a_lost_host_cut_off_is_done_again_once_it_is_back() {
 
 #[test]
 fn a_load_that_a_connected_host_refuses_falls_back_to_a_new_session() {
-    let (mut fixture, session, request) = loading_on_pc();
+    let (mut fixture, session, request) = loading_on_host();
 
-    let failure = load_failed(&session, request, "pc is not connected");
+    let failure = load_failed(&session, request, "host is not connected");
     fixture.app.apply_event(failure).unwrap();
 
     let fresh = fixture.backend.calls().pop().unwrap();
@@ -939,17 +939,17 @@ fn offers_remote() -> HostFacts {
         backends: vec![BackendInfo {
             id: backend_id("remote"),
             name: "remote".into(),
-            command: "pc-remote".into(),
+            command: "host-remote".into(),
         }],
         default: backend_id("remote"),
         config_error: None,
     }
 }
 
-/// The host `pc` in `state`.
-fn pc_in(state: HostState) -> HostView {
+/// The host `host` in `state`.
+fn host_in(state: HostState) -> HostView {
     HostView {
-        host: host("pc"),
+        host: host("host"),
         state,
     }
 }
@@ -966,20 +966,20 @@ const CONNECTED: HostState = HostState::Connected { config_error: None };
 fn an_open_project_connects_its_host_at_the_start() {
     let project = remote_project();
 
-    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
+    let (mut fixture, links) = app_with_hosts(&project, vec![host_config()]);
 
-    assert_eq!(links.calls(), [connects(1, &pc_config())]);
-    let connecting = pc_in(HostState::Connecting);
+    assert_eq!(links.calls(), [connects(1, &host_config())]);
+    let connecting = host_in(HostState::Connecting);
     assert_eq!(fixture.app.hosts(), std::slice::from_ref(&connecting));
     assert_eq!(fixture.app.host_of(&project.id), Some(connecting.clone()));
     assert_eq!(fixture.app.tree().projects[0].host, Some(connecting));
     assert!(fixture.app.backends_of(&project.id).is_empty());
 
-    connect_host(&mut fixture.app, &links, &host("pc"), offers_remote());
+    connect_host(&mut fixture.app, &links, &host("host"), offers_remote());
 
     // It was asked for already.
     assert_eq!(links.calls().len(), 1);
-    assert_eq!(fixture.app.host_of(&project.id), Some(pc_in(CONNECTED)));
+    assert_eq!(fixture.app.host_of(&project.id), Some(host_in(CONNECTED)));
     assert_eq!(ids(fixture.app.backends_of(&project.id)), ["remote"]);
     let (_dir, local) = local_project(&mut fixture);
     assert_eq!(fixture.app.host_of(&local), None);
@@ -992,26 +992,26 @@ fn a_host_without_an_open_project_is_left_alone() {
         ..remote_project()
     };
 
-    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
+    let (mut fixture, links) = app_with_hosts(&project, vec![host_config()]);
 
     assert!(links.calls().is_empty());
-    assert_eq!(fixture.app.hosts(), [pc_in(not_connected(None))]);
+    assert_eq!(fixture.app.hosts(), [host_in(not_connected(None))]);
 
-    fixture.app.connect_host(&host("pc"));
-    fixture.app.connect_host(&host("pc"));
+    fixture.app.connect_host(&host("host"));
+    fixture.app.connect_host(&host("host"));
 
-    assert_eq!(links.calls(), [connects(1, &pc_config())]);
+    assert_eq!(links.calls(), [connects(1, &host_config())]);
 }
 
 #[test]
 fn the_reason_of_a_loss_is_kept() {
     let project = remote_project();
-    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
-    connect_host(&mut fixture.app, &links, &host("pc"), offers_remote());
+    let (mut fixture, links) = app_with_hosts(&project, vec![host_config()]);
+    connect_host(&mut fixture.app, &links, &host("host"), offers_remote());
     let lost = |link| HostEvent::Lost {
-        host: host("pc"),
+        host: host("host"),
         link,
-        reason: "the connection to pc was lost".into(),
+        reason: "the connection to host was lost".into(),
     };
 
     // Of another connection than the one there is.
@@ -1020,8 +1020,8 @@ fn the_reason_of_a_loss_is_kept() {
 
     fixture.app.apply_host_event(lost(HostLinkId(1)));
 
-    let reason = Some("the connection to pc was lost");
-    let expected = pc_in(not_connected(reason));
+    let reason = Some("the connection to host was lost");
+    let expected = host_in(not_connected(reason));
     assert_eq!(fixture.app.host_of(&project.id), Some(expected));
     assert!(fixture.app.backends_of(&project.id).is_empty());
     // Nothing connects by itself.
@@ -1035,31 +1035,31 @@ fn a_connected_host_gets_the_current_session_read_again() {
             instruction_files: vec!["AGENTS.md".into()],
             ..remote_project()
         };
-        let (mut fixture, _) = app_with_hosts(&project, vec![pc_config()]);
-        connect_pc(&mut fixture.app, &["remote"]);
+        let (mut fixture, _) = app_with_hosts(&project, vec![host_config()]);
+        connect_host_offering(&mut fixture.app, &["remote"]);
         let session = fixture
             .app
             .new_session(project.id, Scope::Repository(repository("api")))
             .unwrap();
         fixture.app.set_env_open(env_open);
-        lose_pc(&mut fixture.app);
+        lose_host(&mut fixture.app);
         let (reads, asked) = (fixture.files.queries().len(), fixture.git.calls().len());
 
-        connect_pc(&mut fixture.app, &["remote"]);
+        connect_host_offering(&mut fixture.app, &["remote"]);
 
         let queries = &fixture.files.queries()[reads..];
-        let instructions = FilesQuery::Read(on_pc("/w").join("AGENTS.md"));
+        let instructions = FilesQuery::Read(on_host("/w").join("AGENTS.md"));
         assert!(queries.contains(&instructions), "{queries:?}");
         let git = &fixture.git.calls()[asked..];
-        let card = GitCall::Inspect(on_pc("/w/api"));
+        let card = GitCall::Inspect(on_host("/w/api"));
         assert_eq!(git.contains(&card), env_open, "{git:?}");
         assert_eq!(fixture.app.current_session(), Some(session));
         // Nothing of a session on this computer is read when the host is back.
         let (_dir, local) = local_project(&mut fixture);
         fixture.app.new_session(local, Scope::Project).unwrap();
-        lose_pc(&mut fixture.app);
+        lose_host(&mut fixture.app);
         let (reads, asked) = (fixture.files.queries().len(), fixture.git.calls().len());
-        connect_pc(&mut fixture.app, &["remote"]);
+        connect_host_offering(&mut fixture.app, &["remote"]);
         assert_eq!(fixture.files.queries().len(), reads);
         assert_eq!(fixture.git.calls().len(), asked);
     }
@@ -1108,52 +1108,52 @@ fn applying_the_configuration_drops_a_host_that_is_gone_and_keeps_the_others_con
     let project = remote_project();
     let server = HostConfig {
         host: host("server"),
-        ..pc_config()
+        ..host_config()
     };
-    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config(), server.clone()]);
-    for name in ["pc", "server"] {
+    let (mut fixture, links) = app_with_hosts(&project, vec![host_config(), server.clone()]);
+    for name in ["host", "server"] {
         connect_host(&mut fixture.app, &links, &host(name), offers_remote());
     }
     let calls = links.calls().len();
 
-    read_configuration(&mut fixture.app, vec![pc_config()]);
+    read_configuration(&mut fixture.app, vec![host_config()]);
 
     // It stays paired, for when it is named again.
     let gone = HostCall::Disconnect(host("server"));
     assert_eq!(links.calls()[calls..], [gone]);
-    assert_eq!(fixture.app.hosts(), [pc_in(CONNECTED)]);
+    assert_eq!(fixture.app.hosts(), [host_in(CONNECTED)]);
     assert_eq!(ids(fixture.app.backends_of(&project.id)), ["remote"]);
 
-    read_configuration(&mut fixture.app, vec![pc_config(), server]);
+    read_configuration(&mut fixture.app, vec![host_config(), server]);
 
     let state = not_connected(None);
     let back = HostView {
         host: host("server"),
         state,
     };
-    assert_eq!(fixture.app.hosts(), [pc_in(CONNECTED), back]);
+    assert_eq!(fixture.app.hosts(), [host_in(CONNECTED), back]);
     assert_eq!(links.calls().len(), calls + 1);
 }
 
 #[test]
 fn projects_of_a_host_that_is_gone_from_the_file_stay() {
     let project = remote_project();
-    let (mut fixture, links) = app_with_hosts(&project, vec![pc_config()]);
-    connect_host(&mut fixture.app, &links, &host("pc"), offers_remote());
+    let (mut fixture, links) = app_with_hosts(&project, vec![host_config()]);
+    connect_host(&mut fixture.app, &links, &host("host"), offers_remote());
 
     read_configuration(&mut fixture.app, Vec::new());
 
     assert!(fixture.app.hosts().is_empty());
     let tree = fixture.app.tree();
     assert_eq!(tree.projects.len(), 1);
-    let expected = pc_in(HostState::NotSetUp);
+    let expected = host_in(HostState::NotSetUp);
     assert_eq!(tree.projects[0].host, Some(expected));
     assert!(fixture.app.backends_of(&project.id).is_empty());
     assert_not_connected(fixture.app.new_session(project.id.clone(), Scope::Project));
 
     // It connects by itself once it is named again.
-    read_configuration(&mut fixture.app, vec![pc_config()]);
-    assert_eq!(links.calls().last(), Some(&connects(2, &pc_config())));
+    read_configuration(&mut fixture.app, vec![host_config()]);
+    assert_eq!(links.calls().last(), Some(&connects(2, &host_config())));
 }
 
 /// A settings layer that opens files with `command`, or says nothing about it.
@@ -1165,12 +1165,12 @@ fn opens_with(command: Option<&str>) -> SettingsLayer {
     layer
 }
 
-/// What opens the files of a session in `api` on `pc`, where the repository, the project and the
-/// entry of `pc` name these commands and this computer's settings name one of their own.
-fn opener_on_pc(
+/// What opens the files of a session in `api` on `host`, where the repository, the project and the
+/// entry of `host` name these commands and this computer's settings name one of their own.
+fn opener_on_host(
     in_api: Option<&str>,
     in_project: Option<&str>,
-    of_pc: Option<&str>,
+    of_host: Option<&str>,
 ) -> Result<String, AppError> {
     let project = remote_project();
     let mut settings = ProjectSettings {
@@ -1188,17 +1188,17 @@ fn opener_on_pc(
     store.set_default_settings(settings);
     let (backends, default) = single_claude();
     let global = GlobalSettings {
-        layer: opens_with(Some("laptop-open {path}")),
+        layer: opens_with(Some("client-open {path}")),
         ..GlobalSettings::default()
     };
     let mut fixture = fixture_global(store, backends, default, global);
     let config = HostConfig {
-        file_opener: of_pc.map(|command| FileOpener::parse(command).unwrap()),
-        ..pc_config()
+        file_opener: of_host.map(|command| FileOpener::parse(command).unwrap()),
+        ..host_config()
     };
     let links = RecordingHostLinks::new();
     fixture.app.set_hosts(Box::new(links), vec![config]);
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     let scope = Scope::Repository(repository("api"));
     let session = fixture.app.new_session(project.id, scope).unwrap();
     fixture
@@ -1209,31 +1209,37 @@ fn opener_on_pc(
 
 #[test]
 fn a_hosts_files_open_with_the_command_nearest_to_the_session() {
-    let (api, project, pc) = (
+    let (api, project, the_host) = (
         Some("api-open {path}"),
         Some("project-open {path}"),
-        Some("pc-open {path}"),
+        Some("host-open {path}"),
     );
 
-    assert_eq!(opener_on_pc(api, project, pc).unwrap(), "api-open {path}");
     assert_eq!(
-        opener_on_pc(None, project, pc).unwrap(),
+        opener_on_host(api, project, the_host).unwrap(),
+        "api-open {path}"
+    );
+    assert_eq!(
+        opener_on_host(None, project, the_host).unwrap(),
         "project-open {path}"
     );
-    assert_eq!(opener_on_pc(None, None, pc).unwrap(), "pc-open {path}");
+    assert_eq!(
+        opener_on_host(None, None, the_host).unwrap(),
+        "host-open {path}"
+    );
 }
 
 #[test]
 fn this_computers_own_opener_is_never_used_for_a_hosts_files() {
-    let error = opener_on_pc(None, None, None).unwrap_err();
+    let error = opener_on_host(None, None, None).unwrap_err();
 
     assert!(
-        matches!(&error, AppError::NoFileOpener(on) if *on == host("pc")),
+        matches!(&error, AppError::NoFileOpener(on) if *on == host("host")),
         "{error:?}"
     );
     assert_eq!(
         error.to_string(),
-        "set a file opener for pc in the settings, under Hosts, to open its files"
+        "set a file opener for host in the settings, under Hosts, to open its files"
     );
 }
 
@@ -1244,7 +1250,10 @@ fn a_session_shortens_paths_by_the_home_of_its_machine() {
     let there = fixture.app.new_session(remote, Scope::Project).unwrap();
     let here = fixture.app.new_session(local, Scope::Project).unwrap();
 
-    assert_eq!(fixture.app.session_home(&there), Some(&on_pc("/home/pc")));
+    assert_eq!(
+        fixture.app.session_home(&there),
+        Some(&on_host("/home/host"))
+    );
     assert_eq!(
         fixture.app.session_home(&here),
         fixture.app.home_on(&Machine::Local)
@@ -1257,7 +1266,7 @@ fn a_session_being_prepared_shortens_paths_by_the_home_of_its_machine() {
     assert_eq!(fixture.app.draft_home(), None);
 
     fixture.app.prepare_session(remote, Scope::Project).unwrap();
-    assert_eq!(fixture.app.draft_home(), Some(&on_pc("/home/pc")));
+    assert_eq!(fixture.app.draft_home(), Some(&on_host("/home/host")));
 }
 
 #[test]
@@ -1272,7 +1281,7 @@ fn only_a_picture_can_be_attached_to_a_session_on_a_host() {
 
     assert_eq!(
         error.to_string(),
-        "notes.txt is on this computer; copy it to pc and name its path"
+        "notes.txt is on this computer; copy it to host and name its path"
     );
     let picture = Path::new("/home/me/shot.png");
     fixture.app.check_attachment(&there, picture).unwrap();
@@ -1320,7 +1329,7 @@ fn a_prompt_to_a_host_carries_pictures_alone() {
         let error = fixture.app.submit_prepared(&there, "look", list);
         assert_eq!(
             error.unwrap_err().to_string(),
-            format!("{name} is on this computer; copy it to pc and name its path")
+            format!("{name} is on this computer; copy it to host and name its path")
         );
     }
     assert_eq!(fixture.backend.calls(), calls);
@@ -1342,7 +1351,7 @@ fn a_prompt_to_a_host_carries_pictures_alone() {
 fn the_sessions_that_run_on_a_connected_host_are_counted() {
     let (mut fixture, remote) = remote_app();
     let (_dir, local) = local_project(&mut fixture);
-    let pc = host("pc");
+    let the_host = host("host");
     let running = |app: &App| app.running_on_hosts();
     let prompted = |fixture: &mut Fixture, project: &ProjectId| {
         let session = attached_session(fixture, project, Scope::Project);
@@ -1356,17 +1365,17 @@ fn the_sessions_that_run_on_a_connected_host_are_counted() {
     assert_eq!(running(&fixture.app), []);
 
     let _in_a_turn = prompted(&mut fixture, &remote);
-    assert_eq!(running(&fixture.app), [(pc.clone(), 1)]);
+    assert_eq!(running(&fixture.app), [(the_host.clone(), 1)]);
 
     let asking = prompted(&mut fixture, &remote);
     send(&mut fixture, &asking, read_request());
     assert_eq!(status(&fixture.app, &asking), Status::WaitingForYou);
-    assert_eq!(running(&fixture.app), [(pc.clone(), 2)]);
+    assert_eq!(running(&fixture.app), [(the_host.clone(), 2)]);
 
     let working = attached_session(&mut fixture, &remote, Scope::Project);
     fixture.app.set_background(&working, 1);
-    assert_eq!(running(&fixture.app), [(pc, 3)]);
+    assert_eq!(running(&fixture.app), [(the_host, 3)]);
 
-    lose_pc(&mut fixture.app);
+    lose_host(&mut fixture.app);
     assert_eq!(running(&fixture.app), []);
 }

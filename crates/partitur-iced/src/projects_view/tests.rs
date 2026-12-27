@@ -148,7 +148,7 @@ fn without_a_host_the_row_opens_the_dialog() {
 #[test]
 fn with_a_host_the_row_offers_the_machines() {
     let mut on = crate::test_support::on_host();
-    let pc = partitur_core::testing::host("pc");
+    let the_host = partitur_core::testing::host("host");
     let shown = |state: &State, text: &str| simulator(view(state)).find(text.to_owned()).is_ok();
     assert!(!shown(&on.state, "This computer"));
     let sent = clicked(&on.state, "open-project-folder");
@@ -157,12 +157,12 @@ fn with_a_host_the_row_offers_the_machines() {
     apply(&mut on.state, [ProjectsMessage::ToggleMachines]);
 
     assert!(shown(&on.state, "This computer"));
-    assert!(shown(&on.state, "pc"));
+    assert!(shown(&on.state, "host"));
     assert!(shown(&on.state, "not connected"));
     let sent = clicked(&on.state, "open-on-this-computer");
     assert_eq!(sent, [Message::Projects(ProjectsMessage::OpenFolder)]);
-    let sent = clicked(&on.state, "open-on-host-pc");
-    let open = ProjectsMessage::OpenOn(pc);
+    let sent = clicked(&on.state, "open-on-host-host");
+    let open = ProjectsMessage::OpenOn(the_host);
     assert_eq!(sent, [Message::Projects(open.clone())]);
 
     apply(&mut on.state, [open]);
@@ -187,7 +187,7 @@ fn a_machine_is_picked_with_the_keys() {
     assert_eq!(on.state.projects.machine, Some(0));
     for _ in 0..2 {
         press(&mut on.state, BareKey::ArrowDown);
-        assert_eq!(on.state.projects.machine, Some(1), "pc is the last");
+        assert_eq!(on.state.projects.machine, Some(1), "host is the last");
     }
     press(&mut on.state, BareKey::Escape);
     assert_eq!(on.state.projects.machine, None);
@@ -3598,7 +3598,7 @@ fn tree_shows(state: &State, text: &str) -> bool {
     simulator(view(state)).find(text.to_owned()).is_ok()
 }
 
-/// The Projects tab with a session on `pc`, which is connected, and the project.
+/// The Projects tab with a session on `host`, which is connected, and the project.
 fn remote_tree() -> (crate::test_support::OnHost, SessionId, ProjectId) {
     let (mut on, session) =
         crate::test_support::session_on_host(partitur_core::Folder::MainCheckout);
@@ -3612,7 +3612,7 @@ fn a_remote_project_names_its_host() {
     let (on, ..) = remote_tree();
 
     assert!(tree_shows(&on.state, "partitur"));
-    assert!(tree_shows(&on.state, "· pc"));
+    assert!(tree_shows(&on.state, "· host"));
     for absent in ["· not connected", "· connecting…", "Connect"] {
         assert!(!tree_shows(&on.state, absent), "{absent}");
     }
@@ -3622,12 +3622,12 @@ fn a_remote_project_names_its_host() {
 fn an_absent_host_shows_its_state() {
     let (mut on, ..) = remote_tree();
 
-    on.lose("pc does not answer");
-    assert!(tree_shows(&on.state, "· pc"));
+    on.lose("host does not answer");
+    assert!(tree_shows(&on.state, "· host"));
     assert!(tree_shows(&on.state, "· not connected"));
-    assert!(!tree_shows(&on.state, "pc does not answer"));
+    assert!(!tree_shows(&on.state, "host does not answer"));
 
-    let connect = ProjectsMessage::ConnectHost(partitur_core::testing::host("pc"));
+    let connect = ProjectsMessage::ConnectHost(partitur_core::testing::host("host"));
     apply(&mut on.state, [connect]);
     assert!(tree_shows(&on.state, "· connecting…"));
 
@@ -3638,7 +3638,7 @@ fn an_absent_host_shows_its_state() {
 #[test]
 fn the_state_opens_the_reason_and_connect() {
     let (mut on, _, project) = remote_tree();
-    on.lose("pc does not answer");
+    on.lose("host does not answer");
 
     let sent = clicked(&on.state, &format!("host-state-{project}"));
     let toggle = ProjectsMessage::ToggleHost(project);
@@ -3646,13 +3646,13 @@ fn the_state_opens_the_reason_and_connect() {
     assert!(sent.contains(&Message::Projects(toggle.clone())));
     apply(&mut on.state, [toggle.clone()]);
 
-    assert!(tree_shows(&on.state, "pc does not answer"));
+    assert!(tree_shows(&on.state, "host does not answer"));
     let sent = clicked(&on.state, crate::away::CONNECT);
-    let connect = ProjectsMessage::ConnectHost(partitur_core::testing::host("pc"));
+    let connect = ProjectsMessage::ConnectHost(partitur_core::testing::host("host"));
     assert_eq!(sent, [Message::Projects(connect)]);
 
     apply(&mut on.state, [toggle]);
-    assert!(!tree_shows(&on.state, "pc does not answer"));
+    assert!(!tree_shows(&on.state, "host does not answer"));
 }
 
 #[test]
@@ -3662,7 +3662,7 @@ fn sessions_of_an_absent_host_are_dimmed_and_keep_their_status() {
     let before = status(&on.state);
     assert!(tree_shows(&on.state, "idle"));
 
-    on.lose("pc does not answer");
+    on.lose("host does not answer");
 
     assert_eq!(on.state.app.tree().projects[0].sessions[0].id, session);
     assert_eq!(status(&on.state), before);
@@ -3680,7 +3680,7 @@ fn a_local_project_looks_as_before() {
     let fixture = orchestrated();
     let mut ui = simulator(view(&fixture.state));
 
-    assert_eq!(shown(&mut ui, "· pc"), 0);
+    assert_eq!(shown(&mut ui, "· host"), 0);
     assert_eq!(shown(&mut ui, "Connect"), 0);
     let project = &fixture.state.app.tree().projects[0];
     assert_eq!(project.host, None);

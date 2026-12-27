@@ -62,12 +62,12 @@ mod tests {
         let mut on = on_host();
         on.state
             .app
-            .connect_host(&partitur_core::testing::host("pc"));
+            .connect_host(&partitur_core::testing::host("host"));
         on.connect();
         let roots = [
             at("/home/me/shop"),
-            at_host("pc", "/home/pc/api"),
-            at_host("pc", "/home/me/web"),
+            at_host("host", "/home/host/api"),
+            at_host("host", "/home/me/web"),
         ];
         for root in roots {
             on.files.add_folder(root.clone());
@@ -172,7 +172,7 @@ mod tests {
         let home = &at("/home/me");
 
         assert_eq!(
-            abbreviated(&at_host("pc", "/home/me/a"), Some(home)),
+            abbreviated(&at_host("host", "/home/me/a"), Some(home)),
             "/home/me/a"
         );
     }

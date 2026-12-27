@@ -80,10 +80,10 @@ impl WrongMachine {
 /// assert!(file.starts_with(&folder));
 /// assert!(file.on(&Machine::Local).is_ok());
 ///
-/// let refused = file.on(&Machine::Host(HostId::try_from("pc")?)).unwrap_err();
+/// let refused = file.on(&Machine::Host(HostId::try_from("host")?)).unwrap_err();
 /// assert_eq!(
 ///     refused.to_string(),
-///     "/work/shop/src/main.rs is on this computer, not on pc"
+///     "/work/shop/src/main.rs is on this computer, not on host"
 /// );
 /// # Ok::<(), partitur_core::InvalidHostId>(())
 /// ```
@@ -242,12 +242,12 @@ impl MachinePath {
 /// ```
 /// use partitur_core::{HostId, Machine, MachinePath, typed_folder};
 ///
-/// let pc = Machine::Host(HostId::try_from("pc")?);
-/// let home = MachinePath::new(pc.clone(), "/home/pc");
+/// let host = Machine::Host(HostId::try_from("host")?);
+/// let home = MachinePath::new(host.clone(), "/home/host");
 ///
-/// let folder = typed_folder("~/work/shop/", &pc, Some(&home));
-/// assert_eq!(folder, Some(MachinePath::new(pc.clone(), "/home/pc/work/shop")));
-/// assert_eq!(typed_folder("work/shop", &pc, Some(&home)), None);
+/// let folder = typed_folder("~/work/shop/", &host, Some(&home));
+/// assert_eq!(folder, Some(MachinePath::new(host.clone(), "/home/host/work/shop")));
+/// assert_eq!(typed_folder("work/shop", &host, Some(&home)), None);
 /// # Ok::<(), partitur_core::InvalidHostId>(())
 /// ```
 #[must_use]
@@ -392,24 +392,27 @@ mod tests {
 
     use crate::testing::{at, at_host};
 
-    fn pc() -> Machine {
-        Machine::Host(crate::testing::host("pc"))
+    fn the_host() -> Machine {
+        Machine::Host(crate::testing::host("host"))
     }
 
     #[test]
     fn a_path_is_read_on_its_own_machine() {
         assert_eq!(at("/w/a").on(&Machine::Local), Ok(Path::new("/w/a")));
-        assert_eq!(at_host("pc", "/w/a").on(&pc()), Ok(Path::new("/w/a")));
+        assert_eq!(
+            at_host("host", "/w/a").on(&the_host()),
+            Ok(Path::new("/w/a"))
+        );
     }
 
     #[test]
     fn a_path_is_refused_on_another_machine() {
-        let error = at_host("pc", "/w/a").on(&Machine::Local).unwrap_err();
-        assert_eq!(error.to_string(), "/w/a is on pc, not on this computer");
-        let error = at("/w/a").on(&pc()).unwrap_err();
-        assert_eq!(error.to_string(), "/w/a is on this computer, not on pc");
+        let error = at_host("host", "/w/a").on(&Machine::Local).unwrap_err();
+        assert_eq!(error.to_string(), "/w/a is on host, not on this computer");
+        let error = at("/w/a").on(&the_host()).unwrap_err();
+        assert_eq!(error.to_string(), "/w/a is on this computer, not on host");
         assert!(
-            at_host("pc", "/w/a")
+            at_host("host", "/w/a")
                 .on(&Machine::Host(crate::testing::host("mac")))
                 .is_err()
         );
@@ -417,24 +420,24 @@ mod tests {
 
     #[test]
     fn a_typed_folder_starts_at_the_root_or_at_home() {
-        let home = at_host("pc", "/home/pc");
-        let typed = |text| typed_folder(text, &pc(), Some(&home));
+        let home = at_host("host", "/home/host");
+        let typed = |text| typed_folder(text, &the_host(), Some(&home));
 
         assert_eq!(typed("~"), Some(home.clone()));
         assert_eq!(typed("~/"), Some(home.clone()));
-        assert_eq!(typed("~/a"), Some(at_host("pc", "/home/pc/a")));
-        assert_eq!(typed("~//a/"), Some(at_host("pc", "/home/pc/a")));
-        assert_eq!(typed("/a"), Some(at_host("pc", "/a")));
-        assert_eq!(typed("/"), Some(at_host("pc", "/")));
+        assert_eq!(typed("~/a"), Some(at_host("host", "/home/host/a")));
+        assert_eq!(typed("~//a/"), Some(at_host("host", "/home/host/a")));
+        assert_eq!(typed("/a"), Some(at_host("host", "/a")));
+        assert_eq!(typed("/"), Some(at_host("host", "/")));
         for relative in ["a", "", "~a", "./a", "../a"] {
             assert_eq!(typed(relative), None, "{relative}");
         }
 
-        assert_eq!(typed_folder("~", &pc(), None), None);
-        assert_eq!(typed_folder("~/a", &pc(), None), None);
+        assert_eq!(typed_folder("~", &the_host(), None), None);
+        assert_eq!(typed_folder("~/a", &the_host(), None), None);
         assert_eq!(
-            typed_folder("/a", &pc(), None),
-            Some(at_host("pc", "/a")),
+            typed_folder("/a", &the_host(), None),
+            Some(at_host("host", "/a")),
             "no home is needed"
         );
     }
@@ -452,38 +455,38 @@ mod tests {
 
     #[test]
     fn two_dots_in_a_typed_folder_take_back_a_name() {
-        let home = at_host("pc", "/home/pc");
-        let typed = |text| typed_folder(text, &pc(), Some(&home));
+        let home = at_host("host", "/home/host");
+        let typed = |text| typed_folder(text, &the_host(), Some(&home));
         let shown = |path: Option<MachinePath>| path.unwrap().display().to_string();
 
-        assert_eq!(typed("~/.."), Some(at_host("pc", "/home")));
-        assert_eq!(typed("/a/b/../c"), Some(at_host("pc", "/a/c")));
-        assert_eq!(typed("/.."), Some(at_host("pc", "/")));
+        assert_eq!(typed("~/.."), Some(at_host("host", "/home")));
+        assert_eq!(typed("/a/b/../c"), Some(at_host("host", "/a/c")));
+        assert_eq!(typed("/.."), Some(at_host("host", "/")));
         assert_eq!(shown(typed("/a/./b/")), "/a/b");
     }
 
     #[test]
     fn a_path_names_its_machine() {
         assert_eq!(at("/w").machine(), &Machine::Local);
-        assert_eq!(at_host("pc", "/w").machine(), &pc());
+        assert_eq!(at_host("host", "/w").machine(), &the_host());
     }
 
     #[test]
     fn the_same_folder_on_two_machines_is_two_paths() {
-        assert_ne!(at("/w"), at_host("pc", "/w"));
-        let both = HashSet::from([at("/w"), at_host("pc", "/w"), at("/w")]);
+        assert_ne!(at("/w"), at_host("host", "/w"));
+        let both = HashSet::from([at("/w"), at_host("host", "/w"), at("/w")]);
         assert_eq!(both.len(), 2);
     }
 
     #[test]
     fn joining_keeps_the_machine() {
-        assert_eq!(at_host("pc", "/w").join("a"), at_host("pc", "/w/a"));
-        assert_eq!(at_host("pc", "/w").join("/b"), at_host("pc", "/b"));
+        assert_eq!(at_host("host", "/w").join("a"), at_host("host", "/w/a"));
+        assert_eq!(at_host("host", "/w").join("/b"), at_host("host", "/b"));
     }
 
     #[test]
     fn what_is_below_a_folder_is_read_from_a_path_written_on_its_machine() {
-        let folder = at_host("pc", "/w");
+        let folder = at_host("host", "/w");
 
         assert_eq!(folder.below(Path::new("/w/a/b")), Some(Path::new("a/b")));
         assert_eq!(folder.below(Path::new("/w")), Some(Path::new("")));
@@ -493,13 +496,16 @@ mod tests {
 
     #[test]
     fn another_path_beside_one_is_on_its_machine() {
-        assert_eq!(at_host("pc", "/w").beside("/x"), at_host("pc", "/x"));
+        assert_eq!(at_host("host", "/w").beside("/x"), at_host("host", "/x"));
         assert_eq!(at("/w").beside("x"), at("x"));
     }
 
     #[test]
     fn the_parent_keeps_the_machine() {
-        assert_eq!(at_host("pc", "/w/a").parent(), Some(at_host("pc", "/w")));
+        assert_eq!(
+            at_host("host", "/w/a").parent(),
+            Some(at_host("host", "/w"))
+        );
         assert_eq!(at("/").parent(), None);
     }
 
@@ -513,20 +519,20 @@ mod tests {
     fn a_prefix_counts_only_on_the_same_machine() {
         assert!(at("/w/a").starts_with(&at("/w")));
         assert!(!at("/w/a").starts_with(&at("/x")));
-        assert!(!at("/w/a").starts_with(&at_host("pc", "/w")));
+        assert!(!at("/w/a").starts_with(&at_host("host", "/w")));
         let rest = at("/w/a").strip_prefix(&at("/w")).unwrap();
         assert_eq!(rest.display().to_string(), "a");
         assert_eq!(
-            at_host("pc", "/w/a").strip_prefix(&at_host("pc", "/w")),
-            Some(at_host("pc", "a"))
+            at_host("host", "/w/a").strip_prefix(&at_host("host", "/w")),
+            Some(at_host("host", "a"))
         );
-        assert_eq!(at("/w/a").strip_prefix(&at_host("pc", "/w")), None);
+        assert_eq!(at("/w/a").strip_prefix(&at_host("host", "/w")), None);
         assert_eq!(at("/w/a").strip_prefix(&at("/x")), None);
     }
 
     #[test]
     fn the_core_reads_a_path_whatever_its_machine() {
-        assert_eq!(at_host("pc", "/w/a").as_path(), Path::new("/w/a"));
+        assert_eq!(at_host("host", "/w/a").as_path(), Path::new("/w/a"));
     }
 
     /// What a stored value with paths looks like.

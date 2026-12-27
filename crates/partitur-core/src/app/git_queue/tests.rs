@@ -97,5 +97,5 @@ fn the_same_repository_on_another_machine_is_not_busy() {
     queue.started(GitRequestId(1), vec![at("/w/api")]);
 
     assert!(queue.is_busy(&at("/w/api")));
-    assert!(!queue.is_busy(&at_host("pc", "/w/api")));
+    assert!(!queue.is_busy(&at_host("host", "/w/api")));
 }

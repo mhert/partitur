@@ -1,4 +1,4 @@
-//! The files behind the pairing of two computers: the keys, the paired laptops and the offered
+//! The files behind the pairing of two computers: the keys, the paired clients and the offered
 //! code.
 //!
 //! All of them are below the data folder:
@@ -7,9 +7,9 @@
 //! serve/identity.json                  this computer as a host: certificate and key
 //! serve/serve.lock                     locked while `partitur serve` runs
 //! serve/code.json                      the offered code and when it ends
-//! serve/laptops/<fingerprint>.json     one paired laptop: its name and certificate
+//! serve/clients/<fingerprint>.json     one paired client: its name and certificate
 //! serve/pairings.lock                  locked while one of the files in `serve` is changed
-//! remote/identity.json                 this computer as a laptop
+//! remote/identity.json                 this computer as a client
 //! remote/hosts.json                    the certificates of the hosts it was paired with
 //! remote/pairings.lock                 locked while one of these two is changed
 //! ```
@@ -21,14 +21,14 @@
 //!
 //! **Damage.** A file that is not what Partitur writes there is an error that names it, and it
 //! stays as it is. A new identity in place of a damaged one would lock out every paired computer
-//! without a word, and a list without the damaged laptop would look whole. In `laptops`, every
-//! file that ends in `.json` has to be a laptop under the fingerprint of its certificate. The
+//! without a word, and a list without the damaged client would look whole. In `clients`, every
+//! file that ends in `.json` has to be a client under the fingerprint of its certificate. The
 //! others there are none and no error, such as the `.tmp` file that an interrupted write left. A
 //! file that disappears between listing the folder and reading it was unpaired just then, so that
-//! laptop is gone.
+//! client is gone.
 //!
 //! **Two processes.** `partitur pair` and `partitur unpair` change files beside a running
-//! `partitur serve`. Each laptop has a file of its own, so that neither side writes a list that is
+//! `partitur serve`. Each client has a file of its own, so that neither side writes a list that is
 //! older than the other's change. Whoever changes a file holds the lock on `pairings.lock`, from
 //! the look at what is there until the change is done, and the others wait. After three seconds
 //! they give up with [`PairingsError::Busy`] and have changed nothing. So the code that `serve`
@@ -51,7 +51,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use partitur_core::StoreError;
 use partitur_remote::{
-    Certificate, CertificateError, Identity, LaptopName, PairedLaptop, PairingCode, PairingOffer,
+    Certificate, CertificateError, ClientName, Identity, PairedClient, PairingCode, PairingOffer,
 };
 use partitur_store::write_privately;
 use serde::de::DeserializeOwned;
@@ -63,24 +63,24 @@ pub use known_hosts::KnownHostsFile;
 /// The folder of the data folder that holds what this computer is as a host.
 const HOST: &str = "serve";
 
-/// The folder of the data folder that holds what this computer is as a laptop.
-const LAPTOP: &str = "remote";
+/// The folder of the data folder that holds what this computer is as a client.
+const CLIENT: &str = "remote";
 
 const IDENTITY: &str = "identity.json";
 const CODE: &str = "code.json";
-const LAPTOPS: &str = "laptops";
+const CLIENTS: &str = "clients";
 const SERVE_LOCK: &str = "serve.lock";
 const CHANGE_LOCK: &str = "pairings.lock";
 
-/// What the name of a laptop's file ends in.
-const LAPTOP_SUFFIX: &str = ".json";
+/// What the name of a client's file ends in.
+const CLIENT_SUFFIX: &str = ".json";
 
 /// How long a start of `serve` waits for those who only ask whether one runs.
 const PATIENCE: Duration = Duration::from_secs(1);
 
 /// How long a change waits for another one. A change takes milliseconds, on a slow disk perhaps a
 /// second. A process that was stopped in the middle of one holds the lock until it goes on, and
-/// `serve` must not wait for that: until it has read the files again, a laptop that was unpaired
+/// `serve` must not wait for that: until it has read the files again, a client that was unpaired
 /// stays connected.
 const CHANGE_PATIENCE: Duration = Duration::from_secs(3);
 
@@ -153,9 +153,9 @@ pub(crate) struct HostFiles {
 /// What [`HostFiles::forget`] did.
 #[derive(Debug)]
 pub(crate) struct Forgotten {
-    /// Whether there was a laptop of that name.
+    /// Whether there was a client of that name.
     pub(crate) found: bool,
-    /// The first file that could not be read. It may be another laptop, or the one that was asked
+    /// The first file that could not be read. It may be another client, or the one that was asked
     /// for when that was not found.
     pub(crate) unread: Option<PairingsError>,
 }
@@ -217,103 +217,103 @@ impl HostFiles {
         self.folder.identity()
     }
 
-    /// The paired laptops, by name.
+    /// The paired clients, by name.
     ///
     /// # Errors
     ///
-    /// Returns [`PairingsError::Damaged`] when one of the files is no laptop, and
+    /// Returns [`PairingsError::Damaged`] when one of the files is no client, and
     /// [`PairingsError::Io`] when one or the folder cannot be read. The others are not told then.
-    pub(crate) fn laptops(&self) -> Result<Vec<PairedLaptop>, PairingsError> {
-        let (laptops, unread) = self.readable_laptops()?;
-        unread.map_or(Ok(laptops), Err)
+    pub(crate) fn clients(&self) -> Result<Vec<PairedClient>, PairingsError> {
+        let (clients, unread) = self.readable_clients()?;
+        unread.map_or(Ok(clients), Err)
     }
 
-    /// The paired laptops whose files can be read, by name, and why the first of the others cannot.
+    /// The paired clients whose files can be read, by name, and why the first of the others cannot.
     ///
     /// # Errors
     ///
     /// Returns [`PairingsError::Io`] when the folder cannot be read.
-    fn readable_laptops(
+    fn readable_clients(
         &self,
-    ) -> Result<(Vec<PairedLaptop>, Option<PairingsError>), PairingsError> {
-        let folder = self.folder.file(LAPTOPS);
+    ) -> Result<(Vec<PairedClient>, Option<PairingsError>), PairingsError> {
+        let folder = self.folder.file(CLIENTS);
         let Some(entries) = if_there(fs::read_dir(&folder), &folder)? else {
             return Ok((Vec::new(), None));
         };
-        let (mut laptops, mut unread) = (Vec::new(), None);
+        let (mut clients, mut unread) = (Vec::new(), None);
         for entry in entries {
             let path = entry.map_err(io_error(&folder))?.path();
             // Not `extension`, which finds none in a file that is called `.json`.
             let name = path.as_os_str().as_encoded_bytes();
-            if name.ends_with(LAPTOP_SUFFIX.as_bytes()) {
-                match load(&path, |file: LaptopFile| file.laptop(&path)) {
-                    Ok(laptop) => laptops.extend(laptop),
+            if name.ends_with(CLIENT_SUFFIX.as_bytes()) {
+                match load(&path, |file: ClientFile| file.client(&path)) {
+                    Ok(client) => clients.extend(client),
                     Err(error) => {
                         unread.get_or_insert(error);
                     }
                 }
             }
         }
-        laptops.sort_by_cached_key(|laptop| laptop.name.to_string());
-        Ok((laptops, unread))
+        clients.sort_by_cached_key(|client| client.name.to_string());
+        Ok((clients, unread))
     }
 
-    /// Whether the laptop with `certificate` has no file, and so is not paired. A file that is
+    /// Whether the client with `certificate` has no file, and so is not paired. A file that is
     /// damaged is there, and one that cannot be looked for may be.
     pub(crate) fn is_gone(&self, certificate: &Certificate) -> bool {
-        matches!(self.laptop_file(certificate).try_exists(), Ok(false))
+        matches!(self.client_file(certificate).try_exists(), Ok(false))
     }
 
-    /// Keeps the laptop with `certificate` under `name`, or under the name with the next free
-    /// number (`laptop 2`), and returns what it is called now. One that was paired before is
+    /// Keeps the client with `certificate` under `name`, or under the name with the next free
+    /// number (`client 2`), and returns what it is called now. One that was paired before is
     /// replaced.
     ///
     /// # Errors
     ///
-    /// Fails as [`laptops`](Self::laptops) does, when the file cannot be written, and with
+    /// Fails as [`clients`](Self::clients) does, when the file cannot be written, and with
     /// [`PairingsError::Busy`] when another change does not end.
     pub(crate) fn remember(
         &self,
-        name: &LaptopName,
+        name: &ClientName,
         certificate: &Certificate,
-    ) -> Result<PairedLaptop, PairingsError> {
+    ) -> Result<PairedClient, PairingsError> {
         let _turn = self.folder.turn()?;
-        let mut others = self.laptops()?;
+        let mut others = self.clients()?;
         others.retain(|other| other.certificate != *certificate);
-        // No two numbers give the same name, so one number more than there are other laptops is
+        // No two numbers give the same name, so one number more than there are other clients is
         // enough. The name itself does not count: where it is cut, its own number gives it again.
         let numbers = (2..).take(others.len() + 1);
         let mut names = iter::once(name.clone()).chain(numbers.map(|number| name.numbered(number)));
         let free = names.find(|name| others.iter().all(|other| other.name != *name));
-        let path = self.laptop_file(certificate);
+        let path = self.client_file(certificate);
         // Not reached, but a name that is taken must never be given.
         let free = free.ok_or_else(|| io_error(&path)(io::Error::other("no name is free")))?;
-        let file = LaptopFile {
+        let file = ClientFile {
             name: free.to_string(),
             certificate: BASE64.encode(certificate.as_der()),
         };
         save(&path, &file)?;
-        Ok(PairedLaptop {
+        Ok(PairedClient {
             name: free,
             certificate: certificate.clone(),
         })
     }
 
-    /// Removes the laptop called `name`. The damaged file of another one does not keep it: whoever
-    /// removes a laptop wants it out now.
+    /// Removes the client called `name`. The damaged file of another one does not keep it: whoever
+    /// removes a client wants it out now.
     ///
     /// # Errors
     ///
     /// Fails when the folder cannot be read, when the file cannot be removed, and with
     /// [`PairingsError::Busy`] when another change does not end.
-    pub(crate) fn forget(&self, name: &LaptopName) -> Result<Forgotten, PairingsError> {
+    pub(crate) fn forget(&self, name: &ClientName) -> Result<Forgotten, PairingsError> {
         let _turn = self.folder.turn()?;
-        let (mut laptops, unread) = self.readable_laptops()?;
-        laptops.retain(|laptop| laptop.name == *name);
-        for laptop in &laptops {
-            remove(&self.laptop_file(&laptop.certificate))?;
+        let (mut clients, unread) = self.readable_clients()?;
+        clients.retain(|client| client.name == *name);
+        for client in &clients {
+            remove(&self.client_file(&client.certificate))?;
         }
-        let found = !laptops.is_empty();
+        let found = !clients.is_empty();
         Ok(Forgotten { found, unread })
     }
 
@@ -360,11 +360,11 @@ impl HostFiles {
         Ok(())
     }
 
-    /// Where the laptop with `certificate` is kept.
-    fn laptop_file(&self, certificate: &Certificate) -> PathBuf {
+    /// Where the client with `certificate` is kept.
+    fn client_file(&self, certificate: &Certificate) -> PathBuf {
         self.folder
-            .file(LAPTOPS)
-            .join(laptop_file_name(certificate))
+            .file(CLIENTS)
+            .join(client_file_name(certificate))
     }
 }
 
@@ -453,20 +453,20 @@ impl IdentityFile {
 }
 
 #[derive(Serialize, Deserialize)]
-struct LaptopFile {
+struct ClientFile {
     name: String,
     certificate: String,
 }
 
-impl LaptopFile {
-    /// The laptop that was read from `path`.
-    fn laptop(self, path: &Path) -> Result<PairedLaptop, Damage> {
+impl ClientFile {
+    /// The client that was read from `path`.
+    fn client(self, path: &Path) -> Result<PairedClient, Damage> {
         let certificate = certificate(&self.certificate)?;
-        if path.file_name() != Some(OsStr::new(&laptop_file_name(&certificate))) {
+        if path.file_name() != Some(OsStr::new(&client_file_name(&certificate))) {
             return Err(Damage::OtherCertificate);
         }
         let name = self.name.parse().map_err(|_| Damage::Unreadable)?;
-        Ok(PairedLaptop { name, certificate })
+        Ok(PairedClient { name, certificate })
     }
 }
 
@@ -485,9 +485,9 @@ impl CodeFile {
     }
 }
 
-/// The name of the file that a laptop with `certificate` is kept in.
-fn laptop_file_name(certificate: &Certificate) -> String {
-    format!("{}{LAPTOP_SUFFIX}", certificate.fingerprint())
+/// The name of the file that a client with `certificate` is kept in.
+fn client_file_name(certificate: &Certificate) -> String {
+    format!("{}{CLIENT_SUFFIX}", certificate.fingerprint())
 }
 
 fn bytes(base64: &str) -> Result<Vec<u8>, Damage> {
@@ -524,7 +524,7 @@ fn save(path: &Path, file: &impl Serialize) -> Result<(), PairingsError> {
 }
 
 /// Removes the file at `path`, if it is there. On Unix the folder is flushed, so that a power cut
-/// does not bring back an unpaired laptop or a spent code.
+/// does not bring back an unpaired client or a spent code.
 fn remove(path: &Path) -> Result<(), PairingsError> {
     if_there(fs::remove_file(path), path)?;
     #[cfg(unix)]
@@ -585,9 +585,9 @@ mod tests {
 
     const MOMENT: Duration = Duration::from_millis(200);
 
-    /// The identity of this computer as a laptop.
+    /// The identity of this computer as a client.
     fn own_identity(data_dir: &Path) -> Result<Identity, PairingsError> {
-        Folder::new(data_dir.join(LAPTOP)).identity()
+        Folder::new(data_dir.join(CLIENT)).identity()
     }
 
     fn host_files(data_dir: &tempfile::TempDir) -> HostFiles {
@@ -598,20 +598,20 @@ mod tests {
         Identity::generate().unwrap().certificate().clone()
     }
 
-    fn name(text: &str) -> LaptopName {
+    fn name(text: &str) -> ClientName {
         text.parse().unwrap()
     }
 
-    /// The names of the paired laptops.
+    /// The names of the paired clients.
     fn names(files: &HostFiles) -> Vec<String> {
-        let laptops = files.laptops().unwrap();
-        laptops.iter().map(|one| one.name.to_string()).collect()
+        let clients = files.clients().unwrap();
+        clients.iter().map(|one| one.name.to_string()).collect()
     }
 
-    /// Where the laptop with `fingerprint` is kept.
-    fn laptop_file(data_dir: &tempfile::TempDir, fingerprint: Fingerprint) -> PathBuf {
-        let laptops = data_dir.path().join("serve").join("laptops");
-        laptops.join(format!("{fingerprint}.json"))
+    /// Where the client with `fingerprint` is kept.
+    fn client_file(data_dir: &tempfile::TempDir, fingerprint: Fingerprint) -> PathBuf {
+        let clients = data_dir.path().join("serve").join("clients");
+        clients.join(format!("{fingerprint}.json"))
     }
 
     fn code() -> PairingCode {
@@ -679,29 +679,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_laptop_without_a_file_is_gone() {
+    fn only_a_client_without_a_file_is_gone() {
         let data_dir = tempfile::tempdir().unwrap();
         let files = host_files(&data_dir);
-        let laptop = certificate();
-        assert!(files.is_gone(&laptop));
+        let client = certificate();
+        assert!(files.is_gone(&client));
 
-        files.remember(&name("laptop"), &laptop).unwrap();
-        assert!(!files.is_gone(&laptop));
+        files.remember(&name("client"), &client).unwrap();
+        assert!(!files.is_gone(&client));
         assert!(files.is_gone(&certificate()));
 
-        damage(&laptop_file(&data_dir, laptop.fingerprint()));
-        assert!(!files.is_gone(&laptop));
+        damage(&client_file(&data_dir, client.fingerprint()));
+        assert!(!files.is_gone(&client));
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_laptop_that_cannot_be_looked_for_is_not_gone() {
+    fn a_client_that_cannot_be_looked_for_is_not_gone() {
         let data_dir = tempfile::tempdir().unwrap();
         let files = host_files(&data_dir);
         fs::create_dir(files.folder()).unwrap();
         // A link to itself leads nowhere, for the owner of the folder and for root.
-        let laptops = files.folder().join("laptops");
-        std::os::unix::fs::symlink(&laptops, &laptops).unwrap();
+        let clients = files.folder().join("clients");
+        std::os::unix::fs::symlink(&clients, &clients).unwrap();
 
         assert!(!files.is_gone(&certificate()));
     }
@@ -711,16 +711,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
 
         let host = host_files(&dir).identity().unwrap();
-        let laptop = own_identity(dir.path()).unwrap();
+        let client = own_identity(dir.path()).unwrap();
 
         let again = host_files(&dir).identity().unwrap();
         assert_eq!(again.certificate(), host.certificate());
         assert_eq!(again.key_der(), host.key_der());
         let again = own_identity(dir.path()).unwrap();
-        assert_eq!(again.certificate(), laptop.certificate());
-        assert_eq!(again.key_der(), laptop.key_der());
+        assert_eq!(again.certificate(), client.certificate());
+        assert_eq!(again.key_der(), client.key_der());
         // A computer that is both is not known by the same key.
-        assert_ne!(host.certificate(), laptop.certificate());
+        assert_ne!(host.certificate(), client.certificate());
         assert!(dir.path().join("serve/identity.json").is_file());
         assert!(dir.path().join("remote/identity.json").is_file());
     }
@@ -796,38 +796,38 @@ mod tests {
     }
 
     #[test]
-    fn laptops_are_remembered_by_certificate() {
+    fn clients_are_remembered_by_certificate() {
         let dir = tempfile::tempdir().unwrap();
         let files = host_files(&dir);
         let (first, second, third) = (certificate(), certificate(), certificate());
-        assert_eq!(files.laptops().unwrap(), []);
+        assert_eq!(files.clients().unwrap(), []);
 
         for (certificate, kept_as) in [
-            (&first, "laptop"),
-            (&second, "laptop 2"),
-            (&third, "laptop 3"),
+            (&first, "client"),
+            (&second, "client 2"),
+            (&third, "client 3"),
             // Paired again it keeps the name that is free without it.
-            (&second, "laptop 2"),
+            (&second, "client 2"),
         ] {
-            let laptop = files.remember(&name("laptop"), certificate).unwrap();
+            let client = files.remember(&name("client"), certificate).unwrap();
 
-            assert_eq!(laptop.name, name(kept_as));
-            assert_eq!(laptop.certificate, *certificate);
+            assert_eq!(client.name, name(kept_as));
+            assert_eq!(client.certificate, *certificate);
         }
-        assert_eq!(names(&files), ["laptop", "laptop 2", "laptop 3"]);
+        assert_eq!(names(&files), ["client", "client 2", "client 3"]);
 
         let work = files.remember(&name("work"), &first).unwrap();
 
-        assert_eq!(names(&files), ["laptop 2", "laptop 3", "work"]);
-        assert!(files.laptops().unwrap().contains(&work));
-        assert!(laptop_file(&dir, first.fingerprint()).is_file());
+        assert_eq!(names(&files), ["client 2", "client 3", "work"]);
+        assert!(files.clients().unwrap().contains(&work));
+        assert!(client_file(&dir, first.fingerprint()).is_file());
 
-        assert!(files.forget(&name("laptop 2")).unwrap().found);
+        assert!(files.forget(&name("client 2")).unwrap().found);
 
-        assert_eq!(names(&files), ["laptop 3", "work"]);
-        assert!(!files.forget(&name("laptop 2")).unwrap().found);
-        assert!(!files.forget(&name("laptop")).unwrap().found);
-        assert_eq!(names(&files), ["laptop 3", "work"]);
+        assert_eq!(names(&files), ["client 3", "work"]);
+        assert!(!files.forget(&name("client 2")).unwrap().found);
+        assert!(!files.forget(&name("client")).unwrap().found);
+        assert_eq!(names(&files), ["client 3", "work"]);
     }
 
     #[test]
@@ -845,21 +845,21 @@ mod tests {
     #[test]
     fn a_name_that_ends_in_its_number_is_given_once() {
         // Cut and numbered again, each of these is itself at its own number.
-        for (letters, number, laptops) in [(62, 2, 2), (61, 2, 2), (61, 10, 12), (60, 10, 12)] {
+        for (letters, number, clients) in [(62, 2, 2), (61, 2, 2), (61, 10, 12), (60, 10, 12)] {
             let dir = tempfile::tempdir().unwrap();
             let files = host_files(&dir);
             let numbered = name(&format!("{} {number}", "x".repeat(letters)));
             assert_eq!(numbered.numbered(number), numbered);
 
-            for _ in 0..laptops {
+            for _ in 0..clients {
                 files.remember(&numbered, &certificate()).unwrap();
             }
 
             let mut given = names(&files);
             given.dedup();
-            assert_eq!(given.len(), laptops, "{given:?}");
+            assert_eq!(given.len(), clients, "{given:?}");
             assert!(files.forget(&numbered).unwrap().found);
-            assert_eq!(names(&files).len(), laptops - 1);
+            assert_eq!(names(&files).len(), clients - 1);
         }
     }
 
@@ -869,13 +869,13 @@ mod tests {
         let files = host_files(&dir);
         files.remember(&name("good"), &certificate()).unwrap();
         let bad = certificate();
-        let path = laptop_file(&dir, bad.fingerprint());
+        let path = client_file(&dir, bad.fingerprint());
         files.remember(&name("bad"), &bad).unwrap();
         let whole = fs::read_to_string(&path).unwrap();
         let unreadable = "it is not what Partitur writes there";
 
         damage(&path);
-        assert_damaged(files.laptops(), &path, unreadable);
+        assert_damaged(files.clients(), &path, unreadable);
         assert_damaged(
             files.remember(&name("new"), &certificate()),
             &path,
@@ -895,20 +895,20 @@ mod tests {
             assert!(whole.contains(part), "{whole}");
             fs::write(&path, whole.replace(part, instead)).unwrap();
 
-            assert_damaged(files.laptops(), &path, damage);
+            assert_damaged(files.clients(), &path, damage);
         }
 
         // Under the fingerprint of another certificate, or under none.
         fs::remove_file(&path).unwrap();
         for other in [
-            laptop_file(&dir, certificate().fingerprint()),
-            path.with_file_name("laptop.json"),
+            client_file(&dir, certificate().fingerprint()),
+            path.with_file_name("client.json"),
             path.with_file_name(".json"),
         ] {
             fs::write(&other, &whole).unwrap();
 
             assert_damaged(
-                files.laptops(),
+                files.clients(),
                 &other,
                 "it is the file of another certificate",
             );
@@ -918,13 +918,13 @@ mod tests {
     }
 
     #[test]
-    fn a_laptop_is_removed_beside_a_damaged_file() {
+    fn a_client_is_removed_beside_a_damaged_file() {
         let dir = tempfile::tempdir().unwrap();
         let files = host_files(&dir);
         let (stolen, bad) = (certificate(), certificate());
         files.remember(&name("stolen"), &stolen).unwrap();
         files.remember(&name("bad"), &bad).unwrap();
-        let path = laptop_file(&dir, bad.fingerprint());
+        let path = client_file(&dir, bad.fingerprint());
         damage(&path);
         let unreadable = "it is not what Partitur writes there";
 
@@ -932,7 +932,7 @@ mod tests {
 
         assert!(forgotten.found);
         assert_damaged(forgotten.unread.map_or(Ok(()), Err), &path, unreadable);
-        assert!(!laptop_file(&dir, stolen.fingerprint()).exists());
+        assert!(!client_file(&dir, stolen.fingerprint()).exists());
 
         // The damaged one may be the one that is asked for, so it is named and stays.
         let forgotten = files.forget(&name("bad")).unwrap();
@@ -943,28 +943,28 @@ mod tests {
     }
 
     #[test]
-    fn what_an_interrupted_write_left_is_no_laptop() {
+    fn what_an_interrupted_write_left_is_no_client() {
         let dir = tempfile::tempdir().unwrap();
         let files = host_files(&dir);
-        files.remember(&name("laptop"), &certificate()).unwrap();
-        let path = laptop_file(&dir, certificate().fingerprint());
+        files.remember(&name("client"), &certificate()).unwrap();
+        let path = client_file(&dir, certificate().fingerprint());
         fs::write(path.with_added_extension("tmp"), "{ half").unwrap();
         fs::write(path.with_file_name("notes.txt"), "mine").unwrap();
 
-        assert_eq!(names(&files), ["laptop"]);
+        assert_eq!(names(&files), ["client"]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_laptop_that_goes_while_the_list_is_read_is_gone() {
+    fn a_client_that_goes_while_the_list_is_read_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let files = host_files(&dir);
-        files.remember(&name("laptop"), &certificate()).unwrap();
+        files.remember(&name("client"), &certificate()).unwrap();
         // The folder lists it, and there is nothing to read.
-        let path = laptop_file(&dir, certificate().fingerprint());
+        let path = client_file(&dir, certificate().fingerprint());
         std::os::unix::fs::symlink(dir.path().join("nowhere"), path).unwrap();
 
-        assert_eq!(names(&files), ["laptop"]);
+        assert_eq!(names(&files), ["client"]);
     }
 
     #[cfg(unix)]
@@ -975,7 +975,7 @@ mod tests {
         let files = host_files(&dir);
 
         for error in [
-            files.laptops().unwrap_err(),
+            files.clients().unwrap_err(),
             files.offer().unwrap_err(),
             files.is_served().unwrap_err(),
             files.identity().unwrap_err(),
@@ -1090,13 +1090,13 @@ mod tests {
         let files = host_files(&dir);
         let old = code();
         files.set_offer(&offer(&old)).unwrap();
-        files.remember(&name("laptop"), &certificate()).unwrap();
+        files.remember(&name("client"), &certificate()).unwrap();
         let changes: [Change<'_>; 4] = [
             Box::new(|| files.set_offer(&offer(&old)).unwrap()),
             Box::new(|| files.withdraw(&old).unwrap()),
-            Box::new(|| assert!(files.forget(&name("laptop")).unwrap().found)),
+            Box::new(|| assert!(files.forget(&name("client")).unwrap().found)),
             Box::new(|| {
-                files.remember(&name("laptop"), &certificate()).unwrap();
+                files.remember(&name("client"), &certificate()).unwrap();
             }),
         ];
 
@@ -1123,7 +1123,7 @@ mod tests {
         files.folder.patience = MOMENT;
         let old = code();
         files.set_offer(&offer(&old)).unwrap();
-        files.remember(&name("laptop"), &certificate()).unwrap();
+        files.remember(&name("client"), &certificate()).unwrap();
         let before = contents(&dir.path().join("serve"));
         let path = dir.path().join("serve/pairings.lock");
         let hanging = File::options().write(true).open(&path).unwrap();
@@ -1134,7 +1134,7 @@ mod tests {
             files.set_offer(&offer(&code())).unwrap_err(),
             files.withdraw(&old).unwrap_err(),
             files.remember(&name("new"), &certificate()).unwrap_err(),
-            files.forget(&name("laptop")).unwrap_err(),
+            files.forget(&name("client")).unwrap_err(),
             files.identity().unwrap_err(),
         ] {
             assert!(matches!(error, PairingsError::Busy { .. }), "{error:?}");
@@ -1155,7 +1155,7 @@ mod tests {
         // Windows lets nobody read a file that is locked.
         drop(hanging);
         assert_eq!(contents(&dir.path().join("serve")), before);
-        assert!(files.forget(&name("laptop")).unwrap().found);
+        assert!(files.forget(&name("client")).unwrap().found);
     }
 
     #[test]
@@ -1237,10 +1237,10 @@ mod tests {
         let _lock = files.lock().unwrap();
         files.identity().unwrap();
         files.set_offer(&offer(&code())).unwrap();
-        files.remember(&name("laptop"), &certificate()).unwrap();
+        files.remember(&name("client"), &certificate()).unwrap();
         own_identity(dir.path()).unwrap();
 
-        // `serve` with its identity, two locks, the code and a laptop in a folder, and `remote`
+        // `serve` with its identity, two locks, the code and a client in a folder, and `remote`
         // with an identity and a lock.
         assert_eq!(assert_private(dir.path()), 10);
     }

@@ -14,10 +14,10 @@ use partitur_core::{
 use crate::frame::{FrameError, encode};
 use crate::message::Answer;
 
-/// What the laptop is told in place of an answer over the limit.
+/// What the client is told in place of an answer over the limit.
 const TOO_LARGE: &str = "the answer is too large to send";
 
-/// What the laptop is told when it asks for what is kept on the computer with the window.
+/// What the client is told when it asks for what is kept on the computer with the window.
 const NOT_HERE: &str = "the projects' settings and the kept pictures are not on a host";
 
 /// The answer to `count` queries git did not take, because of `error`.
@@ -37,18 +37,18 @@ pub(crate) fn git_not_run(request: GitRequestId, error: GitError) -> GitEvent {
     }
 }
 
-/// The answer to `queries` when one of them is about what the laptop keeps itself, the settings
+/// The answer to `queries` when one of them is about what the client keeps itself, the settings
 /// of its projects and the pictures of its sessions; `None` when all are the host's to answer.
-/// Such a request is refused as a whole: the laptop does not send one, and a host that gets one
+/// Such a request is refused as a whole: the client does not send one, and a host that gets one
 /// all the same does not run it.
 pub(crate) fn files_refused(request: FilesRequestId, queries: &[FilesQuery]) -> Option<FilesEvent> {
     queries
         .iter()
-        .any(is_the_laptops)
+        .any(is_the_clients)
         .then(|| files_failed(request, queries.len(), &unavailable(NOT_HERE)))
 }
 
-fn is_the_laptops(query: &FilesQuery) -> bool {
+fn is_the_clients(query: &FilesQuery) -> bool {
     match query {
         FilesQuery::Settings(_) | FilesQuery::KeepImage { .. } | FilesQuery::StoreImage { .. } => {
             true
@@ -125,7 +125,7 @@ mod tests {
     use super::*;
     use crate::frame::{MAX_MESSAGE, read};
 
-    /// What the laptop reads when the host answers `answer` with at most `limit` bytes.
+    /// What the client reads when the host answers `answer` with at most `limit` bytes.
     async fn sent(answer: &Answer, limit: u32) -> Answer {
         let frame = framed(answer, limit).unwrap();
         read(&mut frame.as_slice(), MAX_MESSAGE)
@@ -224,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_for_the_laptops_own_files_is_refused_as_a_whole() {
+    fn a_request_for_the_clients_own_files_is_refused_as_a_whole() {
         let source = at("/w/a.png");
         let request = FilesRequestId(1);
         let refused = || {

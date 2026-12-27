@@ -305,14 +305,15 @@ mod tests {
 
     #[test]
     fn a_config_with_an_invalid_host_starts_on_the_builtin_one() {
-        let (_folder, path) =
-            file("[hosts.pc]\naddress = \"http://pc\"\n[backends.work]\ncommand = \"/bin/sh\"\n");
+        let (_folder, path) = file(
+            "[hosts.host]\naddress = \"http://host\"\n[backends.work]\ncommand = \"/bin/sh\"\n",
+        );
 
         let (config, _, error) = load_config(&path);
 
         assert_eq!(config, Config::builtin());
         assert!(
-            matches!(&error, Some(ConfigError::Host { host, .. }) if host.as_str() == "pc"),
+            matches!(&error, Some(ConfigError::Host { host, .. }) if host.as_str() == "host"),
             "{error:?}"
         );
     }

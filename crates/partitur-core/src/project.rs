@@ -401,15 +401,15 @@ mod tests {
 
     #[test]
     fn a_remote_project_keeps_its_host() {
-        let project = project_at(at_host("pc", "/w"));
+        let project = project_at(at_host("host", "/w"));
 
         let bytes = serde_json::to_string(&project).unwrap();
 
-        assert!(bytes.contains(r#""host":"pc""#), "{bytes}");
+        assert!(bytes.contains(r#""host":"host""#), "{bytes}");
         assert!(bytes.contains(r#""root":"/w""#), "{bytes}");
         let read: Project = serde_json::from_str(&bytes).unwrap();
         assert_eq!(read, project);
-        assert_eq!(read.repositories[0].path, at_host("pc", "/w").join("api"));
+        assert_eq!(read.repositories[0].path, at_host("host", "/w").join("api"));
     }
 
     #[test]

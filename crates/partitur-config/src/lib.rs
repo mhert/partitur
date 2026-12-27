@@ -118,9 +118,9 @@
 //! opens the host's files with, spelled as the global one:
 //!
 //! ```toml
-//! [hosts.pc]
-//! address = "pc:7411"
-//! file_opener = "code --remote ssh-remote+pc -g {path}:{line}"
+//! [hosts.host]
+//! address = "host:7411"
+//! file_opener = "code --remote ssh-remote+host -g {path}:{line}"
 //! ```
 //!
 //! On such a host, `listen` in the table `serve` is the IP address and port `partitur serve`

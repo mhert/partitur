@@ -140,25 +140,25 @@ mod tests {
 
     use super::*;
     use crate::endpoint::{SERVER_NAME, server_endpoint};
-    use crate::test_support::{Keys, Pair, accepted, client_endpoint, hosting, pair, within};
+    use crate::test_support::{Keys, Pair, accepted, endpoint_trusting, hosting, pair, within};
 
     fn version(text: &str) -> Version {
         text.parse().unwrap()
     }
 
-    /// What both sides of a new connection, the laptop's and the host's, learn from the hello.
+    /// What both sides of a new connection, the client's and the host's, learn from the hello.
     /// Each drops its connection as soon as it knows, as a side does that gives up.
-    async fn greeted(laptop: &str, host: &str) -> [Result<(), HelloError>; 2] {
+    async fn greeted(client: &str, host: &str) -> [Result<(), HelloError>; 2] {
         let Pair {
             host: host_side,
-            laptop: laptop_side,
+            client: client_side,
             ..
         } = pair().await;
-        let (laptop, host) = (version(laptop), version(host));
-        let laptop = async move {
-            let (mut send, mut recv) = laptop_side.open_bi().await.unwrap();
-            let result = greet(&mut send, &mut recv, &laptop).await;
-            laptop_side.close(0u8.into(), b"");
+        let (client, host) = (version(client), version(host));
+        let client = async move {
+            let (mut send, mut recv) = client_side.open_bi().await.unwrap();
+            let result = greet(&mut send, &mut recv, &client).await;
+            client_side.close(0u8.into(), b"");
             result
         };
         let host = async move {
@@ -167,13 +167,13 @@ mod tests {
             host_side.close(0u8.into(), b"");
             result
         };
-        within(async { tokio::join!(laptop, host) }).await.into()
+        within(async { tokio::join!(client, host) }).await.into()
     }
 
-    /// What greeting gives a laptop of version 0.9.0 whose host sends `bytes` and ends its stream.
+    /// What greeting gives a client of version 0.9.0 whose host sends `bytes` and ends its stream.
     async fn greeted_with(bytes: &[u8]) -> HelloError {
         let pair = pair().await;
-        let (mut send, mut recv) = pair.laptop.open_bi().await.unwrap();
+        let (mut send, mut recv) = pair.client.open_bi().await.unwrap();
         let host = async {
             let (mut send, recv) = accepted(&pair.host).await;
             send.write_all(bytes).await.unwrap();
@@ -187,11 +187,11 @@ mod tests {
     }
 
     /// A host that sends what it was given for a hello and then stands still with all its thread
-    /// does, so it does not even say that anything of the laptop's arrived.
+    /// does, so it does not even say that anything of the client's arrived.
     struct Unmoved {
         address: SocketAddr,
         keys: Keys,
-        /// Resolves when the laptop has what was sent.
+        /// Resolves when the client has what was sent.
         still: oneshot::Receiver<()>,
         /// Dropping it lets the thread end.
         _go_on: std::sync::mpsc::Sender<()>,
@@ -230,12 +230,12 @@ mod tests {
             }
         }
 
-        /// What greeting it gives a laptop of version 0.9.0, and how long that took.
+        /// What greeting it gives a client of version 0.9.0, and how long that took.
         async fn greeted(self) -> (HelloError, Duration) {
-            let endpoint = client_endpoint(self.address, &self.keys.host, &self.keys.laptop);
-            let laptop = endpoint.connect(self.address, SERVER_NAME).unwrap();
-            let laptop = within(laptop).await.unwrap();
-            let (mut send, mut recv) = laptop.open_bi().await.unwrap();
+            let endpoint = endpoint_trusting(self.address, &self.keys.host, &self.keys.client);
+            let client = endpoint.connect(self.address, SERVER_NAME).unwrap();
+            let client = within(client).await.unwrap();
+            let (mut send, mut recv) = client.open_bi().await.unwrap();
             // The host hears of the stream only with something on it.
             send.write_all(&[0]).await.unwrap();
             within(self.still).await.unwrap();
@@ -280,35 +280,35 @@ mod tests {
     async fn equal_versions_greet() {
         let pair = pair().await;
         let ours = version("0.9.0");
-        let (mut laptop_send, mut laptop_recv) = pair.laptop.open_bi().await.unwrap();
-        let laptop = greet(&mut laptop_send, &mut laptop_recv, &ours);
+        let (mut client_send, mut client_recv) = pair.client.open_bi().await.unwrap();
+        let client = greet(&mut client_send, &mut client_recv, &ours);
         let host = async {
             let (mut send, mut recv) = accepted(&pair.host).await;
             greet(&mut send, &mut recv, &ours).await.unwrap();
             (send, recv)
         };
 
-        let (laptop, (mut host_send, mut host_recv)) =
-            within(async { tokio::join!(laptop, host) }).await;
-        laptop.unwrap();
+        let (client, (mut host_send, mut host_recv)) =
+            within(async { tokio::join!(client, host) }).await;
+        client.unwrap();
 
         // The stream goes on after the hello, both ways.
-        laptop_send.write_all(b"to").await.unwrap();
+        client_send.write_all(b"to").await.unwrap();
         host_send.write_all(b"fro").await.unwrap();
         let (mut to, mut fro) = ([0; 2], [0; 3]);
         within(host_recv.read_exact(&mut to)).await.unwrap();
-        within(laptop_recv.read_exact(&mut fro)).await.unwrap();
+        within(client_recv.read_exact(&mut fro)).await.unwrap();
         assert_eq!((&to, &fro), (b"to", b"fro"));
     }
 
     #[tokio::test]
     async fn both_sides_learn_both_versions_when_they_differ() {
-        let [laptop, host] = greeted("0.9.0", "0.10.0").await;
+        let [client, host] = greeted("0.9.0", "0.10.0").await;
 
         assert!(
-            matches!(&laptop, Err(HelloError::VersionsDiffer { ours, theirs })
+            matches!(&client, Err(HelloError::VersionsDiffer { ours, theirs })
                 if *ours == version("0.9.0") && *theirs == version("0.10.0")),
-            "{laptop:?}"
+            "{client:?}"
         );
         assert!(
             matches!(&host, Err(HelloError::VersionsDiffer { ours, theirs })
@@ -319,36 +319,36 @@ mod tests {
 
     #[test]
     fn a_long_version_of_the_host_leaves_which_side_to_update() {
-        let pc = partitur_core::testing::host("pc");
+        let the_host = partitur_core::testing::host("host");
         let ours = version("0.9.0");
-        for (number, older) in [("0.8.0", "pc"), ("1.0.0", "this computer")] {
+        for (number, older) in [("0.8.0", "host"), ("1.0.0", "this computer")] {
             let theirs = version(&format!("{number}-{}", "a".repeat(60_000)));
 
             // Its first 100 characters.
             let shown = format!("{number}-{}", "a".repeat(94));
             assert_eq!(
-                versions_differ(&pc, &ours, &theirs),
-                format!("this computer runs Partitur 0.9.0 and pc runs {shown}; update {older}")
+                versions_differ(&the_host, &ours, &theirs),
+                format!("this computer runs Partitur 0.9.0 and host runs {shown}; update {older}")
             );
         }
     }
 
     #[test]
     fn different_versions_name_the_older_side() {
-        let pc = partitur_core::testing::host("pc");
+        let the_host = partitur_core::testing::host("host");
         let (older, newer) = (version("0.8.0"), version("0.9.0"));
 
         assert_eq!(
-            versions_differ(&pc, &newer, &older),
-            "this computer runs Partitur 0.9.0 and pc runs 0.8.0; update pc"
+            versions_differ(&the_host, &newer, &older),
+            "this computer runs Partitur 0.9.0 and host runs 0.8.0; update host"
         );
         assert_eq!(
-            versions_differ(&pc, &older, &newer),
-            "this computer runs Partitur 0.8.0 and pc runs 0.9.0; update this computer"
+            versions_differ(&the_host, &older, &newer),
+            "this computer runs Partitur 0.8.0 and host runs 0.9.0; update this computer"
         );
         assert_eq!(
-            versions_differ(&pc, &version("0.10.0"), &newer),
-            "this computer runs Partitur 0.10.0 and pc runs 0.9.0; update pc"
+            versions_differ(&the_host, &version("0.10.0"), &newer),
+            "this computer runs Partitur 0.10.0 and host runs 0.9.0; update host"
         );
     }
 
@@ -406,7 +406,7 @@ mod tests {
     #[tokio::test]
     async fn a_connection_lost_while_waiting_for_the_hello_is_named() {
         let pair = pair().await;
-        let (mut send, mut recv) = pair.laptop.open_bi().await.unwrap();
+        let (mut send, mut recv) = pair.client.open_bi().await.unwrap();
         let ours = version("0.9.0");
         let host = async {
             let _streams = accepted(&pair.host).await;
@@ -426,8 +426,8 @@ mod tests {
     #[tokio::test]
     async fn a_connection_lost_before_the_hello_is_named() {
         let pair = pair().await;
-        let (mut send, mut recv) = pair.laptop.open_bi().await.unwrap();
-        pair.laptop.close(0u8.into(), b"");
+        let (mut send, mut recv) = pair.client.open_bi().await.unwrap();
+        pair.client.close(0u8.into(), b"");
 
         let result = within(greet(&mut send, &mut recv, &version("0.9.0"))).await;
 

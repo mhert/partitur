@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use partitur_core::HostId;
-use partitur_remote::{Certificate, Identity, KnownHosts, LaptopName, RecordsError};
+use partitur_remote::{Certificate, ClientName, Identity, KnownHosts, RecordsError};
 
-use super::{BASE64, Folder, LAPTOP, PairingsError, certificate, load, save};
+use super::{BASE64, CLIENT, Folder, PairingsError, certificate, load, save};
 
 const HOSTS: &str = "hosts.json";
 
@@ -32,7 +32,7 @@ impl KnownHostsFile {
     /// The files below `data_dir`. Nothing is read or made yet.
     #[must_use]
     pub fn under(data_dir: &Path) -> Self {
-        let folder = Folder::new(data_dir.join(LAPTOP));
+        let folder = Folder::new(data_dir.join(CLIENT));
         Self { folder }
     }
 
@@ -68,8 +68,8 @@ impl KnownHosts for KnownHostsFile {
         Ok(Arc::new(identity))
     }
 
-    fn laptop(&self) -> LaptopName {
-        laptop_name(gethostname::gethostname())
+    fn client(&self) -> ClientName {
+        client_name(gethostname::gethostname())
     }
 
     fn certificate(&self, host: &HostId) -> Result<Option<Certificate>, RecordsError> {
@@ -95,7 +95,7 @@ impl KnownHosts for KnownHostsFile {
 }
 
 /// `host_name`, or what a computer is called whose host name can be none.
-fn laptop_name(host_name: OsString) -> LaptopName {
+fn client_name(host_name: OsString) -> ClientName {
     let name = host_name.into_string().ok();
     name.and_then(|name| name.parse().ok()).unwrap_or_default()
 }
@@ -123,21 +123,21 @@ mod tests {
     #[test]
     fn certificates_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let (pc, server, other) = (new_certificate(), new_certificate(), new_certificate());
-        known(&dir).remember(&host("pc"), &other).unwrap();
-        known(&dir).remember(&host("pc"), &pc).unwrap();
+        let (the_host, server, other) = (new_certificate(), new_certificate(), new_certificate());
+        known(&dir).remember(&host("host"), &other).unwrap();
+        known(&dir).remember(&host("host"), &the_host).unwrap();
         known(&dir).remember(&host("server"), &server).unwrap();
         let identity = known(&dir).identity().unwrap();
 
         let again = known(&dir);
 
-        assert!(again.certificate(&host("pc")).unwrap() == Some(pc));
+        assert!(again.certificate(&host("host")).unwrap() == Some(the_host));
         assert!(again.certificate(&host("server")).unwrap() == Some(server.clone()));
         assert!(again.certificate(&host("none")).unwrap().is_none());
         assert!(again.identity().unwrap().certificate() == identity.certificate());
 
-        again.forget(&host("pc")).unwrap();
-        assert!(known(&dir).certificate(&host("pc")).unwrap().is_none());
+        again.forget(&host("host")).unwrap();
+        assert!(known(&dir).certificate(&host("host")).unwrap().is_none());
         assert!(known(&dir).certificate(&host("server")).unwrap() == Some(server));
     }
 
@@ -148,7 +148,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         known(&dir)
-            .remember(&host("pc"), &new_certificate())
+            .remember(&host("host"), &new_certificate())
             .unwrap();
 
         let folder = dir.path().join("remote");
@@ -161,11 +161,11 @@ mod tests {
     fn a_damaged_file_is_named_and_not_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let known = known(&dir);
-        known.remember(&host("pc"), &new_certificate()).unwrap();
+        known.remember(&host("host"), &new_certificate()).unwrap();
         let file = dir.path().join("remote").join("hosts.json");
         let secret = BASE64.encode("secret");
         for damaged in [
-            "{ \"pc".to_owned(),
+            "{ \"host".to_owned(),
             r#"{ "not a name": "" }"#.to_owned(),
             r#"{ "server": "%" }"#.to_owned(),
             format!(r#"{{ "server": "{secret}" }}"#),
@@ -173,9 +173,11 @@ mod tests {
             fs::write(&file, &damaged).unwrap();
 
             for error in [
-                known.certificate(&host("pc")).unwrap_err(),
-                known.remember(&host("pc"), &new_certificate()).unwrap_err(),
-                known.forget(&host("pc")).unwrap_err(),
+                known.certificate(&host("host")).unwrap_err(),
+                known
+                    .remember(&host("host"), &new_certificate())
+                    .unwrap_err(),
+                known.forget(&host("host")).unwrap_err(),
             ] {
                 let cause = error.source().unwrap().to_string();
                 assert_eq!(cause, format!("{} is damaged", file.display()));
@@ -189,30 +191,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let known = known(&dir);
 
-        assert!(known.certificate(&host("pc")).unwrap().is_none());
+        assert!(known.certificate(&host("host")).unwrap().is_none());
         assert!(!dir.path().join("remote").exists());
 
-        known.forget(&host("pc")).unwrap();
+        known.forget(&host("host")).unwrap();
         assert!(!dir.path().join("remote").join("hosts.json").exists());
         assert!(!dir.path().join("remote").join("identity.json").exists());
     }
 
     #[test]
-    fn a_host_name_that_is_no_laptop_name_becomes_partitur() {
+    fn a_host_name_that_is_no_client_name_becomes_partitur() {
         for (host_name, name) in [
             ("thinkpad", "thinkpad"),
             ("", "Partitur"),
             ("two\nlines", "Partitur"),
         ] {
-            assert_eq!(laptop_name(host_name.into()).to_string(), name);
+            assert_eq!(client_name(host_name.into()).to_string(), name);
         }
         #[cfg(unix)]
         {
             let bytes = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
-            assert_eq!(laptop_name(bytes).to_string(), "Partitur");
+            assert_eq!(client_name(bytes).to_string(), "Partitur");
         }
         let dir = tempfile::tempdir().unwrap();
-        let own = laptop_name(gethostname::gethostname());
-        assert_eq!(known(&dir).laptop(), own);
+        let own = client_name(gethostname::gethostname());
+        assert_eq!(known(&dir).client(), own);
     }
 }

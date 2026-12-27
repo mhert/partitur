@@ -1,4 +1,4 @@
-//! What the laptop knows of one host, and what follows from it: which sessions run there, which
+//! What the client knows of one host, and what follows from it: which sessions run there, which
 //! tool calls wait for an answer, and which requests of git and of the files are open.
 //!
 //! Nothing here touches the connection. A host is trusted with the sessions it was asked to run

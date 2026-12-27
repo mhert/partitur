@@ -21,8 +21,8 @@ use crate::test_support::{
     settle_ports, simulator,
 };
 
-const NOT_SET_UP: &str = "pc is not set up on this computer; add it in the settings";
-const REASON: &str = "pc does not answer at pc.test:7411";
+const NOT_SET_UP: &str = "host is not set up on this computer; add it in the settings";
+const REASON: &str = "host does not answer at host.test:7411";
 
 fn shows(state: &State, text: &str) -> bool {
     simulator(view(state)).find(text.to_owned()).is_ok()
@@ -45,19 +45,19 @@ fn send(state: &mut State, message: impl Into<Message>) {
     let _task = update(state, message.into());
 }
 
-/// That the window says that `pc` is not connected, why, and offers to connect it.
+/// That the window says that `host` is not connected, why, and offers to connect it.
 fn assert_says_so(state: &State) {
-    assert!(shows(state, "pc is not connected"));
+    assert!(shows(state, "host is not connected"));
     assert!(shows(state, REASON));
     assert_eq!(click(state, "Connect"), [connect()]);
 }
 
 fn connect() -> Message {
-    Message::Projects(ProjectsMessage::ConnectHost(pc()))
+    Message::Projects(ProjectsMessage::ConnectHost(the_host()))
 }
 
-fn pc() -> HostId {
-    host("pc")
+fn the_host() -> HostId {
+    host("host")
 }
 
 fn reconnect(on: &mut OnHost) {
@@ -85,13 +85,13 @@ fn the_composer_gives_way_to_the_reason_and_connect() {
     assert!(shows(&on.state, "Done."));
 
     send(&mut on.state, connect());
-    assert!(shows(&on.state, "connecting to pc…"));
+    assert!(shows(&on.state, "connecting to host…"));
     assert!(!shows(&on.state, "Connect"));
     assert!(!shows(&on.state, "Send"));
 
     on.connect();
     assert!(shows(&on.state, "Send"));
-    assert!(!shows(&on.state, "pc is not connected"));
+    assert!(!shows(&on.state, "host is not connected"));
     assert_eq!(
         composer_of(&on.state).prompt.text().trim(),
         "half a thought"
@@ -218,7 +218,7 @@ fn a_new_session_on_an_absent_host_says_why() {
 /// [`session_on_host`] with a review that waits for the user, not loaded yet.
 fn reviewed() -> OnHost {
     let (mut on, session) = session_on_host(Folder::MainCheckout);
-    let api = at_host("pc", "/home/pc/partitur/api");
+    let api = at_host("host", "/home/host/partitur/api");
     on.git.set_head(&api, HEAD);
     let summary = "Fixed the login.".into();
     deliver_tool(
@@ -262,7 +262,7 @@ fn a_review_that_failed_with_the_connection_is_read_again() {
     send(&mut on.state, Message::SelectTab(Tab::Review));
     on.git.fail_next(
         partitur_core::testing::GitOp::Log,
-        at_host("pc", "/home/pc/partitur/api"),
+        at_host("host", "/home/host/partitur/api"),
     );
     let _task = settle_ports(&mut on.state, &on.git, &on.files);
     assert!(!loaded(&on));
@@ -298,7 +298,7 @@ fn a_session_of_an_absent_host_is_deleted_without_its_worktree() {
 
     send(&mut on.state, delete);
 
-    assert!(shows(&on.state, "pc is not connected"));
+    assert!(shows(&on.state, "host is not connected"));
     assert!(!has(&on.state, "delete-worktree-0"));
     let check = ConfirmMessage::RemoveWorktree(0, true);
     send(&mut on.state, Message::Confirm(check));
@@ -360,8 +360,11 @@ fn a_host_the_configuration_does_not_name_offers_no_connect() {
 fn a_host_that_is_known_of_no_reason_is_only_not_connected() {
     let mut on = on_host();
     let state = HostState::NotConnected { reason: None };
-    let notice = away_notice(&HostView { host: pc(), state });
-    assert!(simulator(notice).find("pc is not connected").is_ok());
+    let notice = away_notice(&HostView {
+        host: the_host(),
+        state,
+    });
+    assert!(simulator(notice).find("host is not connected").is_ok());
 
     send(&mut on.state, connect());
     on.connect();

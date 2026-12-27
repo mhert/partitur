@@ -15,9 +15,9 @@ use tempfile::TempDir;
 use crate::app::ChildChoice;
 use crate::app::settings_dialog::{BackendRow, ModelBlock, ModelRow, SettingField, Shift};
 use crate::app::test_support::{
-    Fixture, attached_session, backend_id, choice, closed, connect_pc, fixture_on, lose_pc, on_pc,
-    pc_config, project_dir, proposal_id, proposal_settings, proposed, remote_project, repository,
-    send, store_with,
+    Fixture, attached_session, backend_id, choice, closed, connect_host_offering, fixture_on,
+    host_config, lose_host, on_host, project_dir, proposal_id, proposal_settings, proposed,
+    remote_project, repository, send, store_with,
 };
 use crate::backend::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
@@ -148,17 +148,17 @@ fn page_of(mut fixture: Fixture, project: ProjectId, dir: TempDir) -> Page {
     }
 }
 
-/// The page of a project on `pc`, which offers the `work` and `private` backends while this
+/// The page of a project on `host`, which offers the `work` and `private` backends while this
 /// computer has only `job`, opened on a file whose `[project]` sets `backends` and `models`
 /// where given.
-fn opened_on_pc(backends: Option<&[&str]>, models: Option<&[&str]>) -> Page {
+fn opened_on_host(backends: Option<&[&str]>, models: Option<&[&str]>) -> Page {
     let project = remote_project();
     let mut fixture = fixture_on(
         store_with(&project, &[]),
         configured(&["job"]),
         backend_id("job"),
     );
-    connect_pc(&mut fixture.app, &["work", "private"]);
+    connect_host_offering(&mut fixture.app, &["work", "private"]);
     let mut page = page_of(fixture, project.id, project_dir(&[]));
     let read = snapshot(&page.project, 1, backends.map(list), models.map(list));
     page.answer_read(read);
@@ -634,7 +634,7 @@ fn adding_a_blank_model_writes_nothing() {
     );
 }
 
-/// A `config.toml` snapshot whose backends are `ids`, the first the default, and whose host is `pc`.
+/// A `config.toml` snapshot whose backends are `ids`, the first the default, and whose host is `host`.
 fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
     let backends = configured(ids);
     ConfigSnapshot {
@@ -653,7 +653,7 @@ fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
             unresolved: BTreeSet::new(),
         },
         applied: Ok(AppliedConfig {
-            hosts: vec![pc_config()],
+            hosts: vec![host_config()],
             global: SettingsLayer::default(),
             default: backends[0].id.clone(),
             backends,
@@ -1273,7 +1273,7 @@ fn an_unconfigured_block_is_never_loading() {
 
 #[test]
 fn a_remote_projects_page_is_about_its_hosts_backends() {
-    let mut page = opened_on_pc(Some(&["work"]), Some(&["work/opus"]));
+    let mut page = opened_on_host(Some(&["work"]), Some(&["work/opus"]));
 
     assert_eq!(page.problem(), None);
     assert!(page.editable(&Scope::Project, ProjectKey::LinkOpener));
@@ -1298,14 +1298,14 @@ fn a_remote_projects_page_is_about_its_hosts_backends() {
 
 #[test]
 fn a_remote_projects_models_are_the_ones_its_host_reported() {
-    let mut page = opened_on_pc(Some(&["work"]), Some(&["work/opus"]));
+    let mut page = opened_on_host(Some(&["work"]), Some(&["work/opus"]));
     let now = page.fixture.clock.now();
     let mut on_the_host = model_options(&["opus-id"]);
     on_the_host[0].choices[0].name = "Opus".into();
-    let pc = on_pc("/w").machine().clone();
+    let the_host = on_host("/w").machine().clone();
     let probes = &mut page.fixture.app.probes;
     probes.remember(&Machine::Local, &work(), &model_options(&["here"]), now);
-    probes.remember(&pc, &work(), &on_the_host, now);
+    probes.remember(&the_host, &work(), &on_the_host, now);
 
     assert_eq!(page.blocks()[0].rows, vec![row("opus-id", "Opus", true)]);
 
@@ -1318,7 +1318,7 @@ fn a_remote_projects_models_are_the_ones_its_host_reported() {
 
 #[test]
 fn a_changed_config_file_leaves_a_remote_projects_page() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
+    let mut page = opened_on_host(Some(&["work"]), None);
     page.answer_config_read();
     page.rename_work_to_job();
 
@@ -1329,14 +1329,14 @@ fn a_changed_config_file_leaves_a_remote_projects_page() {
     );
 }
 
-/// What a page says about a change of its rules while its host `pc` is not connected.
-const PC_NOT_CONNECTED: &str = "pc is not connected — not saved";
+/// What a page says about a change of its rules while its host `host` is not connected.
+const HOST_NOT_CONNECTED: &str = "host is not connected — not saved";
 
 #[test]
 fn a_page_of_a_host_that_is_not_connected_has_no_configured_backend_and_no_problem() {
-    let mut page = opened_on_pc(Some(&["work"]), Some(&["work/opus"]));
+    let mut page = opened_on_host(Some(&["work"]), Some(&["work/opus"]));
 
-    lose_pc(&mut page.fixture.app);
+    lose_host(&mut page.fixture.app);
 
     assert_eq!(
         page.rows(),
@@ -1358,11 +1358,11 @@ fn a_page_of_a_host_that_is_not_connected_has_no_configured_backend_and_no_probl
 
 #[test]
 fn the_rules_of_a_host_are_judged_again_once_it_is_connected() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
-    lose_pc(&mut page.fixture.app);
+    let mut page = opened_on_host(Some(&["work"]), None);
+    lose_host(&mut page.fixture.app);
     assert_eq!(page.problem(), None);
 
-    connect_pc(&mut page.fixture.app, &["private"]);
+    connect_host_offering(&mut page.fixture.app, &["private"]);
 
     assert!(page.problem().is_some());
     assert!(!page.editable(&Scope::Project, ProjectKey::LinkOpener));
@@ -1378,15 +1378,15 @@ fn a_change_of_the_rules_is_refused_while_the_host_is_not_connected() {
         |page| page.add_model(&work(), "sonnet"),
     ];
     for change in changes {
-        let mut page = opened_on_pc(Some(&["work", "private"]), Some(&["work/opus"]));
-        lose_pc(&mut page.fixture.app);
+        let mut page = opened_on_host(Some(&["work", "private"]), Some(&["work/opus"]));
+        lose_host(&mut page.fixture.app);
 
         change(&mut page);
 
         assert!(page.writes().is_empty());
-        assert_eq!(page.failure().as_deref(), Some(PC_NOT_CONNECTED));
+        assert_eq!(page.failure().as_deref(), Some(HOST_NOT_CONNECTED));
 
-        connect_pc(&mut page.fixture.app, &["work", "private"]);
+        connect_host_offering(&mut page.fixture.app, &["work", "private"]);
         page.toggle("private");
         assert_eq!(
             page.writes(),
@@ -1397,11 +1397,11 @@ fn a_change_of_the_rules_is_refused_while_the_host_is_not_connected() {
 
 #[test]
 fn another_key_waiting_for_a_write_goes_out_though_the_host_was_lost() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
+    let mut page = opened_on_host(Some(&["work"]), None);
     page.toggle("private");
     page.choose_notify();
     assert_eq!(page.writes().len(), 1);
-    lose_pc(&mut page.fixture.app);
+    lose_host(&mut page.fixture.app);
 
     page.answer_write();
 
@@ -1416,8 +1416,8 @@ fn another_key_waiting_for_a_write_goes_out_though_the_host_was_lost() {
 
 #[test]
 fn another_key_is_written_while_the_host_is_not_connected() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
-    lose_pc(&mut page.fixture.app);
+    let mut page = opened_on_host(Some(&["work"]), None);
+    lose_host(&mut page.fixture.app);
 
     page.choose_notify();
     let project = page.project.clone();
@@ -1445,22 +1445,22 @@ fn another_key_is_written_while_the_host_is_not_connected() {
 
 #[test]
 fn a_change_of_the_rules_that_waited_is_refused_when_the_host_was_lost() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
+    let mut page = opened_on_host(Some(&["work"]), None);
     page.toggle("private");
     page.toggle_model(&work(), "opus");
     assert_eq!(page.writes().len(), 1);
-    lose_pc(&mut page.fixture.app);
+    lose_host(&mut page.fixture.app);
 
     page.answer_write();
 
     assert_eq!(page.writes().len(), 1);
-    assert_eq!(page.failure().as_deref(), Some(PC_NOT_CONNECTED));
+    assert_eq!(page.failure().as_deref(), Some(HOST_NOT_CONNECTED));
 }
 
 #[test]
 fn a_broken_file_keeps_its_problem_while_the_host_is_not_connected() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
-    lose_pc(&mut page.fixture.app);
+    let mut page = opened_on_host(Some(&["work"]), None);
+    lose_host(&mut page.fixture.app);
     let problem = ProjectProblem {
         at: ProjectProblemAt::File,
         message: "it is broken".into(),

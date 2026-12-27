@@ -1,5 +1,5 @@
-//! The two certificate checks of the TLS handshake: a laptop lets in one host, and a host lets in
-//! the laptops that [`Access`] knows. A laptop that pairs knows no host yet and has a check of its
+//! The two certificate checks of the TLS handshake: a client lets in one host, and a host lets in
+//! the clients that [`Access`] knows. A client that pairs knows no host yet and has a check of its
 //! own, in [`pairing`](crate::pairing).
 //!
 //! No authority vouches for a certificate here, so nothing in it is looked at: no name, no date
@@ -10,9 +10,9 @@
 //! signature is checked on both sides of every connection. Only TLS 1.3 is spoken, so a signature
 //! of TLS 1.2 is always refused.
 //!
-//! While a code is valid, a host lets every laptop through the handshake that has the key of the
+//! While a code is valid, a host lets every client through the handshake that has the key of the
 //! certificate it shows, since one that wants to pair is not known yet. All that the host does with
-//! such a laptop is to pair with it, and for anything else it asks [`Access`] again.
+//! such a client is to pair with it, and for anything else it asks [`Access`] again.
 
 use std::time::SystemTime;
 
@@ -29,7 +29,7 @@ use crate::access::Access;
 use crate::endpoint::provider;
 use crate::identity::Certificate;
 
-/// The check of a laptop: the host shows this certificate and no other.
+/// The check of a client: the host shows this certificate and no other.
 #[derive(Debug)]
 pub(crate) struct OnlyHost {
     certificate: Certificate,
@@ -84,15 +84,15 @@ impl ServerCertVerifier for OnlyHost {
     }
 }
 
-/// The check of a host: the laptop has to show a certificate, and it is that of a paired one, or a
+/// The check of a host: the client has to show a certificate, and it is that of a paired one, or a
 /// code is valid.
 #[derive(Debug)]
-pub(crate) struct KnownLaptops {
+pub(crate) struct KnownClients {
     access: Access,
     algorithms: WebPkiSupportedAlgorithms,
 }
 
-impl KnownLaptops {
+impl KnownClients {
     pub(crate) fn new(access: Access) -> Self {
         Self {
             access,
@@ -101,7 +101,7 @@ impl KnownLaptops {
     }
 }
 
-impl ClientCertVerifier for KnownLaptops {
+impl ClientCertVerifier for KnownClients {
     /// Without a certificate nobody gets in.
     fn client_auth_mandatory(&self) -> bool {
         true
@@ -125,7 +125,7 @@ impl ClientCertVerifier for KnownLaptops {
             return Ok(ClientCertVerified::assertion());
         }
         // Anybody can cause this, so the usual log does not show it.
-        tracing::debug!(fingerprint = %certificate.fingerprint(), "a laptop that is not paired was refused");
+        tracing::debug!(fingerprint = %certificate.fingerprint(), "a client that is not paired was refused");
         Err(refused())
     }
 
@@ -174,7 +174,7 @@ mod tests {
     use crate::access::PairingOffer;
     use crate::code::PairingCode;
     use crate::identity::Identity;
-    use crate::test_support::{hosting, laptop_with};
+    use crate::test_support::{client_with, hosting};
 
     fn new_certificate() -> Certificate {
         Identity::generate().unwrap().certificate().clone()
@@ -199,14 +199,14 @@ mod tests {
         }
     }
 
-    /// Checks `shown`, with `others` sent along, as a laptop's certificate.
-    fn check_laptop(
-        laptops: &KnownLaptops,
+    /// Checks `shown`, with `others` sent along, as a client's certificate.
+    fn check_client(
+        clients: &KnownClients,
         shown: &CertificateDer<'_>,
         others: &[CertificateDer<'_>],
     ) -> bool {
         let time = UnixTime::since_unix_epoch(Duration::from_secs(1));
-        match laptops.verify_client_cert(shown, others, time) {
+        match clients.verify_client_cert(shown, others, time) {
             Ok(_) => true,
             Err(error) => {
                 assert_eq!(error, refused());
@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn a_laptop_takes_its_host_alone() {
+    fn a_client_takes_its_host_alone() {
         let (host, other) = (new_certificate(), new_certificate());
         let only = OnlyHost::new(host.clone());
 
@@ -227,51 +227,51 @@ mod tests {
     }
 
     #[test]
-    fn a_host_takes_the_laptops_it_knows() {
+    fn a_host_takes_the_clients_it_knows() {
         let (known, stranger) = (new_certificate(), new_certificate());
-        let laptops = KnownLaptops::new(Access::new(vec![laptop_with(&known)]));
+        let clients = KnownClients::new(Access::new(vec![client_with(&known)]));
 
-        assert!(laptops.client_auth_mandatory());
-        assert!(check_laptop(&laptops, &der(&known), &[]));
-        assert!(!check_laptop(&laptops, &der(&stranger), &[]));
-        assert!(!check_laptop(&laptops, &der(&stranger), &[der(&known)]));
-        assert!(!check_laptop(&laptops, &vec![1, 2, 3].into(), &[]));
+        assert!(clients.client_auth_mandatory());
+        assert!(check_client(&clients, &der(&known), &[]));
+        assert!(!check_client(&clients, &der(&stranger), &[]));
+        assert!(!check_client(&clients, &der(&stranger), &[der(&known)]));
+        assert!(!check_client(&clients, &vec![1, 2, 3].into(), &[]));
 
-        laptops.access.set_laptops(Vec::new());
-        assert!(!check_laptop(&laptops, &der(&known), &[]));
+        clients.access.set_clients(Vec::new());
+        assert!(!check_client(&clients, &der(&known), &[]));
     }
 
     #[test]
     fn a_stranger_passes_while_a_code_is_valid() {
         let stranger = der(&new_certificate());
-        let laptops = KnownLaptops::new(Access::new(Vec::new()));
+        let clients = KnownClients::new(Access::new(Vec::new()));
         let now = SystemTime::now();
         let offer = |until| {
             let code = PairingCode::generate().unwrap();
-            laptops.access.set_offer(Some(PairingOffer { code, until }));
+            clients.access.set_offer(Some(PairingOffer { code, until }));
         };
 
         offer(now + Duration::from_secs(300));
-        assert!(check_laptop(&laptops, &stranger, &[]));
+        assert!(check_client(&clients, &stranger, &[]));
         // What is no certificate stays out all the same.
-        assert!(!check_laptop(&laptops, &vec![1, 2, 3].into(), &[]));
+        assert!(!check_client(&clients, &vec![1, 2, 3].into(), &[]));
 
         offer(now - Duration::from_secs(1));
-        assert!(!check_laptop(&laptops, &stranger, &[]));
+        assert!(!check_client(&clients, &stranger, &[]));
     }
 
     #[test]
     fn a_signature_of_tls_1_2_is_refused() {
         let (hosting, keys) = hosting();
         let only = OnlyHost::new(keys.host.clone());
-        let laptops = KnownLaptops::new(hosting.access);
+        let clients = KnownClients::new(hosting.access);
         // The scheme ECDSA with P-256, and a signature of no bytes.
         let signed = DigitallySignedStruct::read_bytes(&[4, 3, 0, 0]).unwrap();
 
-        let (host, laptop) = (der(&keys.host), der(keys.laptop.certificate()));
+        let (host, client) = (der(&keys.host), der(keys.client.certificate()));
         for result in [
             only.verify_tls12_signature(b"", &host, &signed),
-            laptops.verify_tls12_signature(b"", &laptop, &signed),
+            clients.verify_tls12_signature(b"", &client, &signed),
         ] {
             assert_eq!(result.unwrap_err(), only_tls13());
         }

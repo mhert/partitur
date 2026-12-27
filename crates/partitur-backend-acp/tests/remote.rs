@@ -21,7 +21,7 @@ use partitur_core::{
 use partitur_mcp::ToolServer;
 use partitur_process::testing::alive;
 use partitur_remote::{
-    Access, Certificate, HostAddress, HostPorts, Hosting, Identity, LaptopName, PairedLaptop,
+    Access, Certificate, ClientName, HostAddress, HostPorts, Hosting, Identity, PairedClient,
     PairingCode, PairingRecords, RecordsError, RemoteHost, Server, Sinks,
 };
 
@@ -29,7 +29,7 @@ use partitur_remote::{
 const WAIT: Duration = Duration::from_secs(10);
 
 /// The name of the host the agents run on.
-const HOST: &str = "pc";
+const HOST: &str = "host";
 
 fn claude() -> BackendId {
     BackendId::try_from("claude").unwrap()
@@ -110,7 +110,7 @@ fn next<T>(channel: &mut UnboundedReceiver<T>) -> T {
     }
 }
 
-/// Nobody pairs here: the laptop is known from the start.
+/// Nobody pairs here: the client is known from the start.
 struct NoRecords;
 
 impl PairingRecords for NoRecords {
@@ -118,7 +118,7 @@ impl PairingRecords for NoRecords {
         Err(RecordsError::new("nothing is kept here"))
     }
 
-    fn remember(&self, _: &LaptopName, _: &Certificate) -> Result<(), RecordsError> {
+    fn remember(&self, _: &ClientName, _: &Certificate) -> Result<(), RecordsError> {
         Err(RecordsError::new("nothing is kept here"))
     }
 }
@@ -138,10 +138,10 @@ impl Remote {
         let pid_file = folder.path().join("pid");
         let identity = Identity::generate().unwrap();
         let certificate = identity.certificate().clone();
-        let laptop = Identity::generate().unwrap();
-        let access = Access::new(vec![PairedLaptop {
-            name: "laptop".parse().unwrap(),
-            certificate: laptop.certificate().clone(),
+        let client = Identity::generate().unwrap();
+        let access = Access::new(vec![PairedClient {
+            name: "client".parse().unwrap(),
+            certificate: client.certificate().clone(),
         }]);
         let hosting = Hosting {
             listen: "127.0.0.1:0".parse().unwrap(),
@@ -160,7 +160,7 @@ impl Remote {
                 host: partitur_core::testing::host(HOST),
                 address: server.address().to_string().parse().unwrap(),
                 certificate,
-                identity: Arc::new(laptop),
+                identity: Arc::new(client),
             },
             "0.9.0".parse().unwrap(),
             ToolNotes::default(),

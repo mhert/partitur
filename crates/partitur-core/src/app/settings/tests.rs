@@ -331,17 +331,17 @@ fn the_check_model_is_the_projects_else_the_global_one() {
     assert_eq!(backend(&unread), Some("g".into()));
 }
 
-/// The machine `pc`.
-fn pc() -> Machine {
-    Machine::Host(crate::testing::host("pc"))
+/// The machine `host`.
+fn the_host() -> Machine {
+    Machine::Host(crate::testing::host("host"))
 }
 
-/// What `pc` offers: the backend `remote`, its home and its temporary folder.
-fn pc_facts() -> HostFacts {
+/// What `host` offers: the backend `remote`, its home and its temporary folder.
+fn host_facts() -> HostFacts {
     HostFacts {
         config_error: None,
-        home: Some(at_host("pc", "/home/pc")),
-        temp_dirs: vec![at_host("pc", "/scratch")],
+        home: Some(at_host("host", "/home/host")),
+        temp_dirs: vec![at_host("host", "/scratch")],
         backends: vec![backend("remote")],
         default: BackendId::trusted("remote"),
     }
@@ -350,25 +350,31 @@ fn pc_facts() -> HostFacts {
 #[test]
 fn each_machine_has_its_own_facts() {
     let mut settings = settings();
-    settings.host_connected(crate::testing::host("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("host"), host_facts());
 
     assert_eq!(settings.backends(&Machine::Local), &[backend("claude")]);
-    assert_eq!(settings.backends(&pc()), &[backend("remote")]);
+    assert_eq!(settings.backends(&the_host()), &[backend("remote")]);
     assert_eq!(
         settings.default_backend(&Machine::Local),
         Some(settings.local_default())
     );
     assert_eq!(settings.local_default(), &BackendId::trusted("claude"));
     assert_eq!(
-        settings.default_backend(&pc()),
+        settings.default_backend(&the_host()),
         Some(&BackendId::trusted("remote"))
     );
     assert_eq!(settings.home(&Machine::Local), Some(&at("/home/me")));
-    assert_eq!(settings.home(&pc()), Some(&at_host("pc", "/home/pc")));
+    assert_eq!(
+        settings.home(&the_host()),
+        Some(&at_host("host", "/home/host"))
+    );
     assert_eq!(settings.temp_dirs(&Machine::Local), &[at("/tmp")]);
-    assert_eq!(settings.temp_dirs(&pc()), &[at_host("pc", "/scratch")]);
+    assert_eq!(
+        settings.temp_dirs(&the_host()),
+        &[at_host("host", "/scratch")]
+    );
     let remote = BackendId::trusted("remote");
-    assert!(settings.has_backend(&pc(), &remote));
+    assert!(settings.has_backend(&the_host(), &remote));
     assert!(!settings.has_backend(&Machine::Local, &remote));
 }
 
@@ -382,25 +388,25 @@ fn a_host_offers_nothing_while_it_is_not_connected() {
         assert_eq!(settings.home(machine), None);
         assert!(settings.temp_dirs(machine).is_empty());
     };
-    nothing(&settings, &pc());
+    nothing(&settings, &the_host());
     assert_eq!(
-        settings.connected(&pc()),
-        Err(NotConnected(crate::testing::host("pc")))
+        settings.connected(&the_host()),
+        Err(NotConnected(crate::testing::host("host")))
     );
 
-    settings.host_connected(crate::testing::host("pc"), pc_facts());
-    assert_eq!(settings.connected(&pc()), Ok(()));
+    settings.host_connected(crate::testing::host("host"), host_facts());
+    assert_eq!(settings.connected(&the_host()), Ok(()));
     nothing(&settings, &mac);
     assert_eq!(
         settings.connected(&mac),
         Err(NotConnected(crate::testing::host("mac")))
     );
 
-    settings.host_lost(&crate::testing::host("pc"));
-    nothing(&settings, &pc());
+    settings.host_lost(&crate::testing::host("host"));
+    nothing(&settings, &the_host());
     assert_eq!(
-        settings.connected(&pc()),
-        Err(NotConnected(crate::testing::host("pc")))
+        settings.connected(&the_host()),
+        Err(NotConnected(crate::testing::host("host")))
     );
     assert_eq!(settings.connected(&Machine::Local), Ok(()));
 }
@@ -408,7 +414,7 @@ fn a_host_offers_nothing_while_it_is_not_connected() {
 #[test]
 fn a_changed_config_file_leaves_the_hosts_backends() {
     let mut settings = settings();
-    settings.host_connected(crate::testing::host("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("host"), host_facts());
 
     settings.apply(applied(true));
 
@@ -417,22 +423,22 @@ fn a_changed_config_file_leaves_the_hosts_backends() {
         &[backend("codex"), backend("gemini")]
     );
     assert_eq!(settings.local_default(), &BackendId::trusted("gemini"));
-    assert_eq!(settings.facts(&pc()), Ok(&pc_facts()));
+    assert_eq!(settings.facts(&the_host()), Ok(&host_facts()));
 }
 
 #[test]
 fn the_rules_of_a_project_are_read_with_its_machines_backends() {
     let mut settings = settings();
-    settings.host_connected(crate::testing::host("pc"), pc_facts());
+    settings.host_connected(crate::testing::host("host"), host_facts());
     let project = ProjectId::new();
     settings.set_project(
         project.clone(),
         Ok(proposal_settings(Some(&["remote"]), None)),
     );
 
-    let rules = settings.proposal_rules(&project, &pc()).unwrap();
+    let rules = settings.proposal_rules(&project, &the_host()).unwrap();
     assert!(rules.allows_backend(&BackendId::trusted("remote")));
     assert!(settings.proposal_rules(&project, &Machine::Local).is_err());
-    assert!(settings.project_allows(&project, &pc(), &backend("remote")));
+    assert!(settings.project_allows(&project, &the_host(), &backend("remote")));
     assert!(!settings.project_allows(&project, &Machine::Local, &backend("remote")));
 }

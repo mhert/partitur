@@ -273,9 +273,9 @@ impl BackendId {
 /// ```
 /// use partitur_core::{HostId, InvalidHostId};
 ///
-/// let pc = HostId::try_from("home-pc")?;
-/// assert_eq!(pc.to_string(), "home-pc");
-/// assert_eq!(HostId::try_from("my pc"), Err(InvalidHostId));
+/// let host = HostId::try_from("home-host")?;
+/// assert_eq!(host.to_string(), "home-host");
+/// assert_eq!(HostId::try_from("my host"), Err(InvalidHostId));
 /// # Ok::<(), InvalidHostId>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn a_host_name_follows_its_rule() {
         let longest = "a".repeat(32);
-        for name in ["pc", "P", "0", "home-pc_2.local", &longest] {
+        for name in ["host", "P", "0", "home-host_2.local", &longest] {
             assert_eq!(HostId::try_from(name).unwrap().as_str(), name);
             let read: HostId = serde_json::from_value(name.into()).unwrap();
             assert_eq!(read.to_string(), name);
@@ -399,7 +399,7 @@ mod tests {
         }
         let too_long = "a".repeat(33);
         for name in [
-            "", " ", "my pc", "a/b", "a\\b", "a\nb", "bäro", "a:b", &too_long,
+            "", " ", "my host", "a/b", "a\\b", "a\nb", "bäro", "a:b", &too_long,
         ] {
             assert_eq!(HostId::try_from(name), Err(InvalidHostId), "{name:?}");
             let read: Result<HostId, _> = serde_json::from_value(name.into());

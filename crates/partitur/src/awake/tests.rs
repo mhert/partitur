@@ -184,7 +184,7 @@ fn ended(mut reader: PipeReader, within: Duration) -> bool {
 }
 
 /// What the log says when no lock can be had.
-const WARNING: &str = "the computer may go to sleep while a laptop is connected";
+const WARNING: &str = "the computer may go to sleep while a client is connected";
 
 /// What `run` logs on this thread.
 fn logged(run: impl FnOnce()) -> String {

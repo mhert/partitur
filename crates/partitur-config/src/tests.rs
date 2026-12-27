@@ -1820,7 +1820,7 @@ fn a_file_without_backends_runs_the_built_in_one() {
     for content in [
         "",
         "update_check = false\n",
-        "[hosts.pc]\naddress = \"pc\"\n",
+        "[hosts.host]\naddress = \"host\"\n",
         "[serve]\nlisten = \"127.0.0.1:7411\"\n",
         "default = \"claude\"\n",
     ] {
@@ -1844,7 +1844,7 @@ fn a_file_without_backends_runs_the_built_in_one() {
 fn hosts_are_read_by_name() {
     let (_dir, path) = config_file(
         "[hosts.server]\naddress = \"10.0.0.7\"\n\
-         [hosts.pc]\naddress = \"pc:7000\"\nfile_opener = \"code -g {path}:{line}\"\n",
+         [hosts.host]\naddress = \"host:7000\"\nfile_opener = \"code -g {path}:{line}\"\n",
     );
     let config = Config::load(&path).unwrap();
 
@@ -1852,8 +1852,8 @@ fn hosts_are_read_by_name() {
         hosts(&config, &path).unwrap(),
         [
             HostConfig {
-                host: host("pc"),
-                address: "pc:7000".parse().unwrap(),
+                host: host("host"),
+                address: "host:7000".parse().unwrap(),
                 file_opener: Some(FileOpener::parse("code -g {path}:{line}").unwrap()),
             },
             HostConfig {
@@ -1870,26 +1870,26 @@ fn hosts_are_read_by_name() {
 fn a_host_that_cannot_be_used_is_named_with_the_reason() {
     for (table, reason) in [
         (
-            "address = \"http://pc\"",
+            "address = \"http://host\"",
             "its address is not a name or an IP address, with or without a port",
         ),
         (
-            "address = \"pc\"\nfile_opener = \"code {file}\"",
+            "address = \"host\"\nfile_opener = \"code {file}\"",
             "unknown placeholder {file} in file_opener; use {path} or {line}",
         ),
         (
-            "address = \"pc\"\nfile_opener = \"\"",
+            "address = \"host\"\nfile_opener = \"\"",
             "file_opener names no program",
         ),
     ] {
-        let (_dir, path) = config_file(&format!("[hosts.pc]\n{table}\n"));
+        let (_dir, path) = config_file(&format!("[hosts.host]\n{table}\n"));
         let config = Config::load(&path).unwrap();
 
         let error = hosts(&config, &path).unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            format!("invalid host pc in the config file {}", path.display())
+            format!("invalid host host in the config file {}", path.display())
         );
         assert_eq!(error.source().unwrap().to_string(), reason);
     }
@@ -1898,11 +1898,11 @@ fn a_host_that_cannot_be_used_is_named_with_the_reason() {
 #[test]
 fn tables_of_the_wrong_form_are_refused() {
     for content in [
-        "[hosts.pc]\n",
-        "[hosts.pc]\naddress = \"pc\"\nport = 1\n",
-        "[hosts.\"my pc\"]\naddress = \"pc\"\n",
-        "[hosts.\"a/b\"]\naddress = \"pc\"\n",
-        "[serve]\nlisten = \"pc:7411\"\n",
+        "[hosts.host]\n",
+        "[hosts.host]\naddress = \"host\"\nport = 1\n",
+        "[hosts.\"my host\"]\naddress = \"host\"\n",
+        "[hosts.\"a/b\"]\naddress = \"host\"\n",
+        "[serve]\nlisten = \"host:7411\"\n",
         "[serve]\nlisten = \"0.0.0.0\"\n",
         "[serve]\nport = 7411\n",
     ] {

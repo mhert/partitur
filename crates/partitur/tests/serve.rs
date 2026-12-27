@@ -26,7 +26,7 @@ use partitur_core::{
 use partitur_process::ProcessEnv;
 use partitur_process::testing::alive;
 use partitur_remote::{
-    Certificate, HostAddress, Identity, KnownHosts, LaptopName, PairError, PairingCode,
+    Certificate, ClientName, HostAddress, Identity, KnownHosts, PairError, PairingCode,
     RecordsError, RemoteHost, Sinks,
 };
 use partitur_store::{DataLock, StatePaths};
@@ -36,7 +36,7 @@ use tempfile::TempDir;
 const LIMIT: Duration = Duration::from_secs(15);
 
 /// The name the host is given.
-const PC: &str = "pc";
+const HOST: &str = "host";
 
 /// An agent that opens a session and then outlives the end of its input, so that nothing but an
 /// orderly end of its host stops it. Its argument names the file it writes its pid to.
@@ -54,24 +54,24 @@ exec sleep 600
 /// The user's folders of the program a test starts: a home folder of its own.
 struct Home {
     folder: TempDir,
-    /// Who the laptop of the test is.
-    laptop: Arc<Identity>,
+    /// Who the client of the test is.
+    client: Arc<Identity>,
 }
 
 impl Home {
     /// A home whose one configured backend, `scripted`, is [`AGENT`], and which is paired with the
-    /// laptop of the test.
+    /// client of the test.
     fn new() -> Self {
-        let home = Self::without_a_laptop();
+        let home = Self::without_a_client();
         home.pair();
         home
     }
 
     /// A home as [`new`](Self::new) makes it that is paired with nobody.
-    fn without_a_laptop() -> Self {
+    fn without_a_client() -> Self {
         let home = Self {
             folder: tempfile::tempdir().unwrap(),
-            laptop: Arc::new(Identity::generate().unwrap()),
+            client: Arc::new(Identity::generate().unwrap()),
         };
         let script = home.path().join("agent.sh");
         fs::write(&script, AGENT).unwrap();
@@ -100,19 +100,19 @@ impl Home {
         self.data_dir().join("serve")
     }
 
-    /// The file that makes the laptop a paired one.
-    fn laptop_file(&self) -> PathBuf {
-        let fingerprint = self.laptop.certificate().fingerprint();
-        let laptops = self.serves().join("laptops");
-        laptops.join(format!("{fingerprint}.json"))
+    /// The file that makes the client a paired one.
+    fn client_file(&self) -> PathBuf {
+        let fingerprint = self.client.certificate().fingerprint();
+        let clients = self.serves().join("clients");
+        clients.join(format!("{fingerprint}.json"))
     }
 
-    /// Writes down the laptop as a paired one.
+    /// Writes down the client as a paired one.
     fn pair(&self) {
-        let path = self.laptop_file();
+        let path = self.client_file();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let certificate = BASE64.encode(self.laptop.certificate().as_der());
-        let file = serde_json::json!({ "name": "laptop", "certificate": certificate });
+        let certificate = BASE64.encode(self.client.certificate().as_der());
+        let file = serde_json::json!({ "name": "client", "certificate": certificate });
         replace(&path, &file.to_string());
     }
 
@@ -264,7 +264,7 @@ struct Serving {
     address: String,
     /// The file with its certificate and key.
     identity: PathBuf,
-    laptop: Arc<Identity>,
+    client: Arc<Identity>,
 }
 
 impl Serving {
@@ -299,7 +299,7 @@ impl Serving {
             program,
             address: String::new(),
             identity: home.serves().join("identity.json"),
-            laptop: Arc::clone(&home.laptop),
+            client: Arc::clone(&home.client),
         };
         let said = read_until(stdout, "listening on ");
         let [line] = said.as_slice() else {
@@ -311,24 +311,24 @@ impl Serving {
         serving
     }
 
-    /// The host as the laptop is told of it.
+    /// The host as the client is told of it.
     fn host(&self) -> HostAddress {
         let file = fs::read(&self.identity).unwrap();
         let file: serde_json::Value = serde_json::from_slice(&file).unwrap();
         let certificate = BASE64.decode(file["certificate"].as_str().unwrap());
         HostAddress {
-            host: partitur_core::testing::host(PC),
+            host: partitur_core::testing::host(HOST),
             link: HostLinkId(1),
             address: self.address.parse().unwrap(),
             certificate: Certificate::from_der(certificate.unwrap()).unwrap(),
-            identity: Arc::clone(&self.laptop),
+            identity: Arc::clone(&self.client),
         }
     }
 
-    /// Waits until the program lets the laptop in, which it did not before.
+    /// Waits until the program lets the client in, which it did not before.
     fn let_in(&self) {
-        until("the laptop to be let in", || {
-            Laptop::try_connect(self.host()).is_ok()
+        until("the client to be let in", || {
+            Client::try_connect(self.host()).is_ok()
         });
     }
 
@@ -414,7 +414,7 @@ fn next<T>(channel: &mut UnboundedReceiver<T>, what: &str) -> T {
 }
 
 /// A connection to a serving program, without an app.
-struct Laptop {
+struct Client {
     host: RemoteHost,
     events: UnboundedReceiver<BackendEvent>,
     /// What is told of the connection after it was made.
@@ -425,7 +425,7 @@ struct Laptop {
     config_error: Option<String>,
 }
 
-impl Laptop {
+impl Client {
     /// Connects to `to` and waits until it is connected.
     fn connect(to: HostAddress) -> Self {
         Self::try_connect(to).unwrap_or_else(|reason| panic!("not connected: {reason}"))
@@ -467,7 +467,7 @@ impl Laptop {
                 RequestId(1),
                 SessionId::new(),
                 &BackendId::try_from("scripted").unwrap(),
-                &at_host(PC, folder),
+                &at_host(HOST, folder),
                 SessionSetup::for_role(ToolRole::Plain),
             )
             .unwrap();
@@ -487,12 +487,12 @@ fn it_says_where_it_listens() {
     let port = serving.address.strip_prefix("127.0.0.1:").unwrap();
     assert_ne!(port.parse::<u16>().unwrap(), 0);
     // The address it names is the one that connects.
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
 }
 
 #[test]
 fn only_the_user_can_read_what_it_keeps() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let _serving = Serving::start(&home);
 
     let serves = home.serves();
@@ -507,10 +507,10 @@ fn only_the_user_can_read_what_it_keeps() {
     }
 }
 
-const UNKNOWN: &str = "pc does not know this computer; pair it again";
+const UNKNOWN: &str = "host does not know this computer; pair it again";
 
 #[test]
-fn it_lets_in_paired_laptops_only() {
+fn it_lets_in_paired_clients_only() {
     let home = Home::new();
     let serving = Serving::start(&home);
     let stranger = HostAddress {
@@ -518,17 +518,17 @@ fn it_lets_in_paired_laptops_only() {
         ..serving.host()
     };
 
-    let refused = Laptop::try_connect(stranger).err();
+    let refused = Client::try_connect(stranger).err();
 
     assert_eq!(refused.as_deref(), Some(UNKNOWN));
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
 }
 
 #[test]
-fn a_laptop_that_is_paired_while_it_runs_is_let_in() {
-    let home = Home::without_a_laptop();
+fn a_client_that_is_paired_while_it_runs_is_let_in() {
+    let home = Home::without_a_client();
     let serving = Serving::start(&home);
-    let refused = Laptop::try_connect(serving.host()).err();
+    let refused = Client::try_connect(serving.host()).err();
     assert_eq!(refused.as_deref(), Some(UNKNOWN));
 
     home.pair();
@@ -540,29 +540,29 @@ fn a_laptop_that_is_paired_while_it_runs_is_let_in() {
 fn a_removed_file_ends_the_connection_and_its_agents() {
     let home = Home::new();
     let serving = Serving::start(&home);
-    let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.path());
+    let mut client = Client::connect(serving.host());
+    client.open(home.path());
     let agent = fs::read_to_string(home.pid_file()).unwrap();
     let agent = agent.trim();
     assert!(alive(agent));
 
-    fs::remove_file(home.laptop_file()).unwrap();
+    fs::remove_file(home.client_file()).unwrap();
 
-    let lost = next(&mut laptop.heard, "the end of the connection");
+    let lost = next(&mut client.heard, "the end of the connection");
     assert!(
         matches!(&lost, HostEvent::Lost { reason, .. } if reason == UNKNOWN),
         "{lost:?}"
     );
     until("the end of the agent", || !alive(agent));
-    let refused = Laptop::try_connect(serving.host()).err();
+    let refused = Client::try_connect(serving.host()).err();
     assert_eq!(refused.as_deref(), Some(UNKNOWN));
 }
 
 #[test]
 fn it_says_once_which_file_it_cannot_read() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let serving = Serving::start(&home);
-    let (laptop, code) = (home.laptop_file(), home.serves().join("code.json"));
+    let (client, code) = (home.client_file(), home.serves().join("code.json"));
     let lines = |file: &Path| {
         let log = home.log();
         assert!(!log.contains("secret"), "{log}");
@@ -570,16 +570,16 @@ fn it_says_once_which_file_it_cannot_read() {
         log.lines().filter(|line| line.contains(&reason)).count()
     };
 
-    fs::create_dir(laptop.parent().unwrap()).unwrap();
-    fs::write(&laptop, "{ \"secret").unwrap();
-    until("the line of the laptop", || lines(&laptop) > 0);
+    fs::create_dir(client.parent().unwrap()).unwrap();
+    fs::write(&client, "{ \"secret").unwrap();
+    until("the line of the client", || lines(&client) > 0);
     // Each of the next two is seen by another look at the files.
     fs::write(&code, "{ \"secret").unwrap();
     until("the line of the code", || lines(&code) > 0);
     home.pair();
     serving.let_in();
 
-    assert_eq!((lines(&laptop), lines(&code)), (1, 1));
+    assert_eq!((lines(&client), lines(&code)), (1, 1));
 }
 
 /// What the file of an offered `code` holds, which is valid for five minutes more.
@@ -590,16 +590,16 @@ fn offer(code: &PairingCode) -> String {
 }
 
 #[test]
-fn a_code_pairs_a_laptop_for_good() {
-    let home = Home::without_a_laptop();
+fn a_code_pairs_a_client_for_good() {
+    let home = Home::without_a_client();
     let mut serving = Serving::start(&home);
     let code = PairingCode::generate().unwrap();
     let file = home.serves().join("code.json");
     replace(&file, &offer(&code));
     let pairs = || {
         let host = serving.host();
-        let name = "my laptop".parse().unwrap();
-        partitur_remote::pair(&host.address, &home.laptop, &code, &name)
+        let name = "my client".parse().unwrap();
+        partitur_remote::pair(&host.address, &home.client, &code, &name)
     };
 
     let mut paired = None;
@@ -614,16 +614,16 @@ fn a_code_pairs_a_laptop_for_good() {
 
     assert!(paired.unwrap() == serving.host().certificate);
     assert!(!file.exists());
-    let laptop = fs::read_to_string(home.laptop_file()).unwrap();
-    let laptop: serde_json::Value = serde_json::from_str(&laptop).unwrap();
-    assert_eq!(laptop["name"], "my laptop");
+    let client = fs::read_to_string(home.client_file()).unwrap();
+    let client: serde_json::Value = serde_json::from_str(&client).unwrap();
+    assert_eq!(client["name"], "my client");
     // At once, without a look at the files.
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
     let again = pairs().unwrap_err();
     assert!(matches!(again, PairError::NoCode), "{again:?}");
     serving.end("-TERM");
     let serving = Serving::start(&home);
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
     let log = home.log();
     for text in [code.to_string(), code.to_string().replace('-', "")] {
         assert!(!log.contains(&text), "{log}");
@@ -634,7 +634,7 @@ fn a_code_pairs_a_laptop_for_good() {
 /// either way, so the log has to tell.
 #[test]
 fn a_stranger_gets_through_the_handshake_only_while_a_code_is_offered() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let mut command = home.serve("127.0.0.1:0");
     command
         .env("RUST_LOG", "partitur_remote=debug")
@@ -647,7 +647,7 @@ fn a_stranger_gets_through_the_handshake_only_while_a_code_is_offered() {
             identity: Arc::new(stranger),
             ..serving.host()
         };
-        assert_eq!(Laptop::try_connect(host).err().as_deref(), Some(UNKNOWN));
+        assert_eq!(Client::try_connect(host).err().as_deref(), Some(UNKNOWN));
         let line = || {
             let log = home.log();
             let mut lines = log.lines();
@@ -678,7 +678,7 @@ fn a_stranger_gets_through_the_handshake_only_while_a_code_is_offered() {
     until("the end of the offer", || !gets_through());
 }
 
-/// The laptops know this computer by its certificate, so it has to stay the same.
+/// The clients know this computer by its certificate, so it has to stay the same.
 #[test]
 fn it_stays_the_same_host_after_a_restart() {
     let home = Home::new();
@@ -689,7 +689,7 @@ fn it_stays_the_same_host_after_a_restart() {
     let serving = Serving::start(&home);
 
     assert!(serving.host().certificate == before);
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
 }
 
 #[test]
@@ -704,7 +704,7 @@ fn a_second_serve_on_the_same_folder_is_refused() {
         let said = String::from_utf8(second.stderr).unwrap();
         assert!(said.contains("partitur serve runs here already"), "{said}");
     }
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
 }
 
 #[test]
@@ -712,7 +712,7 @@ fn a_file_it_cannot_read_stops_the_start() {
     let home = Home::new();
     drop(Serving::start(&home));
 
-    for file in [home.serves().join("identity.json"), home.laptop_file()] {
+    for file in [home.serves().join("identity.json"), home.client_file()] {
         let whole = fs::read(&file).unwrap();
         fs::write(&file, "{ \"secret").unwrap();
 
@@ -725,7 +725,7 @@ fn a_file_it_cannot_read_stops_the_start() {
         assert!(!said.contains("secret"), "{said}");
         fs::write(&file, whole).unwrap();
     }
-    Laptop::connect(Serving::start(&home).host());
+    Client::connect(Serving::start(&home).host());
 }
 
 #[test]
@@ -739,30 +739,30 @@ fn a_start_on_an_address_in_use_leaves_the_running_one_alone() {
     let said = String::from_utf8(second.stderr).unwrap();
     let reason = format!("cannot listen on {}", serving.address);
     assert!(said.contains(&reason), "{said}");
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
 }
 
 #[test]
 fn a_changed_configuration_applies_from_the_next_connection() {
     let home = Home::new();
     let serving = Serving::start(&home);
-    assert_eq!(Laptop::connect(serving.host()).backends, ["scripted"]);
+    assert_eq!(Client::connect(serving.host()).backends, ["scripted"]);
 
     let changed = "[backends.other]\ncommand = \"/bin/sh\"\n";
     fs::write(home.config_file(), changed).unwrap();
-    assert_eq!(Laptop::connect(serving.host()).backends, ["other"]);
+    assert_eq!(Client::connect(serving.host()).backends, ["other"]);
 
     // One that cannot be used gives way to the built-in one.
     fs::write(home.config_file(), "a = ").unwrap();
-    let laptop = Laptop::connect(serving.host());
-    assert_eq!(laptop.backends, ["claude"]);
-    // The laptop is told why.
-    let error = laptop.config_error.unwrap();
+    let client = Client::connect(serving.host());
+    assert_eq!(client.backends, ["claude"]);
+    // The client is told why.
+    let error = client.config_error.unwrap();
     let file = home.config_file();
     assert!(error.contains(&file.display().to_string()), "{error}");
 
     fs::write(&file, changed).unwrap();
-    assert_eq!(Laptop::connect(serving.host()).config_error, None);
+    assert_eq!(Client::connect(serving.host()).config_error, None);
 }
 
 #[test]
@@ -779,7 +779,7 @@ fn it_listens_where_the_configuration_says() {
         "{}",
         serving.address
     );
-    Laptop::connect(serving.host());
+    Client::connect(serving.host());
 }
 
 #[test]
@@ -796,7 +796,7 @@ fn a_broken_configuration_stops_it_unless_an_address_is_given() {
     assert!(said.contains(&file.display().to_string()), "{said}");
     // It has not touched its own folder either.
     assert!(!home.serves().join("serve.lock").exists());
-    Laptop::connect(Serving::start(&home).host());
+    Client::connect(Serving::start(&home).host());
 }
 
 #[test]
@@ -816,13 +816,13 @@ fn it_serves_on_every_address() {
         ..host.clone()
     };
 
-    let refused = Laptop::try_connect(stranger).err();
+    let refused = Client::try_connect(stranger).err();
 
     assert_eq!(refused.as_deref(), Some(UNKNOWN));
-    Laptop::connect(host);
+    Client::connect(host);
 }
 
-/// What a laptop knows that was paired with one host.
+/// What a client knows that was paired with one host.
 struct Paired(HostAddress);
 
 impl KnownHosts for Paired {
@@ -830,8 +830,8 @@ impl KnownHosts for Paired {
         Ok(Arc::clone(&self.0.identity))
     }
 
-    fn laptop(&self) -> LaptopName {
-        LaptopName::default()
+    fn client(&self) -> ClientName {
+        ClientName::default()
     }
 
     fn certificate(&self, host: &HostId) -> Result<Option<Certificate>, RecordsError> {
@@ -927,7 +927,7 @@ fn a_paired_host_of_the_configuration_is_connected() {
     let mut serving = Serving::start(&home);
     let host = serving.host();
     let (data, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let root = at_host(PC, partitur_process::canonical(folder.path()).unwrap());
+    let root = at_host(HOST, partitur_process::canonical(folder.path()).unwrap());
 
     // Nothing is on it yet, so it is connected only when that is asked for.
     let mut composed = self::composed(&data, host.clone(), &naming(&host));
@@ -960,7 +960,10 @@ fn a_project_opens_through_the_host() {
     let home = Home::new();
     let serving = Serving::start(&home);
     let repository = repository();
-    let root = at_host(PC, partitur_process::canonical(repository.path()).unwrap());
+    let root = at_host(
+        HOST,
+        partitur_process::canonical(repository.path()).unwrap(),
+    );
     let data = tempfile::tempdir().unwrap();
 
     let host = serving.host();
@@ -1007,8 +1010,8 @@ fn it_runs_beside_the_window() {
     let before = home.files();
 
     let serving = Serving::start(&home);
-    let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.path());
+    let mut client = Client::connect(serving.host());
+    client.open(home.path());
 
     let serves = home.serves();
     let own = [home.path().join("log"), home.pid_file()];
@@ -1026,8 +1029,8 @@ fn a_signal_ends_it_and_its_agents() {
     for signal in ["-TERM", "-INT", "-HUP"] {
         let home = Home::new();
         let mut serving = Serving::start(&home);
-        let mut laptop = Laptop::connect(serving.host());
-        laptop.open(home.path());
+        let mut client = Client::connect(serving.host());
+        client.open(home.path());
         let agent = fs::read_to_string(home.pid_file()).unwrap();
         let agent = agent.trim();
         assert!(alive(agent));
@@ -1058,14 +1061,14 @@ fn it_ends_although_an_agent_ignores_the_signal() {
             .to_owned(),
         program,
         identity: home.serves().join("identity.json"),
-        laptop: Arc::clone(&home.laptop),
+        client: Arc::clone(&home.client),
     };
     until("the address", || {
         said().ends_with('\n') || program.try_wait().unwrap().is_some()
     });
     let mut serving = serving(program);
-    let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.path());
+    let mut client = Client::connect(serving.host());
+    client.open(home.path());
     let agent = fs::read_to_string(home.pid_file()).unwrap();
     let agent = agent.trim();
     assert!(alive(agent));
@@ -1082,12 +1085,12 @@ fn it_ends_in_order_when_its_terminal_is_gone() {
     let home = Home::new();
     let (terminal, log) = io::pipe().unwrap();
     let mut serving = Serving::logging_to(&home, log);
-    let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.path());
+    let mut client = Client::connect(serving.host());
+    client.open(home.path());
     let agent = fs::read_to_string(home.pid_file()).unwrap();
     let agent = agent.trim();
     // Its standard output is closed already. From here on it cannot write its log either.
-    read_until(terminal, "a laptop is connected");
+    read_until(terminal, "a client is connected");
 
     let status = serving.end("-HUP");
 
@@ -1095,7 +1098,7 @@ fn it_ends_in_order_when_its_terminal_is_gone() {
     assert!(!alive(agent), "the agent still runs");
 }
 
-/// Pairs the laptop of `home` with `code`, once `serving` has seen the offer. `not_yet` says what
+/// Pairs the client of `home` with `code`, once `serving` has seen the offer. `not_yet` says what
 /// the host answers until then.
 fn pair_once_seen(
     home: &Home,
@@ -1105,10 +1108,10 @@ fn pair_once_seen(
 ) -> Certificate {
     let code: PairingCode = code.parse().unwrap();
     let address = serving.host().address;
-    let name = "laptop".parse().unwrap();
+    let name = "client".parse().unwrap();
     let mut paired = None;
     until("the offer", || {
-        match partitur_remote::pair(&address, &home.laptop, &code, &name) {
+        match partitur_remote::pair(&address, &home.client, &code, &name) {
             Err(error) if not_yet(&error) => false,
             done => {
                 paired = Some(done.unwrap());
@@ -1121,7 +1124,7 @@ fn pair_once_seen(
 
 #[test]
 fn a_printed_code_pairs() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let serving = Serving::start(&home);
     assert_eq!(home.says(&["paired"]), "No computer is paired.\n");
 
@@ -1134,8 +1137,8 @@ fn a_printed_code_pairs() {
         matches!(error, PairError::NoCode)
     });
     assert!(certificate == serving.host().certificate);
-    assert_eq!(home.says(&["paired"]), "laptop\n");
-    Laptop::connect(serving.host()).open(home.path());
+    assert_eq!(home.says(&["paired"]), "client\n");
+    Client::connect(serving.host()).open(home.path());
 }
 
 #[test]
@@ -1146,20 +1149,20 @@ fn the_paired_computers_are_listed_by_name() {
     let certificate = other.certificate();
     let file = format!("{}.json", certificate.fingerprint());
     let content = serde_json::json!({
-        "name": "a laptop",
+        "name": "a client",
         "certificate": BASE64.encode(certificate.as_der()),
     });
     replace(
-        &home.laptop_file().with_file_name(file),
+        &home.client_file().with_file_name(file),
         &content.to_string(),
     );
 
-    assert_eq!(home.says(&["paired"]), "a laptop\nlaptop\n");
+    assert_eq!(home.says(&["paired"]), "a client\nclient\n");
 }
 
 #[test]
 fn a_code_needs_a_running_serve() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let refused = || {
         let said = home.fails(&["pair"]);
         assert!(
@@ -1177,7 +1180,7 @@ fn a_code_needs_a_running_serve() {
 
 #[test]
 fn a_new_code_replaces_the_old_one() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let serving = Serving::start(&home);
     let first = home.offered_code();
 
@@ -1203,8 +1206,8 @@ fn a_new_code_replaces_the_old_one() {
 fn unpairing_ends_the_agents() {
     let home = Home::new();
     let serving = Serving::start(&home);
-    let mut laptop = Laptop::connect(serving.host());
-    laptop.open(home.path());
+    let mut client = Client::connect(serving.host());
+    client.open(home.path());
     let agent = fs::read_to_string(home.pid_file()).unwrap();
     let agent = agent.trim();
     assert!(alive(agent));
@@ -1214,11 +1217,11 @@ fn unpairing_ends_the_agents() {
         unknown.contains("no computer named \"x\" is paired"),
         "{unknown}"
     );
-    let said = home.says(&["unpair", "laptop"]);
+    let said = home.says(&["unpair", "client"]);
 
     assert_eq!(
         said,
-        "laptop is not paired any more. If it was connected, its agents here are ending.\n"
+        "client is not paired any more. If it was connected, its agents here are ending.\n"
     );
     let deadline = Instant::now() + Duration::from_secs(5);
     while alive(agent) {
@@ -1232,15 +1235,15 @@ fn unpairing_ends_the_agents() {
 fn a_computer_is_unpaired_while_no_serve_runs() {
     let home = Home::new();
 
-    home.says(&["unpair", "laptop"]);
+    home.says(&["unpair", "client"]);
 
-    assert!(!home.laptop_file().exists());
+    assert!(!home.client_file().exists());
 }
 
 #[test]
 fn a_damaged_file_is_named_and_stays() {
     let home = Home::new();
-    let damaged = home.laptop_file().with_file_name("damaged.json");
+    let damaged = home.client_file().with_file_name("damaged.json");
     replace(&damaged, "{ \"secret");
 
     let reason = format!("{} is damaged", damaged.display());
@@ -1250,21 +1253,21 @@ fn a_damaged_file_is_named_and_stays() {
         assert!(said.contains(&reason), "{said}");
         assert!(!said.contains("secret"), "{said}");
     }
-    assert!(damaged.exists() && home.laptop_file().exists());
+    assert!(damaged.exists() && home.client_file().exists());
 
-    let done = home.run(&["unpair", "laptop"]);
+    let done = home.run(&["unpair", "client"]);
 
     assert_eq!(done.status.code(), Some(1));
     let said = String::from_utf8(done.stdout).unwrap();
-    assert!(said.starts_with("laptop is not paired any more."), "{said}");
+    assert!(said.starts_with("client is not paired any more."), "{said}");
     let complaints = String::from_utf8(done.stderr).unwrap();
     assert!(complaints.contains(&reason), "{complaints}");
-    assert!(damaged.exists() && !home.laptop_file().exists());
+    assert!(damaged.exists() && !home.client_file().exists());
 }
 
 #[test]
 fn the_code_is_in_no_log() {
-    let home = Home::without_a_laptop();
+    let home = Home::without_a_client();
     let mut command = home.serve("127.0.0.1:0");
     command
         .env("RUST_LOG", "trace")
@@ -1275,25 +1278,25 @@ fn the_code_is_in_no_log() {
     pair_once_seen(&home, &serving, &code, |error| {
         matches!(error, PairError::NoCode)
     });
-    Laptop::connect(serving.host()).open(home.path());
+    Client::connect(serving.host()).open(home.path());
     serving.end("-TERM");
 
     let log = home.log();
-    assert!(log.contains("TRACE") && log.contains("a laptop was paired"));
+    assert!(log.contains("TRACE") && log.contains("a client was paired"));
     let identity = fs::read(home.serves().join("identity.json")).unwrap();
     let identity: serde_json::Value = serde_json::from_slice(&identity).unwrap();
     let secrets = [
         code.clone(),
         code.replace('-', ""),
         identity["key"].as_str().unwrap().to_owned(),
-        BASE64.encode(home.laptop.key_der()),
+        BASE64.encode(home.client.key_der()),
     ];
     for secret in secrets {
         assert!(!log.contains(&secret), "{log}");
     }
 }
 
-/// A fake systemd-logind on a private `dbus-daemon`, for [`a_connected_laptop_keeps_the_host_awake`].
+/// A fake systemd-logind on a private `dbus-daemon`, for [`a_connected_client_keeps_the_host_awake`].
 #[cfg(target_os = "linux")]
 mod logind {
     use std::io::{BufRead, BufReader, PipeReader, Read};
@@ -1414,13 +1417,13 @@ mod logind {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_connected_laptop_keeps_the_host_awake() {
+fn a_connected_client_keeps_the_host_awake() {
     let home = Home::new();
     let logind = logind::Logind::start();
     let serving = Serving::with_system_bus(&home, &logind.address);
     assert_eq!(logind.calls(), []);
 
-    let laptop = Laptop::connect(serving.host());
+    let client = Client::connect(serving.host());
 
     let blocked: logind::Inhibit = (
         "sleep".into(),
@@ -1431,7 +1434,7 @@ fn a_connected_laptop_keeps_the_host_awake() {
     until("the lock", || logind.calls() == [blocked.clone()]);
     assert!(!logind.let_go(Duration::from_millis(100)));
 
-    drop(laptop);
+    drop(client);
 
     assert!(logind.let_go(LIMIT));
 }

@@ -16,11 +16,11 @@ use crate::test_support::{HostSettings, host_settings, plain_on_another_machine,
 
 const CODE: &str = "ABCD-EFGH";
 
-/// The page of a file that names `pc` and `server`, on neither of which a project is.
+/// The page of a file that names `host` and `server`, on neither of which a project is.
 fn two_hosts() -> HostSettings {
     host_settings(
         crate::test_support::plain(),
-        &[("pc", "pc.test"), ("server", "10.0.0.7:7411")],
+        &[("host", "host.test"), ("server", "10.0.0.7:7411")],
     )
 }
 
@@ -85,7 +85,7 @@ fn lost(page: &mut HostSettings, name: &str, reason: &str) {
 fn adding() -> HostSettings {
     let mut page = host_settings(crate::test_support::plain(), &[]);
     send(&mut page, HostMessage::Add);
-    for (part, value) in [(HostPart::Name, "pc"), (HostPart::Address, "pc.test")] {
+    for (part, value) in [(HostPart::Name, "host"), (HostPart::Address, "host.test")] {
         send(
             &mut page,
             HostMessage::Edit(HostKey::New, part, value.into()),
@@ -108,9 +108,9 @@ fn pairings(page: &HostSettings) -> usize {
 #[test]
 fn the_page_lists_each_host_with_its_state() {
     let mut page = two_hosts();
-    connected(&mut page, "pc", None);
+    connected(&mut page, "host", None);
 
-    for text in ["pc", "pc.test", "connected"] {
+    for text in ["host", "host.test", "connected"] {
         assert!(shows(&page, text), "{text}");
     }
     for text in ["server", "10.0.0.7:7411", "not connected"] {
@@ -125,8 +125,8 @@ fn the_page_lists_each_host_with_its_state() {
 #[test]
 fn connect_is_offered_only_while_not_connected() {
     let mut page = two_hosts();
-    connected(&mut page, "pc", None);
-    assert!(!has(&page, "host-pc-connect"));
+    connected(&mut page, "host", None);
+    assert!(!has(&page, "host-host-connect"));
 
     let sent = click(&page, "host-server-connect");
     assert_eq!(sent, [msg(HostMessage::Connect(host("server")))]);
@@ -151,34 +151,34 @@ fn the_reason_shows_below_the_host() {
 fn a_broken_configuration_of_a_host_shows() {
     let mut page = two_hosts();
 
-    connected(&mut page, "pc", Some("no backend"));
+    connected(&mut page, "host", Some("no backend"));
 
     assert!(shows(
         &page,
-        "the configuration of pc cannot be used, so its built-in agent runs: no backend"
+        "the configuration of host cannot be used, so its built-in agent runs: no backend"
     ));
 }
 
 #[test]
 fn a_row_unfolds_and_folds() {
     let mut page = two_hosts();
-    assert!(!has(&page, "host-pc-address"));
-    let sent = click(&page, "host-pc");
-    assert_eq!(sent, [msg(HostMessage::Expand(Some(host("pc"))))]);
+    assert!(!has(&page, "host-host-address"));
+    let sent = click(&page, "host-host");
+    assert_eq!(sent, [msg(HostMessage::Expand(Some(host("host"))))]);
 
-    send(&mut page, HostMessage::Expand(Some(host("pc"))));
+    send(&mut page, HostMessage::Expand(Some(host("host"))));
 
-    assert!(has(&page, "host-pc-address"));
+    assert!(has(&page, "host-host-address"));
     assert!(!has(&page, "host-server-address"));
-    assert_eq!(click(&page, "host-pc"), [msg(HostMessage::Expand(None))]);
+    assert_eq!(click(&page, "host-host"), [msg(HostMessage::Expand(None))]);
 }
 
 #[test]
 fn a_changed_address_is_written_once_its_typing_rested() {
     let mut page = two_hosts();
-    let key = HostKey::Filed(host("pc"));
-    send(&mut page, HostMessage::Expand(Some(host("pc"))));
-    let edit = HostMessage::Edit(key.clone(), HostPart::Address, "pc.lan".into());
+    let key = HostKey::Filed(host("host"));
+    send(&mut page, HostMessage::Expand(Some(host("host"))));
+    let edit = HostMessage::Edit(key.clone(), HostPart::Address, "host.lan".into());
     let task = app_update(&mut page.plain.state, msg(edit));
     assert_eq!(task.units(), 1, "the commit is scheduled");
     assert!(page.writes().is_empty());
@@ -189,7 +189,7 @@ fn a_changed_address_is_written_once_its_typing_rested() {
     let writes = page.writes();
     assert!(
         matches!(&writes[..], [ConfigEdit::PutHost { id, entry }]
-            if *id == host("pc") && entry.address == "pc.lan"),
+            if *id == host("host") && entry.address == "host.lan"),
         "{writes:?}"
     );
 
@@ -265,7 +265,7 @@ fn a_paired_host_becomes_a_row() {
     let mut page = adding();
     send(&mut page, HostMessage::Pair(HostKey::New));
 
-    hear(&mut page, HostEvent::Paired { host: host("pc") });
+    hear(&mut page, HostEvent::Paired { host: host("host") });
     page.answer_write();
 
     assert!(shows(&page, "connecting…"));
@@ -279,7 +279,7 @@ fn a_failed_pairing_says_why() {
     send(&mut page, HostMessage::Pair(HostKey::New));
 
     let failed = HostEvent::PairingFailed {
-        host: host("pc"),
+        host: host("host"),
         reason: "the code is wrong".into(),
     };
     hear(&mut page, failed);
@@ -293,7 +293,7 @@ fn a_failed_pairing_says_why() {
 fn a_host_that_was_only_not_saved_needs_no_code() {
     let mut page = adding();
     send(&mut page, HostMessage::Pair(HostKey::New));
-    hear(&mut page, HostEvent::Paired { host: host("pc") });
+    hear(&mut page, HostEvent::Paired { host: host("host") });
 
     page.refuse_write("the disk is full");
 
@@ -318,9 +318,9 @@ fn cancel_drops_the_form() {
 #[test]
 fn a_host_is_paired_again_from_its_row() {
     let mut page = two_hosts();
-    let key = HostKey::Filed(host("pc"));
-    send(&mut page, HostMessage::Expand(Some(host("pc"))));
-    let sent = click(&page, "host-pc-pair");
+    let key = HostKey::Filed(host("host"));
+    send(&mut page, HostMessage::Expand(Some(host("host"))));
+    let sent = click(&page, "host-host-pair");
     assert_eq!(sent, [msg(HostMessage::Pair(key.clone()))]);
 
     send(&mut page, HostMessage::Pair(key.clone()));
@@ -337,7 +337,7 @@ fn a_host_is_paired_again_from_its_row() {
     send(&mut page, HostMessage::Pair(key));
     assert_eq!(pairings(&page), 1);
     assert!(shows(&page, "Pairing…"));
-    assert!(click(&page, "host-pc-remove").is_empty());
+    assert!(click(&page, "host-host-remove").is_empty());
 }
 
 #[test]
@@ -349,35 +349,35 @@ fn a_code_is_not_in_the_debug_text_of_its_message() {
 
 #[test]
 fn remove_names_the_projects_that_keep_it() {
-    let mut page = host_settings(plain_on_another_machine(), &[("pc", "pc.test")]);
-    let projects = page.plain.state.app.projects_on(&host("pc"));
+    let mut page = host_settings(plain_on_another_machine(), &[("host", "host.test")]);
+    let projects = page.plain.state.app.projects_on(&host("host"));
     assert_eq!(projects.len(), 1);
-    send(&mut page, HostMessage::Expand(Some(host("pc"))));
-    let sent = click(&page, "host-pc-remove");
-    assert_eq!(sent, [msg(HostMessage::Remove(host("pc")))]);
+    send(&mut page, HostMessage::Expand(Some(host("host"))));
+    let sent = click(&page, "host-host-remove");
+    assert_eq!(sent, [msg(HostMessage::Remove(host("host")))]);
 
-    send(&mut page, HostMessage::Remove(host("pc")));
+    send(&mut page, HostMessage::Remove(host("host")));
 
-    let told = format!("pc still has projects: {}", projects[0]);
+    let told = format!("host still has projects: {}", projects[0]);
     assert!(shows(&page, &told));
-    assert!(!has(&page, "host-pc-confirm-remove"));
+    assert!(!has(&page, "host-host-confirm-remove"));
     assert!(page.writes().is_empty());
 }
 
 #[test]
 fn remove_asks_once_more_without_projects() {
     let mut page = two_hosts();
-    send(&mut page, HostMessage::Expand(Some(host("pc"))));
+    send(&mut page, HostMessage::Expand(Some(host("host"))));
 
-    send(&mut page, HostMessage::Remove(host("pc")));
+    send(&mut page, HostMessage::Remove(host("host")));
 
     assert!(page.writes().is_empty());
-    let sent = click(&page, "host-pc-confirm-remove");
-    assert_eq!(sent, [msg(HostMessage::ConfirmRemove(host("pc")))]);
-    send(&mut page, HostMessage::ConfirmRemove(host("pc")));
-    assert_eq!(page.writes(), [ConfigEdit::RemoveHost(host("pc"))]);
+    let sent = click(&page, "host-host-confirm-remove");
+    assert_eq!(sent, [msg(HostMessage::ConfirmRemove(host("host")))]);
+    send(&mut page, HostMessage::ConfirmRemove(host("host")));
+    assert_eq!(page.writes(), [ConfigEdit::RemoveHost(host("host"))]);
     page.answer_write();
-    assert!(!has(&page, "host-pc"));
+    assert!(!has(&page, "host-host"));
 
     // Another row does not inherit the question.
     send(&mut page, HostMessage::Remove(host("server")));

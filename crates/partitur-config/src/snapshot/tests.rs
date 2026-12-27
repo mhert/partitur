@@ -417,7 +417,7 @@ fn other_errors_are_file_problems_without_the_path() {
 #[test]
 fn hosts_are_shown_and_apply() {
     let text = "[hosts.server]\naddress = \"s\"\n\
-                [hosts.pc]\naddress = \"pc\"\nfile_opener = \"code\"\n";
+                [hosts.host]\naddress = \"host\"\nfile_opener = \"code\"\n";
 
     let snap = snapshot(&path(), Some(text), &everywhere).unwrap();
 
@@ -428,18 +428,18 @@ fn hosts_are_shown_and_apply() {
     assert_eq!(
         snap.values.hosts,
         [
-            (host("pc"), entry("pc", Some("code"))),
+            (host("host"), entry("host", Some("code"))),
             (host("server"), entry("s", None)),
         ]
     );
     let applied = snap.applied.unwrap();
     let named: Vec<_> = applied.hosts.iter().map(|one| one.host.as_str()).collect();
-    assert_eq!(named, ["pc", "server"]);
+    assert_eq!(named, ["host", "server"]);
 }
 
 #[test]
 fn a_wrong_host_lies_at_the_hosts() {
-    let text = "[hosts.a]\naddress = \"a b\"\n[hosts.pc]\naddress = \"pc\"\n\
+    let text = "[hosts.a]\naddress = \"a b\"\n[hosts.host]\naddress = \"host\"\n\
                 [hosts.\"no name\"]\naddress = \"x\"\n[hosts.none]\n";
     let snap = snapshot(&path(), Some(text), &everywhere).unwrap();
     let named: Vec<_> = snap
@@ -448,7 +448,7 @@ fn a_wrong_host_lies_at_the_hosts() {
         .iter()
         .map(|(id, _)| id.as_str())
         .collect();
-    assert_eq!(named, ["a", "pc"]);
+    assert_eq!(named, ["a", "host"]);
 
     assert_eq!(
         problem_of("[hosts.a]\naddress = \"a b\"\n"),

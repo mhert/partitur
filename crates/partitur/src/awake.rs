@@ -106,7 +106,7 @@ impl Awake {
             };
             shared.lock = lock;
             if let Some(error) = shared.told.news(error) {
-                tracing::warn!(%error, "the computer may go to sleep while a laptop is connected");
+                tracing::warn!(%error, "the computer may go to sleep while a client is connected");
             }
         }
         Held {

@@ -290,7 +290,7 @@ fn a_session_on_another_machine_is_refused() {
         events_sender,
     )
     .unwrap();
-    let elsewhere = at_host("pc", "/work");
+    let elsewhere = at_host("host", "/work");
     let refused = Err(BackendError::WrongMachine(
         elsewhere.on(&Machine::Local).unwrap_err(),
     ));

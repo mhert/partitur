@@ -1,4 +1,4 @@
-//! Why a connection ended, and how the laptop and the host's log are told.
+//! Why a connection ended, and how the client and the host's log are told.
 
 use std::error::Error;
 
@@ -15,14 +15,14 @@ use crate::reason::reason;
 /// Why a connection ended.
 #[derive(Debug, Error)]
 pub(super) enum Ended {
-    /// The connection is gone: the laptop closed it or was not heard of any more, or this side
+    /// The connection is gone: the client closed it or was not heard of any more, or this side
     /// was stopped.
     #[error("the connection is gone")]
     Gone(#[source] ConnectionError),
-    /// The laptop was paired, and is not any more.
-    #[error("the laptop is not paired any more")]
+    /// The client was paired, and is not any more.
+    #[error("the client is not paired any more")]
     NotPaired,
-    /// The laptop did not end the handshake or send its hello in time.
+    /// The client did not end the handshake or send its hello in time.
     #[error("no hello came in time")]
     Silent,
     /// The two sides did not greet each other.
@@ -37,10 +37,10 @@ pub(super) enum Ended {
     /// A message could not be sent or read, or was not understood.
     #[error(transparent)]
     Frame(#[from] FrameError),
-    /// The laptop ended a stream that lasts as long as the connection.
+    /// The client ended a stream that lasts as long as the connection.
     #[error("a stream ended that lasts as long as the connection")]
     StreamFinished,
-    /// The laptop opened a second stream for a session.
+    /// The client opened a second stream for a session.
     #[error("session {0} has a stream already")]
     SecondStream(SessionId),
 }

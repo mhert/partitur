@@ -1,5 +1,5 @@
 //! What the tests of a connection share: two sides that are paired and joined over real loopback
-//! sockets, a laptop that speaks the messages itself, a host that serves in-memory ports and keeps
+//! sockets, a client that speaks the messages itself, a host that serves in-memory ports and keeps
 //! its pairings in memory, the app's channels, what the crate logs, and a limit on how long a test
 //! waits.
 #![allow(clippy::unwrap_used)]
@@ -35,18 +35,18 @@ use tokio::time::timeout;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::writer::MutexGuardWriter;
 
-use crate::access::{Access, LaptopName, PairedLaptop, PairingOffer};
+use crate::access::{Access, ClientName, PairedClient, PairingOffer};
 use crate::address::Resolver;
+use crate::client::Sinks;
 use crate::code::PairingCode;
 use crate::endpoint::{
-    SERVER_NAME, client_tls, laptop_config, laptop_endpoint, provider, server_endpoint, shown,
+    SERVER_NAME, client_config, client_endpoint, host_tls, provider, server_endpoint, shown,
 };
 use crate::frame::{MAX_ANSWER_TO, MAX_MESSAGE, encode, read};
 use crate::hello::{HelloError, greet};
 use crate::host::{HostPorts, Hosting, PairingRecords, RecordsError, Server};
 use crate::identity::{Certificate, Identity};
 use crate::known_hosts::KnownHosts;
-use crate::laptop::Sinks;
 use crate::message::{Answer, AnswerTo, Lane};
 
 /// The version both sides run.
@@ -150,10 +150,10 @@ impl<T: Send + 'static> Drop for Held<T> {
     }
 }
 
-/// The laptop called `laptop` that shows `certificate`.
-pub(crate) fn laptop_with(certificate: &Certificate) -> PairedLaptop {
-    PairedLaptop {
-        name: "laptop".parse().unwrap(),
+/// The client called `client` that shows `certificate`.
+pub(crate) fn client_with(certificate: &Certificate) -> PairedClient {
+    PairedClient {
+        name: "client".parse().unwrap(),
         certificate: certificate.clone(),
     }
 }
@@ -173,8 +173,8 @@ pub(crate) fn offer_a_code(access: &Access) -> PairingCode {
 pub(crate) enum Kept {
     /// A code that is spent.
     Spent(PairingCode),
-    /// A laptop that is paired.
-    Laptop(PairedLaptop),
+    /// A client that is paired.
+    Client(PairedClient),
 }
 
 impl Kept {
@@ -182,16 +182,16 @@ impl Kept {
         matches!(self, Self::Spent(spent) if spent.is_same(code))
     }
 
-    pub(crate) fn is_laptop(&self, name: &str, certificate: &Certificate) -> bool {
-        matches!(self, Self::Laptop(laptop)
-            if laptop.name.to_string() == name && laptop.certificate == *certificate)
+    pub(crate) fn is_client(&self, name: &str, certificate: &Certificate) -> bool {
+        matches!(self, Self::Client(client)
+            if client.name.to_string() == name && client.certificate == *certificate)
     }
 }
 
 /// Is asked before anything is kept, and may block, fail or panic.
 type Hook = Box<dyn Fn(&Kept) -> Result<(), RecordsError> + Send>;
 
-/// Keeps the pairings of a host in memory and lets `access` learn the laptops.
+/// Keeps the pairings of a host in memory and lets `access` learn the clients.
 pub(crate) struct MemoryRecords {
     access: Access,
     kept: Mutex<Vec<Kept>>,
@@ -235,18 +235,18 @@ impl PairingRecords for MemoryRecords {
         self.keep(Kept::Spent(code.clone()))
     }
 
-    fn remember(&self, name: &LaptopName, certificate: &Certificate) -> Result<(), RecordsError> {
-        let laptop = PairedLaptop {
+    fn remember(&self, name: &ClientName, certificate: &Certificate) -> Result<(), RecordsError> {
+        let client = PairedClient {
             name: name.clone(),
             certificate: certificate.clone(),
         };
-        self.keep(Kept::Laptop(laptop.clone()))?;
-        self.access.learn(laptop);
+        self.keep(Kept::Client(client.clone()))?;
+        self.access.learn(client);
         Ok(())
     }
 }
 
-/// Keeps the hosts a laptop was paired with in memory.
+/// Keeps the hosts a client was paired with in memory.
 pub(crate) struct MemoryKnown {
     identity: Arc<Identity>,
     certificates: Mutex<HashMap<HostId, Certificate>>,
@@ -254,7 +254,7 @@ pub(crate) struct MemoryKnown {
 }
 
 impl MemoryKnown {
-    /// What the laptop with `identity` knows, which is nothing yet.
+    /// What the client with `identity` knows, which is nothing yet.
     pub(crate) fn new(identity: Arc<Identity>) -> Self {
         Self {
             identity,
@@ -281,8 +281,8 @@ impl KnownHosts for MemoryKnown {
         self.certificates().map(|_| Arc::clone(&self.identity))
     }
 
-    fn laptop(&self) -> LaptopName {
-        "test laptop".parse().unwrap()
+    fn client(&self) -> ClientName {
+        "test client".parse().unwrap()
     }
 
     fn certificate(&self, host: &HostId) -> Result<Option<Certificate>, RecordsError> {
@@ -301,33 +301,33 @@ impl KnownHosts for MemoryKnown {
     }
 }
 
-/// What the laptop of a test needs to connect to a host it is paired with, and the test's hold on
+/// What the client of a test needs to connect to a host it is paired with, and the test's hold on
 /// whom that host lets in.
 pub(crate) struct Keys {
     /// The host's certificate.
     pub(crate) host: Certificate,
-    /// The laptop's identity.
-    pub(crate) laptop: Arc<Identity>,
+    /// The client's identity.
+    pub(crate) client: Arc<Identity>,
     pub(crate) access: Access,
     /// What the host was told to keep.
     pub(crate) records: Arc<MemoryRecords>,
 }
 
 impl Keys {
-    /// Removes the laptop from those the host knows.
+    /// Removes the client from those the host knows.
     pub(crate) fn unpair(&self) {
-        self.access.set_laptops(Vec::new());
+        self.access.set_clients(Vec::new());
     }
 }
 
-/// What a new host listens with on a free port, and the keys of the one laptop it knows.
+/// What a new host listens with on a free port, and the keys of the one client it knows.
 pub(crate) fn hosting() -> (Hosting, Keys) {
     let identity = Identity::generate().unwrap();
-    let laptop = Identity::generate().unwrap();
-    let access = Access::new(vec![laptop_with(laptop.certificate())]);
+    let client = Identity::generate().unwrap();
+    let access = Access::new(vec![client_with(client.certificate())]);
     let keys = Keys {
         host: identity.certificate().clone(),
-        laptop: Arc::new(laptop),
+        client: Arc::new(client),
         access: access.clone(),
         records: Arc::new(MemoryRecords::new(access.clone())),
     };
@@ -387,19 +387,19 @@ impl HangingLookUp {
     }
 }
 
-/// A laptop's end for the host at `address` that does `tls`.
+/// A client's end for the host at `address` that does `tls`.
 pub(crate) fn connecting_with(address: SocketAddr, tls: rustls::ClientConfig) -> Endpoint {
-    laptop_endpoint(address, laptop_config(tls).unwrap()).unwrap()
+    client_endpoint(address, client_config(tls).unwrap()).unwrap()
 }
 
-/// A laptop's end for the host at `address`, which lets in the one that shows `certificate` alone
+/// A client's end for the host at `address`, which lets in the one that shows `certificate` alone
 /// and shows that of `identity`.
-pub(crate) fn client_endpoint(
+pub(crate) fn endpoint_trusting(
     address: SocketAddr,
     certificate: &Certificate,
     identity: &Identity,
 ) -> Endpoint {
-    connecting_with(address, client_tls(certificate, identity).unwrap())
+    connecting_with(address, host_tls(certificate, identity).unwrap())
 }
 
 /// The certificate of `identity` with the key of another one, as somebody shows it who has only
@@ -413,30 +413,30 @@ pub(crate) fn without_its_key(identity: &Certificate) -> CertifiedKey {
 /// What each end makes of one attempt to connect.
 pub(crate) struct Attempt {
     pub(crate) host: Result<Connection, ConnectionError>,
-    pub(crate) laptop: Result<Connection, ConnectionError>,
+    pub(crate) client: Result<Connection, ConnectionError>,
     pub(crate) keys: Keys,
 }
 
 /// Connects to a host listening on `listen` that shows `identity`, trusting `trusted` alone. The
-/// host knows the laptop.
+/// host knows the client.
 pub(crate) async fn attempt(listen: &str, identity: &Identity, trusted: &Certificate) -> Attempt {
     let (_, keys) = hosting();
     let access = keys.access.clone();
     let server = server_endpoint(listen.parse().unwrap(), identity, access).unwrap();
     let address = server.local_addr().unwrap();
-    let client = client_endpoint(address, trusted, &keys.laptop);
-    let connecting = client.connect(address, SERVER_NAME).unwrap();
-    let (host, laptop) =
+    let endpoint = endpoint_trusting(address, trusted, &keys.client);
+    let connecting = endpoint.connect(address, SERVER_NAME).unwrap();
+    let (host, client) =
         within(async { tokio::join!(async { server.accept().await.unwrap().await }, connecting) })
             .await;
-    Attempt { host, laptop, keys }
+    Attempt { host, client, keys }
 }
 
 /// A connection between two sides that are paired.
 pub(crate) struct Pair {
     pub(crate) host: Connection,
-    pub(crate) laptop: Connection,
-    /// Those of the laptop. The host they name is not this one.
+    pub(crate) client: Connection,
+    /// Those of the client. The host they name is not this one.
     pub(crate) keys: Keys,
 }
 
@@ -445,18 +445,18 @@ pub(crate) async fn pair() -> Pair {
     let attempt = attempt("127.0.0.1:0", &identity, identity.certificate()).await;
     Pair {
         host: attempt.host.unwrap(),
-        laptop: attempt.laptop.unwrap(),
+        client: attempt.client.unwrap(),
         keys: attempt.keys,
     }
 }
 
-/// The stream a host accepts once the laptop has sent something on it.
+/// The stream a host accepts once the client has sent something on it.
 pub(crate) async fn accepted(connection: &Connection) -> (SendStream, RecvStream) {
     within(connection.accept_bi()).await.unwrap()
 }
 
-/// A laptop's end that speaks the messages itself, connected to a host.
-pub(crate) struct TestLaptop {
+/// A client's end that speaks the messages itself, connected to a host.
+pub(crate) struct TestClient {
     pub(crate) connection: Connection,
 }
 
@@ -466,10 +466,10 @@ pub(crate) struct Stream {
     pub(crate) recv: RecvStream,
 }
 
-impl TestLaptop {
+impl TestClient {
     /// Connects to the host at `address` with `keys`.
     pub(crate) async fn connect(address: SocketAddr, keys: &Keys) -> Result<Self, ConnectionError> {
-        let endpoint = client_endpoint(address, &keys.host, &keys.laptop);
+        let endpoint = endpoint_trusting(address, &keys.host, &keys.client);
         Self::through(&endpoint, address).await
     }
 
@@ -479,7 +479,7 @@ impl TestLaptop {
         host: &Certificate,
         identity: &Identity,
     ) -> Result<Self, ConnectionError> {
-        let mut tls = client_tls(host, identity).unwrap();
+        let mut tls = host_tls(host, identity).unwrap();
         tls.alpn_protocols = vec![b"partitur-pairing-1".to_vec()];
         let endpoint = connecting_with(address, tls);
         Self::through(&endpoint, address).await
@@ -659,7 +659,7 @@ pub(crate) fn facts() -> HostFacts {
     let (backends, default) = single_claude();
     HostFacts {
         config_error: None,
-        home: Some(at("/home/pc")),
+        home: Some(at("/home/host")),
         temp_dirs: vec![at("/tmp")],
         backends,
         default,

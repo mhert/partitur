@@ -359,13 +359,13 @@ mod tests {
     #[test]
     fn a_touched_file_is_on_the_sessions_machine() {
         let boundary = Boundary {
-            inside: vec![at_host("pc", "/w")],
+            inside: vec![at_host("host", "/w")],
             ..Boundary::default()
         };
 
         assert_eq!(
             outside_paths(&touching(&["/etc/x", "/w/a.rs"]), &boundary),
-            [at_host("pc", "/etc/x")]
+            [at_host("host", "/etc/x")]
         );
     }
 
@@ -381,19 +381,22 @@ mod tests {
     fn the_temporary_folder_of_another_machine_does_not_count() {
         let touched = touching(&["/tmp/x", "/home/me/.claude/y"]);
         let on_the_host = Boundary {
-            inside: vec![at_host("pc", "/w")],
+            inside: vec![at_host("host", "/w")],
             ignored: vec![at("/tmp")],
             home: Some(at("/home/me")),
         };
         let its_own = Boundary {
-            ignored: vec![at_host("pc", "/tmp")],
-            home: Some(at_host("pc", "/home/me")),
+            ignored: vec![at_host("host", "/tmp")],
+            home: Some(at_host("host", "/home/me")),
             ..on_the_host.clone()
         };
 
         assert_eq!(
             outside_paths(&touched, &on_the_host),
-            [at_host("pc", "/tmp/x"), at_host("pc", "/home/me/.claude/y")]
+            [
+                at_host("host", "/tmp/x"),
+                at_host("host", "/home/me/.claude/y")
+            ]
         );
         assert!(outside_paths(&touched, &its_own).is_empty());
     }
@@ -409,13 +412,13 @@ mod tests {
             },
         ]));
         let boundary = Boundary {
-            inside: vec![at_host("pc", "/w")],
+            inside: vec![at_host("host", "/w")],
             ..Boundary::default()
         };
 
         assert_eq!(
             outside_paths(&transcript, &boundary),
-            [at_host("pc", "/home/me/spec.pdf")]
+            [at_host("host", "/home/me/spec.pdf")]
         );
     }
 

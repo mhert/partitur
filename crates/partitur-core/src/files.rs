@@ -521,15 +521,15 @@ mod tests {
             .to_string(),
             "cannot read /work: denied"
         );
-        let path = at_host("pc", "/work");
+        let path = at_host("host", "/work");
         assert_eq!(
             FilesError::NotADirectory { path: path.clone() }.to_string(),
-            "/work is not a directory on pc"
+            "/work is not a directory on host"
         );
         let message = "denied".into();
         assert_eq!(
             FilesError::Io { path, message }.to_string(),
-            "cannot read /work on pc: denied"
+            "cannot read /work on host: denied"
         );
         assert_eq!(FilesError::Settings("bad".into()).to_string(), "bad");
         assert_eq!(
@@ -669,12 +669,15 @@ mod tests {
 
     #[test]
     fn every_files_event_survives_the_wire() {
-        let pc = Machine::Host(crate::testing::host("pc"));
+        let the_host = Machine::Host(crate::testing::host("host"));
 
         let sent = serde_json::to_string(&every_event(|path| at(path))).unwrap();
         let read: FilesEvent = serde_json::from_str(&sent).unwrap();
 
-        assert_eq!(read.placed_on(&pc), every_event(|path| at_host("pc", path)));
+        assert_eq!(
+            read.placed_on(&the_host),
+            every_event(|path| at_host("host", path))
+        );
     }
 
     /// One query of each kind, listed as [`every_answer`] lists the answers.
@@ -747,7 +750,7 @@ mod tests {
 
     #[test]
     fn folders_are_listed_by_name_without_regard_to_case() {
-        let work = at_host("pc", "/w");
+        let work = at_host("host", "/w");
         let found = ["b", "C", "a", "B", ".git", ".cache"].map(|name| work.join(name));
 
         let listing = Subfolders::of(work.clone(), found.into(), |path| {

@@ -6018,9 +6018,9 @@ fn paths_stay_text_when_the_files_port_cannot_tell() {
     assert!(answer_links(&fixture, 0).is_empty());
 }
 
-/// What refuses the file `name` for a session on `pc`.
-fn not_on_pc(name: &str) -> String {
-    format!("{name} is on this computer; copy it to pc and name its path")
+/// What refuses the file `name` for a session on `host`.
+fn not_on_host(name: &str) -> String {
+    format!("{name} is on this computer; copy it to host and name its path")
 }
 
 #[test]
@@ -6031,7 +6031,7 @@ fn a_file_a_host_cannot_read_is_refused_and_the_others_stay() {
     let files = || vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.png")];
 
     drop_file(state, "/tmp/a.txt");
-    assert_eq!(state.error, Some(not_on_pc("a.txt")));
+    assert_eq!(state.error, Some(not_on_host("a.txt")));
     drop_file(state, "/tmp/b.png");
     assert_eq!(composer_of(state).attachments, files()[1..]);
 
@@ -6040,13 +6040,13 @@ fn a_file_a_host_cannot_read_is_refused_and_the_others_stay() {
         state,
         [session(SessionMessage::Attached(id.clone(), files()))],
     );
-    assert_eq!(state.error, Some(not_on_pc("a.txt")));
+    assert_eq!(state.error, Some(not_on_host("a.txt")));
     assert_eq!(composer_of(state).attachments.len(), 2);
 
     state.error = None;
     let pasted = paste::Pasted::Files(files());
     apply(state, [session(SessionMessage::Pasted(id, pasted))]);
-    assert_eq!(state.error, Some(not_on_pc("a.txt")));
+    assert_eq!(state.error, Some(not_on_host("a.txt")));
     assert_eq!(composer_of(state).attachments.len(), 3);
     assert!(!composer_of(state).attachments.contains(&files()[0]));
 }
@@ -6067,7 +6067,7 @@ fn a_file_that_is_a_picture_by_name_alone_is_refused_at_sending() {
     let prepared = first_message(update(state, session(SessionMessage::Submit)));
     apply(state, [prepared]);
 
-    assert_eq!(state.error, Some(not_on_pc("x.png")));
+    assert_eq!(state.error, Some(not_on_host("x.png")));
     assert_eq!(on.backend.calls(), calls);
     assert_eq!(composer_of(state).prompt.text(), "look");
     assert_eq!(composer_of(state).attachments, [fake]);

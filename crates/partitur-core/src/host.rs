@@ -45,16 +45,16 @@ impl HostFacts {
     /// use partitur_core::{BackendId, HostFacts, HostId, Machine, MachinePath};
     ///
     /// let told = HostFacts {
-    ///     home: Some(MachinePath::local("/home/pc")),
+    ///     home: Some(MachinePath::local("/home/host")),
     ///     temp_dirs: vec![MachinePath::local("/tmp")],
     ///     backends: Vec::new(),
     ///     default: BackendId::try_from("claude")?,
     ///     config_error: None,
     /// };
-    /// let pc = Machine::Host(HostId::try_from("pc")?);
-    /// let facts = told.placed_on(&pc);
+    /// let host = Machine::Host(HostId::try_from("host")?);
+    /// let facts = told.placed_on(&host);
     ///
-    /// assert_eq!(facts.home, Some(MachinePath::new(pc, "/home/pc")));
+    /// assert_eq!(facts.home, Some(MachinePath::new(host, "/home/host")));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     #[must_use]
@@ -151,7 +151,7 @@ mod tests {
     /// Facts whose paths `place` makes.
     fn facts(place: fn(&str) -> MachinePath) -> HostFacts {
         HostFacts {
-            home: Some(place("/home/pc")),
+            home: Some(place("/home/host")),
             temp_dirs: vec![place("/tmp"), place("/private/tmp")],
             backends: vec![BackendInfo {
                 id: BackendId::trusted("claude"),
@@ -165,25 +165,25 @@ mod tests {
 
     #[test]
     fn facts_travel_as_plain_text_and_are_placed_on_their_host() {
-        let text = serde_json::to_string(&facts(|path| at_host("pc", path))).unwrap();
+        let text = serde_json::to_string(&facts(|path| at_host("host", path))).unwrap();
 
         assert_eq!(
             text,
-            r#"{"home":"/home/pc","temp_dirs":["/tmp","/private/tmp"],"backends":[{"id":"claude","name":"Claude","command":"claude-agent-acp"}],"default":"claude","config_error":null}"#
+            r#"{"home":"/home/host","temp_dirs":["/tmp","/private/tmp"],"backends":[{"id":"claude","name":"Claude","command":"claude-agent-acp"}],"default":"claude","config_error":null}"#
         );
         let read: HostFacts = serde_json::from_str(&text).unwrap();
         assert_eq!(read, facts(|path| at(path)));
         assert_eq!(
-            read.placed_on(&Machine::Host(crate::testing::host("pc"))),
-            facts(|path| at_host("pc", path))
+            read.placed_on(&Machine::Host(crate::testing::host("host"))),
+            facts(|path| at_host("host", path))
         );
     }
 
     #[test]
     fn a_host_that_is_not_connected_is_named() {
-        let error = NotConnected(crate::testing::host("pc"));
+        let error = NotConnected(crate::testing::host("host"));
 
-        assert_eq!(error.to_string(), "pc is not connected");
+        assert_eq!(error.to_string(), "host is not connected");
         let text = serde_json::to_string(&error).unwrap();
         assert_eq!(serde_json::from_str::<NotConnected>(&text).unwrap(), error);
     }

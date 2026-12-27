@@ -1,33 +1,33 @@
-//! The host's side: it serves this machine's agents, git and files to the laptops that were paired
+//! The host's side: it serves this machine's agents, git and files to the clients that were paired
 //! with it.
 //!
 //! [`Server`] listens on a thread of its own. Who is there is checked in the TLS handshake, and once
-//! more before the host says anything: while a code is valid, a laptop that is not paired gets
+//! more before the host says anything: while a code is valid, a client that is not paired gets
 //! through the handshake too, and can do nothing but [pair](pairing). Asked for anything else, the
-//! host says nothing but [`NOT_PAIRED`]. A laptop that is not paired any more loses its connection
+//! host says nothing but [`NOT_PAIRED`]. A client that is not paired any more loses its connection
 //! at once, whatever it is doing.
 //!
-//! A connection is arriving until its laptop is greeted, and one to pair over until it ends. Only a
+//! A connection is arriving until its client is greeted, and one to pair over until it ends. Only a
 //! few may arrive at the same time, and fewer still [from one sender](arriving). Each has a limited
 //! time for it and may send little meanwhile, and none is begun before the sender has shown that its
 //! address is its own. So whoever is not paired costs those who are connected nothing, and needs
 //! several addresses to keep others from arriving.
 //!
-//! Each laptop that was greeted gets a set of
-//! adapters of its own, [`HostPorts`], so two laptops see nothing of each other. The control
+//! Each client that was greeted gets a set of
+//! adapters of its own, [`HostPorts`], so two clients see nothing of each other. The control
 //! stream brings the requests of git and of the files, whose answers each go out on a new
 //! stream, and every session has a stream that brings its commands and takes its reports, for as
 //! long as the connection lasts.
 //!
 //! One task per connection runs the commands and hands on what the adapters report. It never
-//! waits for the laptop: each stream is read by a task of its own, which passes on whole
+//! waits for the client: each stream is read by a task of its own, which passes on whole
 //! messages, and written by another. A session's stream goes before the answers, so a permission
 //! request passes a large diff. Before a session is opened, all that waits of the adapters'
 //! events and calls is handed on, so none of it is taken for a part of the new opening.
 //!
 //! When the connection ends, for whatever reason, its tasks are ended first and then its
 //! adapters are dropped, which ends the agents, and after them what the ports [keep](HostPorts::keep)
-//! for the connection. Nothing is kept for a laptop that comes back.
+//! for the connection. Nothing is kept for a client that comes back.
 
 mod arriving;
 mod ended;
@@ -75,10 +75,10 @@ use session::HostedSession;
 /// The name of the thread the connections are served on.
 const THREAD_NAME: &str = "remote-host";
 
-/// How often the calls that wait for the laptop are asked whether their agent still waits.
+/// How often the calls that wait for the client are asked whether their agent still waits.
 const CALLS_CHECKED_EVERY: Duration = Duration::from_millis(250);
 
-/// How many messages of the laptop may wait to be run before its streams are read no further.
+/// How many messages of the client may wait to be run before its streams are read no further.
 const UNREAD_MESSAGES: usize = 64;
 
 /// The priority of a session's stream. An answer's stream has quinn's default, 0.
@@ -92,11 +92,11 @@ pub struct HostPorts {
     pub git: Box<dyn Git>,
     /// Reads the files.
     pub files: Box<dyn Files>,
-    /// The notes of the sessions' proposal tools, which the laptop writes.
+    /// The notes of the sessions' proposal tools, which the client writes.
     pub notes: ToolNotes,
-    /// Whether agents are offered to show a page, which the laptop decides.
+    /// Whether agents are offered to show a page, which the client decides.
     pub html: HtmlOffer,
-    /// What the laptop is told of this machine.
+    /// What the client is told of this machine.
     pub facts: HostFacts,
     /// What the backend reports, and the tools that were answered here.
     pub backend_events: UnboundedReceiver<BackendEvent>,
@@ -104,7 +104,7 @@ pub struct HostPorts {
     pub git_events: UnboundedReceiver<GitEvent>,
     /// What the files port answers.
     pub files_events: UnboundedReceiver<FilesEvent>,
-    /// The tool calls that wait for the laptop's answer.
+    /// The tool calls that wait for the client's answer.
     pub tool_calls: UnboundedReceiver<ToolCall>,
     /// Whatever has to last as long as the connection. The last field, so it is dropped after the
     /// adapters, and so after the agents have ended.
@@ -115,23 +115,23 @@ pub struct HostPorts {
 pub struct Hosting {
     /// Where it listens: one address of this computer, or `0.0.0.0` or `[::]` for every one.
     pub listen: SocketAddr,
-    /// Who it is. The laptops know it by the certificate.
+    /// Who it is. The clients know it by the certificate.
     pub identity: Identity,
     /// Whom it lets in. What changes there applies at once, also to who is connected.
     pub access: Access,
     /// Keeps whom it was paired with. Has to let `access` learn them.
     pub records: Arc<dyn PairingRecords>,
-    /// The version of Partitur it runs, which its laptops have to run too.
+    /// The version of Partitur it runs, which its clients have to run too.
     pub version: Version,
 }
 
 /// What bounds a connection.
 #[derive(Debug, Clone, Copy)]
 struct Limits {
-    /// How long a laptop has until its hello is done, or its part of a pairing, the handshake
+    /// How long a client has until its hello is done, or its part of a pairing, the handshake
     /// included.
     hello: Duration,
-    /// How many laptops may be on their way to that at the same time.
+    /// How many clients may be on their way to that at the same time.
     arriving: usize,
     /// How many of them may come from one sender.
     of_one_sender: usize,
@@ -163,7 +163,7 @@ struct Host {
 }
 
 /// The running host's side. Dropping it closes every connection and waits until each has
-/// dropped its adapters, and so ended its agents, however long that takes. For the laptops to
+/// dropped its adapters, and so ended its agents, however long that takes. For the clients to
 /// hear of it, it waits two seconds more at most.
 #[derive(Debug)]
 pub struct Server {
@@ -174,9 +174,9 @@ pub struct Server {
 }
 
 impl Server {
-    /// Listens as `hosting` says. Each connection of a paired laptop is served by adapters of its
+    /// Listens as `hosting` says. Each connection of a paired client is served by adapters of its
     /// own, which `ports` makes on a thread where it may take its time; an error refuses the
-    /// connection, and the laptop is told it with its causes.
+    /// connection, and the client is told it with its causes.
     ///
     /// # Errors
     ///
@@ -258,8 +258,8 @@ impl Drop for Server {
     }
 }
 
-/// Serves every paired laptop that connects to `endpoint` until `stopped` resolves, and returns once
-/// every connection has ended and the laptops had [`CLOSING_LIMIT`] to hear of it.
+/// Serves every paired client that connects to `endpoint` until `stopped` resolves, and returns once
+/// every connection has ended and the clients had [`CLOSING_LIMIT`] to hear of it.
 async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Receiver<()>) {
     let mut connections = JoinSet::new();
     let places = Places::new(host.limits.arriving, host.limits.of_one_sender);
@@ -277,7 +277,7 @@ async fn accept(endpoint: Endpoint, host: Arc<Host>, mut stopped: oneshot::Recei
     }
     endpoint.close(0u8.into(), b"the host stopped");
     while connections.join_next().await.is_some() {}
-    // Lets the laptops hear of it. One that does not answer is not waited for any longer. Nor is
+    // Lets the clients hear of it. One that does not answer is not waited for any longer. Nor is
     // a connection that its first packet closed, which quinn keeps until the idle limit.
     let _ = timeout(CLOSING_LIMIT, endpoint.wait_idle()).await;
 }
@@ -297,33 +297,33 @@ fn admit(incoming: Incoming, places: &Places) -> Option<(Incoming, Place)> {
     Some((incoming, place))
 }
 
-/// Finishes the handshake of one laptop and serves it until its connection ends. It holds its
+/// Finishes the handshake of one client and serves it until its connection ends. It holds its
 /// `place` among the arriving until it has said hello, or to the end when it came to pair.
 async fn serve(incoming: Incoming, place: Place, host: Arc<Host>) {
-    let laptop = incoming.remote_address();
+    let client = incoming.remote_address();
     let deadline = Instant::now() + host.limits.hello;
     let connected = timeout_at(deadline, incoming).await;
     let connection = match connected.map_or(Err(Ended::Silent), |made| made.map_err(Ended::Gone)) {
         Ok(connection) => connection,
         Err(ended) => {
             // Anybody can cause this, so the usual log does not show it.
-            tracing::debug!(%laptop, reason = ended.reason(), "a laptop did not connect");
+            tracing::debug!(%client, reason = ended.reason(), "a client did not connect");
             return;
         }
     };
     match Protocol::of(&connection) {
         Some(Protocol::Pairing) => pairing::pair(&connection, deadline, &host).await,
         // The handshake fails without a protocol that both ends know, so there is always one. This
-        // is the way on which only a paired laptop gets anywhere.
+        // is the way on which only a paired client gets anywhere.
         Some(Protocol::Work) | None => work(connection, place, deadline, &host).await,
     }
 }
 
-/// Serves the laptop at the other end of `connection`, if it is paired, until the connection ends.
+/// Serves the client at the other end of `connection`, if it is paired, until the connection ends.
 /// It has until `deadline` to say hello, and gives up its `place` then.
 async fn work(connection: Connection, place: Place, deadline: Instant, host: &Arc<Host>) {
-    let laptop = peer_certificate(&connection);
-    let Some(mut paired) = laptop.and_then(|laptop| Paired::known(&host.access, laptop)) else {
+    let client = peer_certificate(&connection);
+    let Some(mut paired) = client.and_then(|client| Paired::known(&host.access, client)) else {
         // Before anything else is said, the version included.
         return connection.close(NOT_PAIRED, b"");
     };
@@ -341,7 +341,7 @@ async fn work(connection: Connection, place: Place, deadline: Instant, host: &Ar
     let made = match paired.while_paired(async { Ok((&mut making).await) }).await {
         Ok(made) => made,
         Err(ended) => {
-            // The laptop is told first, since making the ports has no limit.
+            // The client is told first, since making the ports has no limit.
             close(&connection, &ended);
             if let Ok(Ok(ports)) = making.await {
                 drop_ports(ports).await;
@@ -353,49 +353,49 @@ async fn work(connection: Connection, place: Place, deadline: Instant, host: &Ar
         Ok(ports) => ports,
         Err(ended) => return close(&connection, &ended),
     };
-    tracing::info!(laptop = %connection.remote_address(), "a laptop is connected");
+    tracing::info!(client = %connection.remote_address(), "a client is connected");
     let mut served = Served::new(connection, ports, host.limits.answer);
     let Err(ended) = served.run(control, &mut paired).await;
-    // The laptop is told first, since ending the agents may take a while.
+    // The client is told first, since ending the agents may take a while.
     close(&served.connection, &ended);
     served.stop().await;
     drop_ports(served.ports).await;
 }
 
-/// A connected laptop that is paired, for as long as it is.
+/// A connected client that is paired, for as long as it is.
 struct Paired {
     access: Access,
-    laptop: Certificate,
+    client: Certificate,
     changes: watch::Receiver<()>,
 }
 
 impl Paired {
-    /// `laptop`, when `access` knows it.
-    fn known(access: &Access, laptop: Certificate) -> Option<Self> {
+    /// `client`, when `access` knows it.
+    fn known(access: &Access, client: Certificate) -> Option<Self> {
         // Taken before the question, so that no removal falls between the two.
         let changes = access.changes();
-        if access.knows(&laptop) {
+        if access.knows(&client) {
             let access = access.clone();
             return Some(Self {
                 access,
-                laptop,
+                client,
                 changes,
             });
         }
         // Anybody can cause this while a code is valid, so the usual log does not show it.
-        tracing::debug!(fingerprint = %laptop.fingerprint(), "a laptop that is not paired was sent away");
+        tracing::debug!(fingerprint = %client.fingerprint(), "a client that is not paired was sent away");
         None
     }
 
-    /// Waits until the laptop is not paired any more.
+    /// Waits until the client is not paired any more.
     async fn removed(&mut self) {
-        let (access, laptop) = (&self.access, &self.laptop);
+        let (access, client) = (&self.access, &self.client);
         // It fails only without `access`, which would let nobody in either.
-        let _ = self.changes.wait_for(|()| !access.knows(laptop)).await;
+        let _ = self.changes.wait_for(|()| !access.knows(client)).await;
     }
 
-    /// What `work` gives, or [`Ended::NotPaired`] as soon as the laptop is not paired any more.
-    /// `work` is dropped then, or not even begun when the laptop was removed before.
+    /// What `work` gives, or [`Ended::NotPaired`] as soon as the client is not paired any more.
+    /// `work` is dropped then, or not even begun when the client was removed before.
     async fn while_paired<T>(
         &mut self,
         work: impl Future<Output = Result<T, Ended>>,
@@ -411,7 +411,7 @@ impl Paired {
 /// The two halves of a stream that carries messages both ways.
 type BothWays = (SendStream, RecvStream);
 
-/// Greets the laptop on the control stream it opens.
+/// Greets the client on the control stream it opens.
 async fn hello(connection: &Connection, version: &Version) -> Result<BothWays, Ended> {
     let (mut send, mut recv) = connection.accept_bi().await.map_err(Ended::Gone)?;
     greet(&mut send, &mut recv, version).await?;
@@ -436,7 +436,7 @@ fn close(connection: &Connection, ended: &Ended) {
     let gone = connection.close_reason().map(Ended::Gone);
     let ended = gone.as_ref().unwrap_or(ended);
     let reason = ended.reason();
-    tracing::info!(laptop = %connection.remote_address(), reason, "a laptop's connection ended");
+    tracing::info!(client = %connection.remote_address(), reason, "a client's connection ended");
     connection.close(ended.code(), reason.as_bytes());
 }
 
@@ -444,7 +444,7 @@ fn close(connection: &Connection, ended: &Ended) {
 enum Received {
     /// A message of the control stream.
     Control(ToHost),
-    /// The laptop opened the stream of a session, whose reports go to `reports`.
+    /// The client opened the stream of a session, whose reports go to `reports`.
     Opened {
         session: SessionId,
         reports: SendStream,
@@ -456,11 +456,11 @@ enum Received {
     },
 }
 
-/// One laptop's connection and all that serves it.
+/// One client's connection and all that serves it.
 struct Served {
     connection: Connection,
     ports: HostPorts,
-    /// The sessions the laptop opened a stream for.
+    /// The sessions the client opened a stream for.
     sessions: HashMap<SessionId, HostedSession>,
     /// The tasks that read and write the streams. One that fails ends the connection.
     tasks: JoinSet<Result<(), Ended>>,
@@ -485,20 +485,20 @@ impl Served {
         }
     }
 
-    /// Serves the laptop until the connection ends or the laptop is not `paired` any more, and says
+    /// Serves the client until the connection ends or the client is not `paired` any more, and says
     /// which.
     async fn run(&mut self, control: BothWays, paired: &mut Paired) -> Result<Infallible, Ended> {
         paired.while_paired(self.talk(control)).await
     }
 
-    /// Serves the laptop until the connection ends, and says why it did.
+    /// Serves the client until the connection ends, and says why it did.
     async fn talk(&mut self, control: BothWays) -> Result<Infallible, Ended> {
-        // The sending half stays open to the end: that it ends would tell the laptop so.
-        let (mut to_laptop, from_laptop) = control;
+        // The sending half stays open to the end: that it ends would tell the client so.
+        let (mut to_client, from_client) = control;
         let facts = encode(&Facts(self.ports.facts.clone()), MAX_FACTS)?;
-        write(&mut to_laptop, &facts).await?;
+        write(&mut to_client, &facts).await?;
         self.tasks
-            .spawn(read_control(from_laptop, self.pass_on.clone()));
+            .spawn(read_control(from_client, self.pass_on.clone()));
         let mut check_calls = tokio::time::interval(CALLS_CHECKED_EVERY);
         loop {
             let calls_wait = self.sessions.values().any(HostedSession::waits);
@@ -520,7 +520,7 @@ impl Served {
         }
     }
 
-    /// Runs what the laptop asked for.
+    /// Runs what the client asked for.
     ///
     /// # Errors
     ///
@@ -575,7 +575,7 @@ impl Served {
     }
 
     /// Passes on every event and tool call that waits already. Done before a session is opened,
-    /// since the laptop takes all that follows the mark of an opening for a part of it: what an
+    /// since the client takes all that follows the mark of an opening for a part of it: what an
     /// earlier opening of the session left behind has to go out before.
     fn pass_on_waiting(&mut self) {
         while let Ok(event) = self.ports.backend_events.try_recv() {
@@ -592,18 +592,18 @@ impl Served {
         if let Some(hosted) = self.sessions.get(session) {
             hosted.event(event);
         } else {
-            tracing::warn!(%session, "an event came for a session the laptop did not open");
+            tracing::warn!(%session, "an event came for a session the client did not open");
         }
     }
 
-    /// Asks the laptop for the answer to a tool call. Without the session's stream the reply is
+    /// Asks the client for the answer to a tool call. Without the session's stream the reply is
     /// dropped, which fails the call.
     fn call(&mut self, call: ToolCall) {
         let session = &call.session;
         if let Some(hosted) = self.sessions.get_mut(session) {
             hosted.call(call);
         } else {
-            tracing::warn!(%session, "a call came of a session the laptop did not open");
+            tracing::warn!(%session, "a call came of a session the client did not open");
         }
     }
 
@@ -681,7 +681,7 @@ async fn send_answer(connection: Connection, answer: Answer, limit: u32) -> Resu
     let to = encode(&answer.to(), MAX_ANSWER_TO)?;
     let frame = answer::framed(&answer, limit)?;
     let mut stream = connection.open_uni().await.map_err(Ended::Gone)?;
-    // A laptop that stops the stream does not want the answer any more.
+    // A client that stops the stream does not want the answer any more.
     let _ = stream.write_all(&[to, frame].concat()).await;
     Ok(())
 }

@@ -15,7 +15,7 @@ use crate::test_support::{
     until,
 };
 
-/// The ports over this computer, whose adapters are fakes, and the host `pc`, which serves fakes
+/// The ports over this computer, whose adapters are fakes, and the host `host`, which serves fakes
 /// of its own.
 struct Machines {
     routed: Held<Routed>,
@@ -23,7 +23,7 @@ struct Machines {
     git: MemoryGit,
     files: MemoryFiles,
     host: TestHost,
-    pc: Side,
+    the_host: Side,
     told: Told,
 }
 
@@ -31,9 +31,9 @@ impl Machines {
     async fn connected() -> Self {
         let mut host = TestHost::start();
         let (sinks, mut told) = sinks();
-        let pc = partitur_core::testing::host("pc");
-        let known = MemoryKnown::new(Arc::clone(&host.keys.laptop));
-        known.remember(&pc, &host.keys.host).unwrap();
+        let the_host = partitur_core::testing::host("host");
+        let known = MemoryKnown::new(Arc::clone(&host.keys.client));
+        known.remember(&the_host, &host.keys.host).unwrap();
         let linking = Linking {
             known: Arc::new(known),
             version: VERSION.parse().unwrap(),
@@ -49,7 +49,7 @@ impl Machines {
         };
         let routed = Held::new(route(local, linking, sinks).unwrap());
         let to = HostTarget {
-            host: pc,
+            host: the_host,
             address: typed(host.server.address()),
         };
         routed.links.connect(HostLinkId(1), to);
@@ -60,7 +60,7 @@ impl Machines {
             backend,
             git,
             files,
-            pc: host.side().await,
+            the_host: host.side().await,
             host,
             told,
         }
@@ -87,10 +87,10 @@ impl Machines {
         )
     }
 
-    /// Lets the agent of `session`, the first opened on `pc`, answer its `request`.
+    /// Lets the agent of `session`, the first opened on `host`, answer its `request`.
     async fn live(&mut self, session: &SessionId, request: u64) {
-        until(|| !self.pc.backend.calls().is_empty()).await;
-        self.pc.report(created(session, request));
+        until(|| !self.the_host.backend.calls().is_empty()).await;
+        self.the_host.report(created(session, request));
         let event = next(&mut self.told.backend).await;
         assert_eq!(event, created(session, request));
     }
@@ -99,11 +99,11 @@ impl Machines {
         self.routed.files.query(FilesRequestId(request), queries);
     }
 
-    /// Lets `pc` answer its next request of the files.
-    async fn pc_answers(&self) {
-        until(|| self.pc.files.waiting() == 1).await;
-        for event in self.pc.files.answer() {
-            self.pc.files_events.unbounded_send(event).unwrap();
+    /// Lets `host` answer its next request of the files.
+    async fn host_answers(&self) {
+        until(|| self.the_host.files.waiting() == 1).await;
+        for event in self.the_host.files.answer() {
+            self.the_host.files_events.unbounded_send(event).unwrap();
         }
     }
 }
@@ -144,9 +144,9 @@ fn keep(source: MachinePath) -> FilesQuery {
 
 #[tokio::test]
 async fn a_request_goes_to_the_machine_of_its_paths() {
-    let on_pc = Machines::connected().await;
+    let on_host = Machines::connected().await;
     let here = Machines::connected().await;
-    for (machines, folder) in [(&on_pc, at_host("pc", "/w")), (&here, at("/w"))] {
+    for (machines, folder) in [(&on_host, at_host("host", "/w")), (&here, at("/w"))] {
         let Routed { git, .. } = &*machines.routed;
         machines.open(&SessionId::new(), 1, &folder).unwrap();
         git.query(GitRequestId(2), vec![GitQuery::Head(folder.clone())])
@@ -156,12 +156,16 @@ async fn a_request_goes_to_the_machine_of_its_paths() {
         machines.ask(4, vec![FilesQuery::Read(folder)]);
     }
 
-    let pc = &on_pc.pc;
-    until(|| pc.backend.calls().len() == 1 && pc.git.waiting() == 2 && pc.files.waiting() == 1)
-        .await;
+    let the_host = &on_host.the_host;
+    until(|| {
+        the_host.backend.calls().len() == 1
+            && the_host.git.waiting() == 2
+            && the_host.files.waiting() == 1
+    })
+    .await;
     // Each machine reads the path as its own.
     for (backend, git, files) in [
-        (&pc.backend, &pc.git, &pc.files),
+        (&the_host.backend, &the_host.git, &the_host.files),
         (&here.backend, &here.git, &here.files),
     ] {
         let calls = backend.calls();
@@ -173,8 +177,12 @@ async fn a_request_goes_to_the_machine_of_its_paths() {
         assert_eq!(files.queries(), [FilesQuery::Read(at("/w"))]);
     }
     for (backend, git, files) in [
-        (&on_pc.backend, &on_pc.git, &on_pc.files),
-        (&here.pc.backend, &here.pc.git, &here.pc.files),
+        (&on_host.backend, &on_host.git, &on_host.files),
+        (
+            &here.the_host.backend,
+            &here.the_host.git,
+            &here.the_host.files,
+        ),
     ] {
         assert_eq!(backend.calls(), []);
         assert_eq!(git.calls(), []);
@@ -185,7 +193,7 @@ async fn a_request_goes_to_the_machine_of_its_paths() {
 #[tokio::test]
 async fn a_request_over_two_machines_goes_to_that_of_its_first_path() {
     let mut machines = Machines::connected().await;
-    let (here, there) = (at("/w"), at_host("pc", "/w"));
+    let (here, there) = (at("/w"), at_host("host", "/w"));
     let remove = |repository: &MachinePath, path: &MachinePath| {
         vec![GitStep::RemoveWorktree {
             repository: repository.clone(),
@@ -239,7 +247,7 @@ async fn a_request_without_a_path_is_local() {
 async fn a_session_stays_on_its_machine() {
     let mut machines = Machines::connected().await;
     let session = SessionId::new();
-    machines.open(&session, 1, &at_host("pc", "/w")).unwrap();
+    machines.open(&session, 1, &at_host("host", "/w")).unwrap();
     machines.live(&session, 1).await;
 
     let go = || vec![PromptContent::Text("go".into())];
@@ -256,7 +264,7 @@ async fn a_session_stays_on_its_machine() {
         .unwrap();
     backend.close_session(session.clone()).unwrap();
 
-    until(|| machines.pc.backend.calls().len() == 6).await;
+    until(|| machines.the_host.backend.calls().len() == 6).await;
     let commands = [
         Call::Prompt {
             session: session.clone(),
@@ -279,7 +287,7 @@ async fn a_session_stays_on_its_machine() {
             session: session.clone(),
         },
     ];
-    assert_eq!(machines.pc.backend.calls()[1..], commands);
+    assert_eq!(machines.the_host.backend.calls()[1..], commands);
     assert_eq!(machines.backend.calls(), []);
 
     // It is forgotten, so this computer's backend says what it thinks of the session.
@@ -304,7 +312,7 @@ async fn a_session_stays_on_its_machine() {
         "{calls:?}"
     );
     assert_eq!(calls[2..], commands);
-    assert_eq!(machines.pc.backend.calls().len(), 6);
+    assert_eq!(machines.the_host.backend.calls().len(), 6);
 }
 
 #[tokio::test]
@@ -312,11 +320,11 @@ async fn a_session_loaded_on_a_host_is_that_hosts() {
     let mut machines = Machines::connected().await;
     let session = SessionId::new();
 
-    machines.load(&session, 1, &at_host("pc", "/w")).unwrap();
+    machines.load(&session, 1, &at_host("host", "/w")).unwrap();
     machines.live(&session, 1).await;
     machines.routed.backend.cancel(session).unwrap();
 
-    until(|| machines.pc.backend.calls().len() == 2).await;
+    until(|| machines.the_host.backend.calls().len() == 2).await;
     assert_eq!(machines.backend.calls(), []);
 }
 
@@ -324,21 +332,21 @@ async fn a_session_loaded_on_a_host_is_that_hosts() {
 #[tokio::test]
 async fn a_session_whose_opening_is_refused_stays_where_it_was() {
     let mut machines = Machines::connected().await;
-    let (on_pc, nowhere) = (SessionId::new(), SessionId::new());
-    machines.open(&on_pc, 1, &at_host("pc", "/w")).unwrap();
-    machines.live(&on_pc, 1).await;
+    let (on_host, nowhere) = (SessionId::new(), SessionId::new());
+    machines.open(&on_host, 1, &at_host("host", "/w")).unwrap();
+    machines.live(&on_host, 1).await;
 
     let refused = Err(BackendError::Unavailable("recording backend".into()));
     machines.backend.fail_next_call();
-    assert_eq!(machines.open(&on_pc, 2, &at("/w")), refused);
+    assert_eq!(machines.open(&on_host, 2, &at("/w")), refused);
     machines.backend.fail_next_call();
-    assert_eq!(machines.load(&on_pc, 3, &at("/w")), refused);
+    assert_eq!(machines.load(&on_host, 3, &at("/w")), refused);
     let server = at_host("server", "/w");
     assert!(machines.open(&nowhere, 4, &server).is_err());
     assert!(machines.load(&nowhere, 5, &server).is_err());
 
-    machines.routed.backend.cancel(on_pc).unwrap();
-    until(|| machines.pc.backend.calls().len() == 2).await;
+    machines.routed.backend.cancel(on_host).unwrap();
+    until(|| machines.the_host.backend.calls().len() == 2).await;
     machines.routed.backend.cancel(nowhere).unwrap();
     assert_eq!(machines.backend.calls().len(), 3);
 }
@@ -376,7 +384,7 @@ async fn a_request_for_an_unknown_host_is_answered() {
 }
 
 #[tokio::test]
-async fn the_settings_stay_on_the_laptop() {
+async fn the_settings_stay_on_the_client() {
     let machines = Machines::connected().await;
     let settings = FilesQuery::Settings(ProjectId::new());
 
@@ -386,17 +394,17 @@ async fn the_settings_stay_on_the_laptop() {
 }
 
 #[tokio::test]
-async fn a_picture_on_the_host_is_kept_on_the_laptop() {
+async fn a_picture_on_the_host_is_kept_on_the_client() {
     let mut machines = Machines::connected().await;
-    let source = at_host("pc", "/w/a.png");
-    machines.pc.files.add_file("/w/a.png", "pixels");
+    let source = at_host("host", "/w/a.png");
+    machines.the_host.files.add_file("/w/a.png", "pixels");
 
     machines.ask(7, vec![keep(source.clone())]);
-    machines.pc_answers().await;
+    machines.host_answers().await;
     until(|| machines.files.waiting() == 1).await;
 
     let read = FilesQuery::ReadImage(at("/w/a.png"));
-    assert_eq!(machines.pc.files.queries(), [read]);
+    assert_eq!(machines.the_host.files.queries(), [read]);
     let store = FilesQuery::StoreImage {
         source,
         dir: "/kept".into(),
@@ -413,8 +421,8 @@ async fn a_picture_on_the_host_is_kept_on_the_laptop() {
 async fn a_picture_the_host_cannot_read_ends_in_that_error() {
     let mut machines = Machines::connected().await;
 
-    machines.ask(7, vec![keep(at_host("pc", "/w/gone.png"))]);
-    machines.pc_answers().await;
+    machines.ask(7, vec![keep(at_host("host", "/w/gone.png"))]);
+    machines.host_answers().await;
 
     let error = FilesError::Image("cannot show /w/gone.png: no such file".into());
     assert_eq!(
@@ -427,7 +435,7 @@ async fn a_picture_the_host_cannot_read_ends_in_that_error() {
 #[tokio::test]
 async fn a_picture_next_to_other_queries_is_unavailable() {
     let mut machines = Machines::connected().await;
-    let source = at_host("pc", "/w/a.png");
+    let source = at_host("host", "/w/a.png");
 
     let queries = vec![keep(source.clone()), FilesQuery::Read(source)];
     machines.ask(7, queries);
@@ -444,9 +452,9 @@ async fn a_picture_next_to_other_queries_is_unavailable() {
 }
 
 #[tokio::test]
-async fn a_picture_that_is_stored_stays_on_the_laptop_wherever_it_came_from() {
+async fn a_picture_that_is_stored_stays_on_the_client_wherever_it_came_from() {
     let machines = Machines::connected().await;
-    let (here, there) = (keep(at("/w/a.png")), at_host("pc", "/w/a.png"));
+    let (here, there) = (keep(at("/w/a.png")), at_host("host", "/w/a.png"));
     let store = FilesQuery::StoreImage {
         source: there.clone(),
         dir: "/kept".into(),
@@ -466,22 +474,22 @@ async fn a_picture_that_is_stored_stays_on_the_laptop_wherever_it_came_from() {
 async fn a_picture_ends_before_its_host_is_lost() {
     let mut machines = Machines::connected().await;
     let ask = |routed: &Routed, request| {
-        let queries = vec![keep(at_host("pc", "/w/a.png"))];
+        let queries = vec![keep(at_host("host", "/w/a.png"))];
         routed.files.query(FilesRequestId(request), queries);
     };
     ask(&machines.routed, 7);
-    until(|| machines.pc.files.waiting() == 1).await;
+    until(|| machines.the_host.files.waiting() == 1).await;
 
     machines.host.server.dropped().await;
     let event = next(&mut machines.told.hosts).await;
     assert!(matches!(event, HostEvent::Lost { .. }), "{event:?}");
 
-    let lost = FilesError::Unavailable("the connection to pc was lost".into());
+    let lost = FilesError::Unavailable("the connection to host was lost".into());
     let told = drained(&mut machines.told.files);
     assert_eq!(told, [answered(7, vec![Err(lost)])]);
 
     ask(&machines.routed, 8);
-    let refused = FilesError::NotConnected(not_connected("pc"));
+    let refused = FilesError::NotConnected(not_connected("host"));
     let told = drained(&mut machines.told.files);
     assert_eq!(told, [answered(8, vec![Err(refused)])]);
     assert_eq!(machines.files.queries(), []);
@@ -491,13 +499,13 @@ async fn a_picture_ends_before_its_host_is_lost() {
 async fn a_host_that_is_gone_is_refused_like_an_unknown_one() {
     let mut machines = Machines::connected().await;
     let session = SessionId::new();
-    machines.open(&session, 1, &at_host("pc", "/w")).unwrap();
+    machines.open(&session, 1, &at_host("host", "/w")).unwrap();
     machines.live(&session, 1).await;
 
     machines
         .routed
         .links
-        .disconnect(&partitur_core::testing::host("pc"));
+        .disconnect(&partitur_core::testing::host("host"));
     let event = next(&mut machines.told.hosts).await;
     assert!(matches!(event, HostEvent::Lost { .. }), "{event:?}");
 
@@ -505,7 +513,7 @@ async fn a_host_that_is_gone_is_refused_like_an_unknown_one() {
     let refused = machines.routed.backend.cancel(session);
     assert_eq!(
         refused,
-        Err(BackendError::NotConnected(not_connected("pc")))
+        Err(BackendError::NotConnected(not_connected("host")))
     );
     assert_eq!(machines.backend.calls(), []);
 }

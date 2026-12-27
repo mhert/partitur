@@ -3346,11 +3346,11 @@ mod tests {
     fn the_tree_takes_what_the_app_knows_of_each_project_and_the_folders_being_opened() {
         let (cleaning, quiet) = (project(), project());
         let host = HostView {
-            host: crate::testing::host("pc"),
+            host: crate::testing::host("host"),
             state: crate::host::HostState::Connecting,
         };
         let remote = Project {
-            root: crate::testing::at_host("pc", "/w"),
+            root: crate::testing::at_host("host", "/w"),
             ..project()
         };
         let opening = vec![OpeningNode {
@@ -3404,7 +3404,7 @@ mod tests {
             error: None,
         };
         let away = HostView {
-            host: crate::testing::host("pc"),
+            host: crate::testing::host("host"),
             state: crate::host::HostState::Connecting,
         };
 

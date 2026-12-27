@@ -516,7 +516,7 @@ mod tests {
     use crate::app::{State, Tab, boot, update, view};
     use crate::projects_view::ProjectsMessage;
     use crate::test_support::{
-        configure_pc, feed, first_output, orchestrated, session_on_host, settle_files,
+        configure_host, feed, first_output, orchestrated, session_on_host, settle_files,
         state_on_removed_backend, temp_dir, two_backends,
     };
 
@@ -753,18 +753,18 @@ mod tests {
     #[test]
     fn a_hosts_file_of_the_env_tab_opens_with_the_hosts_opener() {
         let (mut on, _) = session_on_host(Folder::MainCheckout);
-        let open = || EnvMessage::Open(at_host("pc", "/home/pc/partitur/AGENTS.md"));
+        let open = || EnvMessage::Open(at_host("host", "/home/host/partitur/AGENTS.md"));
 
         assert_eq!(super::update(&mut on.state, open()).units(), 0);
-        let told = "set a file opener for pc in the settings, under Hosts, to open its files";
+        let told = "set a file opener for host in the settings, under Hosts, to open its files";
         assert_eq!(on.state.error.as_deref(), Some(told));
 
         let opener = Some("partitur-no-such-opener");
-        configure_pc(&mut on.state.app, &on.links, opener);
+        configure_host(&mut on.state.app, &on.links, opener);
         let Message::Error(error) = first_output(super::update(&mut on.state, open())) else {
             panic!("the opener does not exist");
         };
-        let expected = "cannot open /home/pc/partitur/AGENTS.md with partitur-no-such-opener: ";
+        let expected = "cannot open /home/host/partitur/AGENTS.md with partitur-no-such-opener: ";
         assert!(error.starts_with(expected), "{error}");
     }
 
@@ -775,7 +775,7 @@ mod tests {
 
         let folder = std::path::Path::new("~").join("partitur").join("api");
         let mut ui = simulator(view(&on.state));
-        ui.find(format!("{} on pc", folder.display())).unwrap();
+        ui.find(format!("{} on host", folder.display())).unwrap();
     }
 
     #[test]

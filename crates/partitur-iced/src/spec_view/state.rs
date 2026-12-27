@@ -641,8 +641,9 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, update as apply, view};
     use crate::test_support::{
-        Orchestrated, Plain, answer_files, composer_of, configure_pc, deliver_tool, end_turn, feed,
-        first_output, orchestrated, plain, plain_on_another_machine, read_message, shown_composer,
+        Orchestrated, Plain, answer_files, composer_of, configure_host, deliver_tool, end_turn,
+        feed, first_output, orchestrated, plain, plain_on_another_machine, read_message,
+        shown_composer,
     };
     use iced::widget::text_editor;
 
@@ -1634,12 +1635,12 @@ mod tests {
 
         let task = update(&mut fixture.state, FlowMessage::OpenInEditor);
         assert_eq!(task.units(), 0);
-        let told = "set a file opener for pc in the settings, under Hosts, to open its files";
+        let told = "set a file opener for host in the settings, under Hosts, to open its files";
         assert_eq!(fixture.state.error.as_deref(), Some(told));
 
         let links = partitur_core::testing::RecordingHostLinks::new();
         let opener = Some("partitur-no-such-opener");
-        configure_pc(&mut fixture.state.app, &links, opener);
+        configure_host(&mut fixture.state.app, &links, opener);
         let task = update(&mut fixture.state, FlowMessage::OpenInEditor);
         let Message::Error(error) = first_output(task) else {
             panic!("the opener does not exist");

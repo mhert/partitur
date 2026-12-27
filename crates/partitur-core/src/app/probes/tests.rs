@@ -439,16 +439,16 @@ fn the_options_of_a_session_nothing_knows_go_nowhere() {
     );
 }
 
-/// The machine `pc`.
-fn pc() -> Machine {
-    Machine::Host(crate::testing::host("pc"))
+/// The machine `host`.
+fn the_host() -> Machine {
+    Machine::Host(crate::testing::host("host"))
 }
 
-/// [`wanted`] on `pc`.
-fn wanted_on_pc(backend_name: &str) -> Wanted {
+/// [`wanted`] on `host`.
+fn wanted_on_host(backend_name: &str) -> Wanted {
     Wanted {
-        machine: pc(),
-        folder: Some(at_host("pc", "/repo")),
+        machine: the_host(),
+        folder: Some(at_host("host", "/repo")),
         ..wanted(backend_name, None, None)
     }
 }
@@ -457,7 +457,7 @@ fn wanted_on_pc(backend_name: &str) -> Wanted {
 fn a_backend_of_the_same_name_gets_a_probe_on_each_machine() {
     let mut probes = Probes::new();
     let mut ids = Ids::new();
-    let want = [wanted("b", None, Some("/repo")), wanted_on_pc("b")];
+    let want = [wanted("b", None, Some("/repo")), wanted_on_host("b")];
 
     let effects = probes.sync(&want, &mut ids, 0);
 
@@ -477,12 +477,12 @@ fn a_backend_of_the_same_name_gets_a_probe_on_each_machine() {
         panic!("two starts: {effects:?}");
     };
     assert_eq!(*here_in, at("/repo"));
-    assert_eq!(*there_in, at_host("pc", "/repo"));
+    assert_eq!(*there_in, at_host("host", "/repo"));
     assert_eq!(probes.backend_of(here), Some(&(LOCAL, backend("b"))));
-    assert_eq!(probes.backend_of(there), Some(&(pc(), backend("b"))));
+    assert_eq!(probes.backend_of(there), Some(&(the_host(), backend("b"))));
 
     // No longer wanted on this computer alone: the other one stays.
-    let effects = probes.sync(&[wanted_on_pc("b")], &mut ids, 0);
+    let effects = probes.sync(&[wanted_on_host("b")], &mut ids, 0);
     assert_eq!(
         effects,
         [
@@ -494,21 +494,21 @@ fn a_backend_of_the_same_name_gets_a_probe_on_each_machine() {
             }
         ]
     );
-    assert!(probes.finds_models(&pc(), &backend("b")));
+    assert!(probes.finds_models(&the_host(), &backend("b")));
 }
 
 #[test]
 fn a_lost_host_drops_its_probes_and_closes_none() {
     let mut probes = Probes::new();
     let mut ids = Ids::new();
-    let want = [wanted("b", None, Some("/repo")), wanted_on_pc("b")];
+    let want = [wanted("b", None, Some("/repo")), wanted_on_host("b")];
     let effects = probes.sync(&want, &mut ids, 0);
     let ProbeEffect::Start { session, .. } = &effects[1] else {
         panic!("a start: {effects:?}");
     };
 
     assert_eq!(
-        probes.host_lost(&crate::testing::host("pc")),
+        probes.host_lost(&crate::testing::host("host")),
         [ProbeEffect::Dropped {
             session: session.clone()
         }]
@@ -516,5 +516,5 @@ fn a_lost_host_drops_its_probes_and_closes_none() {
 
     assert!(!probes.is_probe(session));
     assert!(probes.finds_models(&LOCAL, &backend("b")));
-    assert_eq!(probes.host_lost(&crate::testing::host("pc")), []);
+    assert_eq!(probes.host_lost(&crate::testing::host("host")), []);
 }

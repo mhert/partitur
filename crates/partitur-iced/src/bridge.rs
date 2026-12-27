@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn every_host_event_becomes_a_message_in_order() {
         let (sender, receiver) = mpsc::unbounded();
-        let host = partitur_core::testing::host("pc");
+        let host = partitur_core::testing::host("host");
         let first = HostEvent::Paired { host: host.clone() };
         let second = HostEvent::PairingFailed {
             host,

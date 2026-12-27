@@ -1,6 +1,6 @@
 //! The code that pairs two computers, and the proofs that somebody knows it.
 //!
-//! The host shows a [`PairingCode`] and the user types it on the laptop. The code itself is never
+//! The host shows a [`PairingCode`] and the user types it on the client. The code itself is never
 //! sent: each side sends a [`Proof`], a keyed hash with the code as its key. What is hashed says
 //! which side made the proof and on which connection, the [`Binding`], so a proof is worth nothing
 //! on another connection, to somebody in the middle who passes it on, or sent back to the side it
@@ -38,7 +38,7 @@ pub struct NoRandomness;
 #[error("a pairing code has 26 letters and digits")]
 pub struct MalformedCode;
 
-/// What the user carries from the host to the laptop to pair the two.
+/// What the user carries from the host to the client to pair the two.
 ///
 /// `Display` shows the code, its 26 characters grouped by five with `-`. `Debug` does not. There
 /// is no `PartialEq`, since [`is_same`](Self::is_same) compares in constant time.
@@ -136,8 +136,8 @@ impl fmt::Debug for PairingCode {
 pub(crate) struct Binding {
     /// The connection's exported keying material.
     pub(crate) exporter: [u8; 32],
-    /// The certificate the laptop showed.
-    pub(crate) laptop: Fingerprint,
+    /// The certificate the client showed.
+    pub(crate) client: Fingerprint,
     /// The certificate the host showed.
     pub(crate) host: Fingerprint,
 }
@@ -146,7 +146,7 @@ pub(crate) struct Binding {
 #[derive(Clone, Copy)]
 pub(crate) enum Side {
     /// The computer with the window, on which the code was typed.
-    Laptop,
+    Client,
     /// The computer the agents run on, which showed the code.
     Host,
 }
@@ -156,7 +156,7 @@ impl Side {
     /// byte ends the text, so that no two messages of different sides can be equal.
     fn label(self) -> &'static [u8] {
         match self {
-            Self::Laptop => b"partitur pairing 1 laptop\0",
+            Self::Client => b"partitur pairing 1 client\0",
             Self::Host => b"partitur pairing 1 host\0",
         }
     }
@@ -178,8 +178,8 @@ impl fmt::Debug for Proof {
 /// The proof of `side` that it knows `code`, for the connection of `binding`.
 ///
 /// It is the HMAC-SHA-256 with the 26 characters of the code as the key, in capitals and without
-/// `-`, over `partitur pairing 1 laptop` or `partitur pairing 1 host`, a zero byte, the exporter
-/// value, the laptop's fingerprint and the host's.
+/// `-`, over `partitur pairing 1 client` or `partitur pairing 1 host`, a zero byte, the exporter
+/// value, the client's fingerprint and the host's.
 pub(crate) fn proof(code: &PairingCode, side: Side, binding: &Binding) -> Proof {
     let tag = hmac::sign(&key(code), &message(side, binding));
     let mut bytes = [0; 32];
@@ -202,7 +202,7 @@ fn message(side: Side, binding: &Binding) -> Vec<u8> {
     [
         side.label(),
         &binding.exporter,
-        binding.laptop.as_bytes(),
+        binding.client.as_bytes(),
         binding.host.as_bytes(),
     ]
     .concat()
@@ -230,7 +230,7 @@ mod tests {
     fn binding() -> Binding {
         Binding {
             exporter: [1; 32],
-            laptop: fingerprint(2),
+            client: fingerprint(2),
             host: fingerprint(3),
         }
     }
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn a_proof_holds_for_its_code_side_and_connection_only() {
         let code = PairingCode::generate().unwrap();
-        for (side, other) in [(Side::Laptop, Side::Host), (Side::Host, Side::Laptop)] {
+        for (side, other) in [(Side::Client, Side::Host), (Side::Host, Side::Client)] {
             let shown = proof(&code, side, &binding());
 
             assert!(proves(&code, side, &binding(), &shown));
@@ -332,7 +332,7 @@ mod tests {
                     ..binding()
                 },
                 Binding {
-                    laptop: fingerprint(9),
+                    client: fingerprint(9),
                     ..binding()
                 },
                 Binding {
@@ -340,8 +340,8 @@ mod tests {
                     ..binding()
                 },
                 Binding {
-                    laptop: binding().host,
-                    host: binding().laptop,
+                    client: binding().host,
+                    host: binding().client,
                     ..binding()
                 },
             ] {
@@ -366,8 +366,8 @@ mod tests {
         };
 
         assert_eq!(
-            shown(Side::Laptop),
-            "66aa5846b6d1ea415854b752c10cd8e8cf6fd3d56ccedd07ff29a53a8f7e3904"
+            shown(Side::Client),
+            "ff7a7a125c1064195fdf1fd7c4b1eac09167f93dbfec8e10ce72ec1823cfdb81"
         );
         assert_eq!(
             shown(Side::Host),
@@ -378,10 +378,10 @@ mod tests {
     #[test]
     fn a_proof_survives_its_json() {
         let code = PairingCode::generate().unwrap();
-        let sent = serde_json::to_string(&proof(&code, Side::Laptop, &binding())).unwrap();
+        let sent = serde_json::to_string(&proof(&code, Side::Client, &binding())).unwrap();
 
         let received: Proof = serde_json::from_str(&sent).unwrap();
 
-        assert!(proves(&code, Side::Laptop, &binding(), &received));
+        assert!(proves(&code, Side::Client, &binding(), &received));
     }
 }

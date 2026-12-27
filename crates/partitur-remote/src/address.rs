@@ -4,7 +4,7 @@
 //! connection is made, and it may lead to several addresses. [`Dialer`] tries them one after
 //! another, in the order the system gives them. While others are left, each has [`EACH`] for the
 //! handshake; the last one has all the time that remains. What a failure means is up to who dials:
-//! [`laptop`](crate::laptop) goes on after any, and [`pairing`](crate::pairing) only while nothing
+//! [`client`](crate::client) goes on after any, and [`pairing`](crate::pairing) only while nothing
 //! has answered.
 //!
 //! Nothing here says who answers. Which host is taken depends on its certificate or on the code,
@@ -29,7 +29,7 @@ use thiserror::Error;
 use tokio::net::lookup_host;
 use tokio::time::{Instant, timeout_at};
 
-use crate::endpoint::{SERVER_NAME, laptop_endpoint, without_words};
+use crate::endpoint::{SERVER_NAME, client_endpoint, without_words};
 
 /// How long an address has to answer while there are others to try.
 const EACH: Duration = Duration::from_secs(3);
@@ -82,7 +82,7 @@ pub(crate) enum Failed {
     Refused(ConnectionError),
 }
 
-/// Connects a laptop to the computer at an address.
+/// Connects a client to the computer at an address.
 pub(crate) struct Dialer {
     address: NetAddress,
     resolver: Resolver,
@@ -154,7 +154,7 @@ impl Dialer {
     }
 
     fn connecting(&mut self, to: SocketAddr) -> Result<Connecting, Unreachable> {
-        let endpoint = laptop_endpoint(to, self.config.clone()).map_err(Unreachable::Socket)?;
+        let endpoint = client_endpoint(to, self.config.clone()).map_err(Unreachable::Socket)?;
         let connecting = endpoint.connect(to, SERVER_NAME);
         let connecting = connecting.map_err(|error| Unreachable::Address {
             address: self.address.clone(),

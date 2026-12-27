@@ -19,12 +19,12 @@ pub const DEFAULT_PORT: u16 = 7411;
 /// ```
 /// use partitur_core::{InvalidAddress, NetAddress};
 ///
-/// let pc: NetAddress = "pc.fritz.box".parse()?;
-/// assert_eq!(pc.to_string(), "pc.fritz.box");
-/// assert_eq!((pc.host(), pc.port()), ("pc.fritz.box", 7411));
+/// let host: NetAddress = "host.fritz.box".parse()?;
+/// assert_eq!(host.to_string(), "host.fritz.box");
+/// assert_eq!((host.host(), host.port()), ("host.fritz.box", 7411));
 /// assert!("[::1]:7000".parse::<NetAddress>().is_ok());
 ///
-/// assert_eq!("http://pc".parse::<NetAddress>(), Err(InvalidAddress));
+/// assert_eq!("http://host".parse::<NetAddress>(), Err(InvalidAddress));
 /// # Ok::<(), InvalidAddress>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,9 +113,9 @@ mod tests {
     #[test]
     fn an_address_is_a_name_or_an_ip_with_or_without_a_port() {
         for (text, host, port) in [
-            ("pc", "pc", 7411),
-            ("pc:7000", "pc", 7000),
-            ("pc.fritz.box", "pc.fritz.box", 7411),
+            ("host", "host", 7411),
+            ("host:7000", "host", 7000),
+            ("host.fritz.box", "host.fritz.box", 7411),
             ("my-pc_2:65535", "my-pc_2", 65535),
             ("büro", "büro", 7411),
             ("192.0.2.1", "192.0.2.1", 7411),
@@ -131,16 +131,16 @@ mod tests {
         }
         for text in [
             "",
-            "pc:",
-            "pc:0",
-            "pc:70000",
-            "pc:+7000",
-            "pc:7000:7000",
+            "host:",
+            "host:0",
+            "host:70000",
+            "host:+7000",
+            "host:7000:7000",
             "a b",
-            " pc",
-            "http://pc",
+            " host",
+            "http://host",
             ":7411",
-            "[pc]:7000",
+            "[host]:7000",
             "[::1",
             "[::1]7000",
             "[192.0.2.1]:7000",

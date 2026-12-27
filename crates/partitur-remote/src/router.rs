@@ -10,7 +10,7 @@
 //! session's last opening, which is forgotten when the session is closed. A session of which no
 //! opening is known goes to this computer's backend, which says that it is unknown.
 //!
-//! What the laptop keeps itself stays here: a project's settings, whose query has no path, and
+//! What the client keeps itself stays here: a project's settings, whose query has no path, and
 //! the pictures of its sessions. A [`FilesQuery::StoreImage`] therefore never goes to a host,
 //! though its source may be on one. A [`FilesQuery::KeepImage`] of a picture on a host is carried
 //! out in two steps: the host reads the picture, and this computer stores it, with the app's own
@@ -36,9 +36,9 @@ use partitur_core::{
 };
 
 use crate::answer::files_failed;
+use crate::client::{RemoteHost, Sinks};
 use crate::endpoint::ConnectError;
 use crate::host_set::{Hosts, Linking, Links};
-use crate::laptop::{RemoteHost, Sinks};
 
 /// The adapters of this computer.
 pub struct LocalPorts {

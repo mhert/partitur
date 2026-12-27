@@ -1819,8 +1819,8 @@ fn host_screens() {
         let message = crate::settings_sheet::SettingsMessage::Host(message);
         let _task = update(state, Message::Settings(message));
     };
-    let hosts = [("pc", "pc.lan"), ("server", "10.0.0.7:7411")];
-    let (pc, server) = (host("pc"), host("server"));
+    let hosts = [("host", "host.lan"), ("server", "10.0.0.7:7411")];
+    let (the_host, server) = (host("host"), host("server"));
     let mut page = host_settings(plain(), &hosts);
     let app = &mut page.plain.state.app;
     let facts = HostFacts {
@@ -1830,7 +1830,7 @@ fn host_screens() {
         backends: app.backends().to_vec(),
         default: app.default_backend().clone(),
     };
-    connect_host(app, &page.links, &pc, facts);
+    connect_host(app, &page.links, &the_host, facts);
     app.connect_host(&server);
     let lost = HostEvent::Lost {
         link: page.links.link(&server).unwrap(),
@@ -1860,7 +1860,7 @@ fn host_screens() {
 /// (`new-session-host-away`) and the one that deletes it (`delete-host-away`).
 fn away_screens() {
     let (mut on, session) = session_on_host(Folder::Worktree);
-    let reason = "pc does not answer at pc.lan:7411; check that \"partitur serve\" runs there and \
+    let reason = "host does not answer at host.lan:7411; check that \"partitur serve\" runs there and \
                   that UDP port 7411 is reachable";
     on.lose(reason);
     let state = &mut on.state;
@@ -1897,7 +1897,7 @@ fn quit_screen() {
 /// (`open-machines`), and the sheet that lists the folders of a host (`open-on-host`).
 fn open_screens() {
     let mut on = on_host();
-    let home = at_host("pc", "/home/pc");
+    let home = at_host("host", "/home/host");
     let projects = ["ProjectsApp", "backup", "partitur", "shop", "website"];
     for name in projects {
         let folder = home.join("Development").join(name);
@@ -1910,7 +1910,7 @@ fn open_screens() {
     let _task = update(&mut on.state, toggle);
     render(&mut on.state, "open-machines");
 
-    let open = Message::Projects(ProjectsMessage::OpenOn(host("pc")));
+    let open = Message::Projects(ProjectsMessage::OpenOn(host("host")));
     let _task = update(&mut on.state, open);
     on.connect();
     on.settle();

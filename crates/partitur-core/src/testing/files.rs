@@ -424,23 +424,23 @@ mod tests {
     #[test]
     fn the_folders_of_a_folder_are_listed() {
         let files = MemoryFiles::new();
-        files.add_folder(at_host("pc", "/w/b/.git"));
-        files.add_folder(at_host("pc", "/w/A"));
-        files.add_file(at_host("pc", "/w/file"), "text");
-        let ask = |path: &str| FilesQuery::Folders(at_host("pc", path));
+        files.add_folder(at_host("host", "/w/b/.git"));
+        files.add_folder(at_host("host", "/w/A"));
+        files.add_file(at_host("host", "/w/file"), "text");
+        let ask = |path: &str| FilesQuery::Folders(at_host("host", path));
 
         let answers = answers(&files, vec![ask("/w"), ask("/w/file"), ask("/gone")]);
 
         let folder = |path: &str, git| crate::files::Subfolder {
-            path: at_host("pc", path),
+            path: at_host("host", path),
             git,
         };
         let missing = |path: &str| {
-            let path = at_host("pc", path);
+            let path = at_host("host", path);
             Err(FilesError::NotADirectory { path })
         };
         let listing = Subfolders {
-            folder: at_host("pc", "/w"),
+            folder: at_host("host", "/w"),
             folders: vec![folder("/w/A", false), folder("/w/b", true)],
             more: false,
         };
@@ -495,7 +495,7 @@ mod tests {
         let files = MemoryFiles::new();
         files.add_file("/work/shot.png", "pixels");
         let stored = |source: &str| FilesQuery::StoreImage {
-            source: at_host("pc", source),
+            source: at_host("host", source),
             dir: "/data/kept".into(),
             picture: PictureBytes::new(Vec::new()),
         };

@@ -13,8 +13,8 @@ fn at(name: &str, address: &str) -> HostConfig {
     }
 }
 
-fn pc() -> HostConfig {
-    at("pc", "pc.test")
+fn the_host() -> HostConfig {
+    at("host", "host.test")
 }
 
 /// An open project on the host `name`.
@@ -37,7 +37,7 @@ fn facts() -> HostFacts {
 
 fn connected(link: u64) -> HostEvent {
     HostEvent::Connected {
-        host: host("pc"),
+        host: host("host"),
         link: HostLinkId(link),
         facts: facts(),
     }
@@ -45,7 +45,7 @@ fn connected(link: u64) -> HostEvent {
 
 fn lost(link: u64, reason: &str) -> HostEvent {
     HostEvent::Lost {
-        host: host("pc"),
+        host: host("host"),
         link: HostLinkId(link),
         reason: reason.into(),
     }
@@ -63,7 +63,7 @@ fn connects(link: u64, to: &HostConfig) -> HostEffect {
 }
 
 fn left() -> HostEffect {
-    HostEffect::Left(host("pc"))
+    HostEffect::Left(host("host"))
 }
 
 fn not_connected(reason: Option<&str>) -> HostState {
@@ -74,17 +74,17 @@ fn not_connected(reason: Option<&str>) -> HostState {
 
 const CONNECTED: HostState = HostState::Connected { config_error: None };
 
-/// The component with the host `pc`, which is not connected.
-fn with_pc() -> (HostStates, Ids) {
+/// The component with the host `host`, which is not connected.
+fn with_host() -> (HostStates, Ids) {
     let (mut states, mut ids) = (HostStates::default(), Ids::new());
-    assert!(states.configure(vec![pc()], &[], &mut ids).is_empty());
+    assert!(states.configure(vec![the_host()], &[], &mut ids).is_empty());
     (states, ids)
 }
 
-/// The component with the host `pc`, which is connected under the number 1.
-fn connected_to_pc() -> (HostStates, Ids) {
-    let (mut states, mut ids) = with_pc();
-    states.connect(&host("pc"), &mut ids).unwrap();
+/// The component with the host `host`, which is connected under the number 1.
+fn connected_to_host() -> (HostStates, Ids) {
+    let (mut states, mut ids) = with_host();
+    states.connect(&host("host"), &mut ids).unwrap();
     states.heard(connected(1), &mut ids);
     assert_eq!(state(&states), CONNECTED);
     (states, ids)
@@ -94,28 +94,28 @@ fn connected_to_pc() -> (HostStates, Ids) {
 fn state(states: &HostStates) -> HostState {
     let mut all = states.all();
     assert_eq!(all.len(), 1);
-    assert_eq!(all[0].host, host("pc"));
+    assert_eq!(all[0].host, host("host"));
     all.remove(0).state
 }
 
 #[test]
 fn a_host_is_connected_when_that_is_asked_for() {
-    let (mut states, mut ids) = with_pc();
+    let (mut states, mut ids) = with_host();
     assert_eq!(state(&states), not_connected(None));
 
-    let asked = states.connect(&host("pc"), &mut ids);
-    assert_eq!(asked, Some(connects(1, &pc())));
+    let asked = states.connect(&host("host"), &mut ids);
+    assert_eq!(asked, Some(connects(1, &the_host())));
     assert_eq!(state(&states), HostState::Connecting);
 
     let effects = states.heard(connected(1), &mut ids);
-    assert_eq!(effects, [HostEffect::Arrived(host("pc"), facts())]);
+    assert_eq!(effects, [HostEffect::Arrived(host("host"), facts())]);
     assert_eq!(state(&states), CONNECTED);
 }
 
 #[test]
 fn a_broken_configuration_of_the_host_is_kept() {
-    let (mut states, mut ids) = with_pc();
-    states.connect(&host("pc"), &mut ids).unwrap();
+    let (mut states, mut ids) = with_host();
+    states.connect(&host("host"), &mut ids).unwrap();
     let facts = HostFacts {
         config_error: Some("no such key".into()),
         ..facts()
@@ -123,7 +123,7 @@ fn a_broken_configuration_of_the_host_is_kept() {
 
     states.heard(
         HostEvent::Connected {
-            host: host("pc"),
+            host: host("host"),
             link: HostLinkId(1),
             facts,
         },
@@ -136,13 +136,13 @@ fn a_broken_configuration_of_the_host_is_kept() {
 
 #[test]
 fn the_reason_of_a_loss_is_kept_until_the_next_try() {
-    let (mut states, mut ids) = connected_to_pc();
+    let (mut states, mut ids) = connected_to_host();
 
     assert_eq!(states.heard(lost(1, "gone"), &mut ids), [left()]);
     assert_eq!(state(&states), not_connected(Some("gone")));
 
-    let again = states.connect(&host("pc"), &mut ids);
-    assert_eq!(again, Some(connects(2, &pc())));
+    let again = states.connect(&host("host"), &mut ids);
+    assert_eq!(again, Some(connects(2, &the_host())));
     assert_eq!(state(&states), HostState::Connecting);
 
     // One that could not be made ends the same way.
@@ -152,19 +152,19 @@ fn the_reason_of_a_loss_is_kept_until_the_next_try() {
 
 #[test]
 fn connecting_twice_asks_once() {
-    let (mut states, mut ids) = with_pc();
-    states.connect(&host("pc"), &mut ids).unwrap();
+    let (mut states, mut ids) = with_host();
+    states.connect(&host("host"), &mut ids).unwrap();
 
-    assert_eq!(states.connect(&host("pc"), &mut ids), None);
+    assert_eq!(states.connect(&host("host"), &mut ids), None);
     states.heard(connected(1), &mut ids);
-    assert_eq!(states.connect(&host("pc"), &mut ids), None);
+    assert_eq!(states.connect(&host("host"), &mut ids), None);
 
     assert_eq!(state(&states), CONNECTED);
 }
 
 #[test]
 fn a_host_the_configuration_does_not_name_is_not_connected() {
-    let (mut states, mut ids) = with_pc();
+    let (mut states, mut ids) = with_host();
 
     assert_eq!(states.connect(&host("server"), &mut ids), None);
 
@@ -173,23 +173,23 @@ fn a_host_the_configuration_does_not_name_is_not_connected() {
 
 #[test]
 fn a_new_pairing_connects_anew() {
-    let (mut states, mut ids) = connected_to_pc();
+    let (mut states, mut ids) = connected_to_host();
     let paired = |name| HostEvent::Paired { host: host(name) };
 
-    let effects = states.heard(paired("pc"), &mut ids);
+    let effects = states.heard(paired("host"), &mut ids);
 
-    assert_eq!(effects, [left(), connects(2, &pc())]);
+    assert_eq!(effects, [left(), connects(2, &the_host())]);
     assert_eq!(state(&states), HostState::Connecting);
     assert!(states.heard(paired("server"), &mut ids).is_empty());
 }
 
 #[test]
 fn a_failed_pairing_leaves_the_connection_alone() {
-    let (mut states, mut ids) = connected_to_pc();
+    let (mut states, mut ids) = connected_to_host();
 
     let effects = states.heard(
         HostEvent::PairingFailed {
-            host: host("pc"),
+            host: host("host"),
             reason: "wrong code".into(),
         },
         &mut ids,
@@ -201,8 +201,8 @@ fn a_failed_pairing_leaves_the_connection_alone() {
 
 #[test]
 fn only_the_current_connection_counts() {
-    let (mut states, mut ids) = connected_to_pc();
-    states.heard(HostEvent::Paired { host: host("pc") }, &mut ids);
+    let (mut states, mut ids) = connected_to_host();
+    states.heard(HostEvent::Paired { host: host("host") }, &mut ids);
 
     // Of the connection that was replaced, late.
     assert!(states.heard(lost(1, "closed"), &mut ids).is_empty());
@@ -216,12 +216,12 @@ fn only_the_current_connection_counts() {
 
 #[test]
 fn a_removed_host_does_not_come_back() {
-    let (mut states, mut ids) = with_pc();
-    states.connect(&host("pc"), &mut ids).unwrap();
+    let (mut states, mut ids) = with_host();
+    states.connect(&host("host"), &mut ids).unwrap();
 
-    let effects = states.configure(Vec::new(), &[project_on("pc")], &mut ids);
+    let effects = states.configure(Vec::new(), &[project_on("host")], &mut ids);
 
-    assert_eq!(effects, [left(), HostEffect::Disconnect(host("pc"))]);
+    assert_eq!(effects, [left(), HostEffect::Disconnect(host("host"))]);
     assert!(states.heard(connected(1), &mut ids).is_empty());
     assert!(states.all().is_empty());
 }
@@ -233,14 +233,20 @@ fn a_host_with_an_open_project_is_connected_as_it_is_named() {
         closed: true,
         ..project_on("server")
     };
-    let projects = [closed, project_on("pc"), project_at("/w", "w")];
-    let hosts = || vec![at("other", "10.0.0.9"), pc(), at("server", "10.0.0.7")];
+    let projects = [closed, project_on("host"), project_at("/w", "w")];
+    let hosts = || {
+        vec![
+            at("other", "10.0.0.9"),
+            the_host(),
+            at("server", "10.0.0.7"),
+        ]
+    };
 
     let effects = states.configure(hosts(), &projects, &mut ids);
 
-    assert_eq!(effects, [connects(1, &pc())]);
+    assert_eq!(effects, [connects(1, &the_host())]);
     let named: Vec<_> = states.all().into_iter().map(|view| view.host).collect();
-    assert_eq!(named, [host("other"), host("pc"), host("server")]);
+    assert_eq!(named, [host("host"), host("other"), host("server")]);
 
     // The next configuration does not try again.
     states.heard(lost(1, "gone"), &mut ids);
@@ -249,29 +255,29 @@ fn a_host_with_an_open_project_is_connected_as_it_is_named() {
 
 #[test]
 fn a_changed_address_is_for_the_next_connection() {
-    let (mut states, mut ids) = connected_to_pc();
-    let moved = at("pc", "10.0.0.8:7000");
+    let (mut states, mut ids) = connected_to_host();
+    let moved = at("host", "10.0.0.8:7000");
 
-    let effects = states.configure(vec![moved.clone()], &[project_on("pc")], &mut ids);
+    let effects = states.configure(vec![moved.clone()], &[project_on("host")], &mut ids);
 
     assert!(effects.is_empty());
     assert_eq!(state(&states), CONNECTED);
     states.heard(lost(1, "gone"), &mut ids);
-    let next = states.connect(&host("pc"), &mut ids);
+    let next = states.connect(&host("host"), &mut ids);
     assert_eq!(next, Some(connects(2, &moved)));
 }
 
 #[test]
 fn a_machine_reads_as_its_host() {
-    let (states, _) = connected_to_pc();
+    let (states, _) = connected_to_host();
     let on = |name| states.on(&Machine::Host(host(name)));
 
     assert_eq!(states.on(&Machine::Local), None);
     let expected = HostView {
-        host: host("pc"),
+        host: host("host"),
         state: CONNECTED,
     };
-    assert_eq!(on("pc"), Some(expected));
+    assert_eq!(on("host"), Some(expected));
     let expected = HostView {
         host: host("server"),
         state: HostState::NotSetUp,

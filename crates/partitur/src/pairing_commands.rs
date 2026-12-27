@@ -1,4 +1,4 @@
-//! `partitur pair`, `paired` and `unpair`: what the user types on a host to let a laptop in, to see
+//! `partitur pair`, `paired` and `unpair`: what the user types on a host to let a client in, to see
 //! which are and to remove one.
 //!
 //! All three work on the files of [`HostFiles`] below the data folder, which a running
@@ -9,15 +9,15 @@
 //! code is shown. Nothing but the output ever holds the code.
 //!
 //! [`paired`] prints one name per line, ordered by name, character by character. [`unpair`] removes
-//! the laptop of a name, also beside the damaged file of another one. Both work also while no `serve`
-//! runs, and fail when the file of a laptop cannot be read, with the error that names it.
+//! the client of a name, also beside the damaged file of another one. Both work also while no `serve`
+//! runs, and fail when the file of a client cannot be read, with the error that names it.
 
 use std::io::Write;
 use std::path::Path;
 use std::time::SystemTime;
 
 use anyhow::{Context, bail};
-use partitur_remote::{LaptopName, PairingCode, PairingOffer};
+use partitur_remote::{ClientName, PairingCode, PairingOffer};
 
 use crate::pairings::HostFiles;
 
@@ -44,31 +44,31 @@ pub(crate) fn pair(data_dir: &Path, out: &mut impl Write) -> anyhow::Result<()> 
     .context("failed to show the pairing code")
 }
 
-/// Writes to `out` the names of the laptops that are paired on `data_dir`.
+/// Writes to `out` the names of the clients that are paired on `data_dir`.
 ///
 /// # Errors
 ///
-/// Fails when a paired laptop cannot be read and when `out` cannot be written to.
+/// Fails when a paired client cannot be read and when `out` cannot be written to.
 pub(crate) fn paired(data_dir: &Path, out: &mut impl Write) -> anyhow::Result<()> {
-    let laptops = HostFiles::under(data_dir).laptops()?;
-    if laptops.is_empty() {
+    let clients = HostFiles::under(data_dir).clients()?;
+    if clients.is_empty() {
         writeln!(out, "No computer is paired.")?;
     }
-    for laptop in laptops {
-        writeln!(out, "{}", laptop.name)?;
+    for client in clients {
+        writeln!(out, "{}", client.name)?;
     }
     Ok(out.flush()?)
 }
 
-/// Removes the laptop called `name` from those paired on `data_dir`, and says so to `out`.
+/// Removes the client called `name` from those paired on `data_dir`, and says so to `out`.
 ///
 /// # Errors
 ///
-/// Fails when no laptop has that name, when it cannot be removed and when `out` cannot be written to.
-/// When the file of a laptop cannot be read, it fails with that after the removal.
+/// Fails when no client has that name, when it cannot be removed and when `out` cannot be written to.
+/// When the file of a client cannot be read, it fails with that after the removal.
 pub(crate) fn unpair(
     data_dir: &Path,
-    name: &LaptopName,
+    name: &ClientName,
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let forgotten = HostFiles::under(data_dir).forget(name)?;

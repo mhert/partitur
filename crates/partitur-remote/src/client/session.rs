@@ -1,4 +1,4 @@
-//! The laptop's side of one session: the stream that carries it, and the reply to a tool call of
+//! The client's side of one session: the stream that carries it, and the reply to a tool call of
 //! its agent.
 //!
 //! A session's stream is opened with the session's first command and lasts as long as the

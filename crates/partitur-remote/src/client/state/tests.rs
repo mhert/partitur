@@ -15,10 +15,10 @@ use partitur_core::{
 use super::*;
 use crate::test_support::{capture_the_log, logged};
 
-const LOST: &str = "the connection to pc was lost";
+const LOST: &str = "the connection to host was lost";
 
 fn connected() -> HostState {
-    let mut state = HostState::new(partitur_core::testing::host("pc"));
+    let mut state = HostState::new(partitur_core::testing::host("host"));
     state.connect();
     state
 }
@@ -395,9 +395,11 @@ fn an_answer_is_expected_once_for_each_open_request() {
 #[test]
 fn only_an_answer_nobody_waits_for_is_logged() {
     capture_the_log();
-    let mut state = HostState::new(partitur_core::testing::host("pc-with-one-answer-too-many"));
+    let mut state = HostState::new(partitur_core::testing::host(
+        "host-with-one-answer-too-many",
+    ));
     let git = AnswerTo::Git(GitRequestId(1));
-    let lines = || logged("pc-with-one-answer-too-many");
+    let lines = || logged("host-with-one-answer-too-many");
 
     state.asked_git(GitRequestId(1), GitAsk::Run);
     assert!(state.expects(&git));
@@ -567,7 +569,7 @@ fn a_part_of_the_files_that_does_not_fit_its_query_fails_alone() {
             FilesAnswer::ImageRead(PictureBytes::new(vec![1])),
         ),
     ];
-    // What the laptop asks no host for. The settings hold commands it would run.
+    // What the client asks no host for. The settings hold commands it would run.
     let never = [
         FilesAnswer::Settings(ProjectSettings::default()),
         FilesAnswer::ImageKept("a.png".into()),
@@ -677,7 +679,7 @@ fn a_lost_connection_answers_all_that_is_open_once() {
 
 #[test]
 fn a_host_is_connected_from_its_greeting_to_its_loss() {
-    let mut state = HostState::new(partitur_core::testing::host("pc"));
+    let mut state = HostState::new(partitur_core::testing::host("host"));
     assert!(!state.is_connected());
     state.connect();
     assert!(state.is_connected());

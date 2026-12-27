@@ -495,16 +495,16 @@ pub(crate) fn project_at(root: &str, name: &str) -> Project {
     }
 }
 
-/// `path` on the host `pc`, absolute there on every platform: a bare `/w` has no drive on
+/// `path` on the host `host`, absolute there on every platform: a bare `/w` has no drive on
 /// Windows.
-pub(crate) fn on_pc(path: &str) -> MachinePath {
+pub(crate) fn on_host(path: &str) -> MachinePath {
     let drive = if cfg!(windows) { "C:" } else { "" };
-    at_host("pc", format!("{drive}{path}"))
+    at_host("host", format!("{drive}{path}"))
 }
 
-/// An open project on `pc` at `/w` with the repositories `api` and `web`.
+/// An open project on `host` at `/w` with the repositories `api` and `web`.
 pub(crate) fn remote_project() -> Project {
-    let root = on_pc("/w");
+    let root = on_host("/w");
     let repositories = ["api", "web"]
         .into_iter()
         .map(|name| crate::project::Repository {
@@ -522,29 +522,29 @@ pub(crate) fn remote_project() -> Project {
     }
 }
 
-/// Lets `pc` connect, offering `backends`, the first of them its default, with the home folder
-/// `/home/pc` and the temporary folder `/scratch`. An app without a host is given `pc` first.
-pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
-    let pc = crate::testing::host("pc");
+/// Lets `host` connect, offering `backends`, the first of them its default, with the home folder
+/// `/home/host` and the temporary folder `/scratch`. An app without a host is given `host` first.
+pub(crate) fn connect_host_offering(app: &mut App, backends: &[&str]) {
+    let the_host = crate::testing::host("host");
     if app.hosts().is_empty() {
         let links = crate::testing::RecordingHostLinks::new();
-        app.set_hosts(Box::new(links), vec![pc_config()]);
+        app.set_hosts(Box::new(links), vec![host_config()]);
     }
-    app.connect_host(&pc);
-    let link = app.host_states.link(&pc).unwrap();
+    app.connect_host(&the_host);
+    let link = app.host_states.link(&the_host).unwrap();
     app.apply_host_event(HostEvent::Connected {
         link,
-        host: crate::testing::host("pc"),
+        host: crate::testing::host("host"),
         facts: HostFacts {
             config_error: None,
-            home: Some(on_pc("/home/pc")),
-            temp_dirs: vec![on_pc("/scratch")],
+            home: Some(on_host("/home/host")),
+            temp_dirs: vec![on_host("/scratch")],
             backends: backends
                 .iter()
                 .map(|name| BackendInfo {
                     id: backend_id(name),
                     name: (*name).into(),
-                    command: format!("pc-{name}"),
+                    command: format!("host-{name}"),
                 })
                 .collect(),
             default: backend_id(backends[0]),
@@ -552,27 +552,27 @@ pub(crate) fn connect_pc(app: &mut App, backends: &[&str]) {
     });
 }
 
-/// The host `pc` as the configuration names it.
-pub(crate) fn pc_config() -> crate::config_file::HostConfig {
+/// The host `host` as the configuration names it.
+pub(crate) fn host_config() -> crate::config_file::HostConfig {
     crate::config_file::HostConfig {
-        host: crate::testing::host("pc"),
-        address: "pc.test".parse().unwrap(),
+        host: crate::testing::host("host"),
+        address: "host.test".parse().unwrap(),
         file_opener: None,
     }
 }
 
-/// Lets the connection to `pc`, which there is, go.
-pub(crate) fn lose_pc(app: &mut App) {
-    let pc = crate::testing::host("pc");
+/// Lets the connection to `host`, which there is, go.
+pub(crate) fn lose_host(app: &mut App) {
+    let the_host = crate::testing::host("host");
     app.apply_host_event(HostEvent::Lost {
-        link: app.host_states.link(&pc).unwrap(),
-        host: pc,
-        reason: "the connection to pc was lost".into(),
+        link: app.host_states.link(&the_host).unwrap(),
+        host: the_host,
+        reason: "the connection to host was lost".into(),
     });
 }
 
 /// An app with the one local backend `claude` and one project, [`remote_project`], whose host
-/// `pc` is connected and offers the backend `remote`; the project's id.
+/// `host` is connected and offers the backend `remote`; the project's id.
 pub(crate) fn remote_app() -> (Fixture, ProjectId) {
     remote_app_with(GlobalSettings::default())
 }
@@ -582,7 +582,7 @@ pub(crate) fn remote_app_with(global: GlobalSettings) -> (Fixture, ProjectId) {
     let project = remote_project();
     let (backends, default) = single_claude();
     let mut fixture = fixture_global(store_with(&project, &[]), backends, default, global);
-    connect_pc(&mut fixture.app, &["remote"]);
+    connect_host_offering(&mut fixture.app, &["remote"]);
     (fixture, project.id)
 }
 

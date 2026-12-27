@@ -1,21 +1,21 @@
 //! The two ends of a connection between two machines: QUIC, its certificates and its settings.
 //!
 //! A host listens on the address it is given, which may be every one of its computer, so anybody in
-//! the network can knock. A laptop's socket takes any free port, and [`address`](crate::address)
+//! the network can knock. A client's socket takes any free port, and [`address`](crate::address)
 //! finds the way to the host. Each end shows the certificate of its [`Identity`] and proves that it
-//! has the key. The laptop lets in the one host whose certificate it was given, and the host the
-//! laptops its [`Access`] knows; [`verify`](crate::verify) has both checks. The one connection that
+//! has the key. The client lets in the one host whose certificate it was given, and the host the
+//! clients its [`Access`] knows; [`verify`](crate::verify) has both checks. The one connection that
 //! is made without knowing the other side is that of a [`pairing`](crate::pairing). Both ends speak
 //! TLS 1.3 with aws-lc-rs, whatever the process default is, and prefer the post-quantum key
 //! exchange X25519MLKEM768.
 //!
-//! No TLS session is ever resumed, since rustls then takes over the laptop's certificate of the
-//! first connection and does not ask whether that laptop is still paired. The host hands out no
-//! tickets and keeps no session, whatever a laptop would like, and the laptop does not ask.
+//! No TLS session is ever resumed, since rustls then takes over the client's certificate of the
+//! first connection and does not ask whether that client is still paired. The host hands out no
+//! tickets and keeps no session, whatever a client would like, and the client does not ask.
 //!
 //! The handshake also says what a connection is for, its [`Protocol`]. A host takes little of a
 //! connection before it knows who is there: [`ARRIVAL_WINDOW`] bytes that nobody has read. After
-//! that, and on the laptop always, it is [`CONNECTION_WINDOW`]. Only a laptop opens two-way streams
+//! that, and on the client always, it is [`CONNECTION_WINDOW`]. Only a client opens two-way streams
 //! and only a host one-way ones; neither can open one of the other kind.
 
 use std::io;
@@ -40,20 +40,20 @@ use thiserror::Error;
 use crate::access::Access;
 use crate::code::Side;
 use crate::identity::{Certificate, CertificateError, Identity};
-use crate::verify::{KnownLaptops, OnlyHost};
+use crate::verify::{KnownClients, OnlyHost};
 
-/// The name every host's certificate is made for and a laptop asks for in the handshake, whatever
+/// The name every host's certificate is made for and a client asks for in the handshake, whatever
 /// name or address the user typed. It is readable on the way, so it must not say more.
 pub(crate) const SERVER_NAME: &str = "partitur";
 
-/// The code a host closes a connection with whose laptop is not paired, or not any more.
+/// The code a host closes a connection with whose client is not paired, or not any more.
 pub(crate) const NOT_PAIRED: VarInt = VarInt::from_u32(1);
 
 /// The TLS alert `access_denied`, which a side ends the handshake with that refuses the other's
 /// certificate.
 pub(crate) const ACCESS_DENIED: u8 = 49;
 
-/// Whether `error` is how a host ends a connection whose laptop it does not know. Everybody can end
+/// Whether `error` is how a host ends a connection whose client it does not know. Everybody can end
 /// one like that, also before it has shown who it is, so this says nothing about who the host is.
 pub(crate) fn refused_by_the_host(error: &ConnectionError) -> bool {
     match error {
@@ -76,10 +76,10 @@ pub(crate) fn without_words(mut error: ConnectionError) -> ConnectionError {
     error
 }
 
-/// What a connection is for, as the laptop names it in the handshake.
+/// What a connection is for, as the client names it in the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protocol {
-    /// Using the host, which is for paired laptops alone.
+    /// Using the host, which is for paired clients alone.
     Work,
     /// Pairing with the host. The number is that of the exchange, which has to stay readable for
     /// other versions of Partitur.
@@ -113,18 +113,18 @@ const KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// The milliseconds after which a connection that nothing arrives on is lost.
 const IDLE_LIMIT: VarInt = VarInt::from_u32(45_000);
 
-/// How many bytes a laptop may send that the host has not read yet, until its hello is done. For one
+/// How many bytes a client may send that the host has not read yet, until its hello is done. For one
 /// that pairs this never changes.
 const ARRIVAL_WINDOW: VarInt = VarInt::from_u32(64 * 1024);
 
-/// How many bytes a side may send that the other has not read yet. For a laptop that is from its
+/// How many bytes a side may send that the other has not read yet. For a client that is from its
 /// hello on.
 pub(crate) const CONNECTION_WINDOW: VarInt = VarInt::from_u32(32 * 1024 * 1024);
 
 /// How long an end that stops waits for the other to hear that their connection is closed.
 pub(crate) const CLOSING_LIMIT: Duration = Duration::from_secs(2);
 
-/// The most two-way streams a laptop may have open, one of which each session takes.
+/// The most two-way streams a client may have open, one of which each session takes.
 const MAX_STREAMS: VarInt = VarInt::from_u32(4096);
 
 /// The most one-way streams a host may have open, one of which each answer takes.
@@ -154,12 +154,12 @@ pub enum ServeError {
     Spawn(#[source] io::Error),
 }
 
-/// Why a laptop's side does not start. An address that leads nowhere and a host that does not
+/// Why a client's side does not start. An address that leads nowhere and a host that does not
 /// answer are a [`HostEvent::Lost`](partitur_core::HostEvent::Lost) instead.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ConnectError {
-    /// The laptop's own certificate cannot be used.
+    /// The client's own certificate cannot be used.
     #[error(transparent)]
     Certificate(#[from] CertificateError),
     /// The runtime of the connection did not start.
@@ -194,7 +194,7 @@ pub(crate) fn server_tls(
     let mut tls = rustls::ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(TLS_VERSIONS)
         .map_err(CertificateError::Unusable)?
-        .with_client_cert_verifier(Arc::new(KnownLaptops::new(access)))
+        .with_client_cert_verifier(Arc::new(KnownClients::new(access)))
         .with_single_cert(chain, key)
         .map_err(CertificateError::Unusable)?;
     tls.alpn_protocols = [Protocol::Work, Protocol::Pairing]
@@ -219,18 +219,18 @@ pub(crate) fn listening_with(
     })
 }
 
-/// What a laptop does in the TLS handshake with the host that shows `certificate`.
-pub(crate) fn client_tls(
+/// What a client does in the TLS handshake with the host that shows `certificate`.
+pub(crate) fn host_tls(
     certificate: &Certificate,
     identity: &Identity,
 ) -> Result<rustls::ClientConfig, CertificateError> {
     let only = OnlyHost::new(certificate.clone());
-    laptop_tls(Arc::new(only), Protocol::Work, identity)
+    client_tls(Arc::new(only), Protocol::Work, identity)
 }
 
-/// What a laptop does in the TLS handshake for a connection of `protocol`. `check` decides which
+/// What a client does in the TLS handshake for a connection of `protocol`. `check` decides which
 /// host it takes.
-pub(crate) fn laptop_tls(
+pub(crate) fn client_tls(
     check: Arc<dyn ServerCertVerifier>,
     protocol: Protocol,
     identity: &Identity,
@@ -249,23 +249,23 @@ pub(crate) fn laptop_tls(
     Ok(tls)
 }
 
-/// What a laptop connects with that does `tls`.
-pub(crate) fn laptop_config(
+/// What a client connects with that does `tls`.
+pub(crate) fn client_config(
     tls: rustls::ClientConfig,
 ) -> Result<quinn::ClientConfig, CertificateError> {
     let crypto = QuicClientConfig::try_from(tls).map_err(no_initial_suite)?;
     let mut config = quinn::ClientConfig::new(Arc::new(crypto));
-    config.transport_config(Arc::new(transport(Side::Laptop)));
+    config.transport_config(Arc::new(transport(Side::Client)));
     Ok(config)
 }
 
-/// A laptop's end that connects to `host` with `config`. It is for addresses of that family alone,
+/// A client's end that connects to `host` with `config`. It is for addresses of that family alone,
 /// and has to be made inside a tokio runtime.
 ///
 /// # Errors
 ///
 /// Fails when no socket can be opened, as one for IPv6 on a computer without it.
-pub(crate) fn laptop_endpoint(
+pub(crate) fn client_endpoint(
     host: SocketAddr,
     config: quinn::ClientConfig,
 ) -> io::Result<Endpoint> {
@@ -305,7 +305,7 @@ fn no_initial_suite(error: NoInitialCipherSuite) -> CertificateError {
 fn transport(side: Side) -> TransportConfig {
     let none = VarInt::from_u32(0);
     let (two_way, one_way, window) = match side {
-        Side::Laptop => (none, MAX_ONE_WAY_STREAMS, CONNECTION_WINDOW),
+        Side::Client => (none, MAX_ONE_WAY_STREAMS, CONNECTION_WINDOW),
         Side::Host => (MAX_STREAMS, none, ARRIVAL_WINDOW),
     };
     let mut transport = TransportConfig::default();
@@ -334,9 +334,9 @@ mod tests {
     use tokio::task::JoinSet;
 
     use super::*;
-    use crate::test_support::{Pair, attempt, client_endpoint, hosting, pair, until, within};
+    use crate::test_support::{Pair, attempt, endpoint_trusting, hosting, pair, until, within};
 
-    /// Either is enough to keep a laptop from resuming, so no connection shows that one is missing.
+    /// Either is enough to keep a client from resuming, so no connection shows that one is missing.
     #[test]
     fn a_host_gives_no_ticket_and_keeps_no_session() {
         let (hosting, _) = hosting();
@@ -421,14 +421,14 @@ mod tests {
         for own in own_addresses() {
             let attempt = attempt(&format!("{own}:0"), &identity, identity.certificate()).await;
 
-            let (host, laptop) = (attempt.host.unwrap(), attempt.laptop.unwrap());
-            let shown = attempt.keys.laptop.certificate();
+            let (host, client) = (attempt.host.unwrap(), attempt.client.unwrap());
+            let shown = attempt.keys.client.certificate();
             assert_eq!(peer_certificate(&host).as_ref(), Some(shown));
             assert_eq!(
-                peer_certificate(&laptop).as_ref(),
+                peer_certificate(&client).as_ref(),
                 Some(identity.certificate())
             );
-            for side in [host, laptop] {
+            for side in [host, client] {
                 assert_eq!(Protocol::of(&side), Some(Protocol::Work));
             }
         }
@@ -441,7 +441,7 @@ mod tests {
 
         let attempt = attempt("127.0.0.1:0", &shown, trusted.certificate()).await;
 
-        let refused = attempt.laptop.unwrap_err();
+        let refused = attempt.client.unwrap_err();
         assert!(
             matches!(&refused, ConnectionError::TransportError(error)
                 if error.code == TransportErrorCode::crypto(49)),
@@ -451,13 +451,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_laptops_socket_is_on_the_unspecified_address_of_its_hosts_family() {
+    async fn a_clients_socket_is_on_the_unspecified_address_of_its_hosts_family() {
         let (_, keys) = hosting();
 
         for own in own_addresses() {
             let host: SocketAddr = format!("{own}:7411").parse().unwrap();
 
-            let endpoint = client_endpoint(host, &keys.host, &keys.laptop);
+            let endpoint = endpoint_trusting(host, &keys.host, &keys.client);
 
             let address = endpoint.local_addr().unwrap();
             assert!(address.ip().is_unspecified());
@@ -500,22 +500,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_host_opens_no_two_way_stream() {
-        let Pair { host, laptop, .. } = pair().await;
+        let Pair { host, client, .. } = pair().await;
 
         assert!(!opens_bi(&host));
 
         let mut open = Vec::new();
         for _ in 0..4096 {
-            open.push(within(laptop.open_bi()).await.unwrap());
+            open.push(within(client.open_bi()).await.unwrap());
         }
-        assert!(!opens_bi(&laptop));
+        assert!(!opens_bi(&client));
     }
 
     #[tokio::test]
-    async fn a_laptop_opens_no_one_way_stream() {
-        let Pair { host, laptop, .. } = pair().await;
+    async fn a_client_opens_no_one_way_stream() {
+        let Pair { host, client, .. } = pair().await;
 
-        assert!(!opens_uni(&laptop));
+        assert!(!opens_uni(&client));
 
         let mut open = Vec::new();
         for _ in 0..1024 {
@@ -527,7 +527,7 @@ mod tests {
     #[tokio::test]
     async fn unread_data_is_bounded() {
         const LIMIT: usize = 32 * 1024 * 1024;
-        let Pair { host, laptop, .. } = pair().await;
+        let Pair { host, client, .. } = pair().await;
         let written = Arc::new(AtomicUsize::new(0));
         let mut writers = JoinSet::new();
         for _ in 0..1024 {
@@ -547,12 +547,12 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         assert_eq!(written.load(Ordering::Relaxed), LIMIT);
-        assert!(laptop.close_reason().is_none());
+        assert!(client.close_reason().is_none());
     }
 
     #[test]
     fn a_quiet_connection_is_kept_alive_and_a_dead_one_given_up() {
-        for side in [Side::Laptop, Side::Host] {
+        for side in [Side::Client, Side::Host] {
             let settings = format!("{:?}", transport(side));
 
             for setting in [

@@ -44,7 +44,7 @@ tokio = { workspace = true, features = ["macros", "rt", "signal"] }
 futures = { workspace = true, features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Asks systemd-logind not to sleep while a laptop is connected to `partitur serve`.
+# Asks systemd-logind not to sleep while a client is connected to `partitur serve`.
 zbus = { version = "6", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(windows)'.dependencies]

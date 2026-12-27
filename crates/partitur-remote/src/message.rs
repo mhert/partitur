@@ -1,14 +1,14 @@
 //! What the two machines tell each other.
 //!
 //! Both first send [`Hello`] on the control stream, which every version can read. The host then
-//! sends its [`Facts`], and the laptop sends [`ToHost`] messages on that stream. Each session has
+//! sends its [`Facts`], and the client sends [`ToHost`] messages on that stream. Each session has
 //! a stream of its own, which starts with its [`Lane`] and carries [`SessionCommand`]s one way
 //! and [`SessionReport`]s the other. The [`Answer`] to a request of git or of the files comes on a
-//! stream of its own, after an [`AnswerTo`] that says which request it is of. The laptop reads no
+//! stream of its own, after an [`AnswerTo`] that says which request it is of. The client reads no
 //! further when it did not make that request.
 //!
 //! Two sides that pair, on a connection of its own, send each other [`PairingToHost`] and
-//! [`PairingToLaptop`] and nothing else. They may run different versions, so what these look like
+//! [`PairingToClient`] and nothing else. They may run different versions, so what these look like
 //! as JSON changes only with the number in the name of that connection's protocol.
 //!
 //! A path travels as its bare text and is read as the reading machine's own. A variant the reader
@@ -41,12 +41,12 @@ pub(crate) struct OpeningId(pub(crate) u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(crate) struct CallId(pub(crate) u64);
 
-/// What the laptop sends on the control stream after the hello.
+/// What the client sends on the control stream after the hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ToHost {
     /// The note each session's tool results end with.
     Notes(HashMap<SessionId, String>),
-    /// The laptop renders pages, so agents may be offered the tool that shows one.
+    /// The client renders pages, so agents may be offered the tool that shows one.
     HtmlOffered,
     /// Git queries to run.
     GitQuery {
@@ -82,7 +82,7 @@ pub(crate) struct Lane {
     pub(crate) session: SessionId,
 }
 
-/// What the laptop sends on a session's stream: the commands of the session's backend and the
+/// What the client sends on a session's stream: the commands of the session's backend and the
 /// answers to its tool calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SessionCommand {
@@ -194,37 +194,37 @@ impl Answer {
     }
 }
 
-/// What a laptop sends to pair, in this order.
+/// What a client sends to pair, in this order.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum PairingToHost {
-    /// The laptop knows the code.
-    LaptopProves {
+    /// The client knows the code.
+    ClientProves {
         /// What shows it.
         proof: Proof,
     },
-    /// What the laptop is called. It is text from another computer, which the host has to read as a
-    /// [`LaptopName`](crate::LaptopName).
-    LaptopIs {
+    /// What the client is called. It is text from another computer, which the host has to read as a
+    /// [`ClientName`](crate::ClientName).
+    ClientIs {
         /// The name.
         name: String,
     },
 }
 
-/// What a host answers a laptop that pairs.
+/// What a host answers a client that pairs.
 #[derive(Debug, Serialize, Deserialize)]
-pub(crate) enum PairingToLaptop {
+pub(crate) enum PairingToClient {
     /// The code was right, and the host knows it too.
     HostProves {
         /// What shows it.
         proof: Proof,
     },
-    /// The laptop is paired.
+    /// The client is paired.
     Remembered,
-    /// The laptop is not paired. Nothing comes after this.
+    /// The client is not paired. Nothing comes after this.
     Refused(PairingRefusal),
 }
 
-/// Why a host does not pair a laptop.
+/// Why a host does not pair a client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum PairingRefusal {
     /// The proof is not one for the code that is valid.
@@ -382,7 +382,7 @@ mod tests {
         .await;
         assert_survives(Facts(HostFacts {
             config_error: None,
-            home: Some(at("/home/pc")),
+            home: Some(at("/home/host")),
             temp_dirs: vec![at("/tmp")],
             backends: Vec::new(),
             default: BackendId::try_from("claude").unwrap(),
@@ -416,33 +416,33 @@ mod tests {
         let bytes = format!("[{}]", ["7"; 32].join(","));
         let proof: Proof = serde_json::from_str(&bytes).unwrap();
 
-        let laptop_proves = PairingToHost::LaptopProves {
+        let client_proves = PairingToHost::ClientProves {
             proof: proof.clone(),
         };
-        let laptop_is = PairingToHost::LaptopIs {
-            name: "laptop".into(),
+        let client_is = PairingToHost::ClientIs {
+            name: "client".into(),
         };
         for (message, expected) in [
             (
-                json(&laptop_proves),
-                format!(r#"{{"LaptopProves":{{"proof":{bytes}}}}}"#),
+                json(&client_proves),
+                format!(r#"{{"ClientProves":{{"proof":{bytes}}}}}"#),
             ),
-            (json(&laptop_is), r#"{"LaptopIs":{"name":"laptop"}}"#.into()),
+            (json(&client_is), r#"{"ClientIs":{"name":"client"}}"#.into()),
             (
-                json(&PairingToLaptop::HostProves { proof }),
+                json(&PairingToClient::HostProves { proof }),
                 format!(r#"{{"HostProves":{{"proof":{bytes}}}}}"#),
             ),
-            (json(&PairingToLaptop::Remembered), r#""Remembered""#.into()),
+            (json(&PairingToClient::Remembered), r#""Remembered""#.into()),
             (
-                json(&PairingToLaptop::Refused(PairingRefusal::WrongCode)),
+                json(&PairingToClient::Refused(PairingRefusal::WrongCode)),
                 r#"{"Refused":"WrongCode"}"#.into(),
             ),
             (
-                json(&PairingToLaptop::Refused(PairingRefusal::NoCode)),
+                json(&PairingToClient::Refused(PairingRefusal::NoCode)),
                 r#"{"Refused":"NoCode"}"#.into(),
             ),
             (
-                json(&PairingToLaptop::Refused(PairingRefusal::NotRemembered)),
+                json(&PairingToClient::Refused(PairingRefusal::NotRemembered)),
                 r#"{"Refused":"NotRemembered"}"#.into(),
             ),
         ] {

@@ -27,7 +27,7 @@ use std::net::{AddrParseError, SocketAddr};
 use std::path::PathBuf;
 
 use partitur_iced::Run;
-use partitur_remote::{InvalidName, LaptopName};
+use partitur_remote::{ClientName, InvalidName};
 
 /// What the command line asks the binary to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub enum Command {
     /// Remove a paired computer and exit.
     Unpair {
         /// What it is called.
-        name: LaptopName,
+        name: ClientName,
     },
     /// Print the environment as NUL-terminated `NAME=value` pairs and exit; internal.
     PrintEnv,
@@ -610,7 +610,7 @@ mod tests {
 
     #[test]
     fn an_address_that_is_none_is_a_usage_error() {
-        for address in ["localhost", "pc:7411", "192.0.2.1"] {
+        for address in ["localhost", "host:7411", "192.0.2.1"] {
             let error = serve(&["--listen", address]).unwrap_err();
 
             assert_eq!(
@@ -629,7 +629,7 @@ mod tests {
             &["serve", "--listen", "127.0.0.1:0"],
             &["pair"],
             &["paired"],
-            &["unpair", "laptop"],
+            &["unpair", "client"],
         ] {
             assert_eq!(parsed(words), Err(unknown(words.first().unwrap())));
         }
@@ -649,9 +649,9 @@ mod tests {
         assert_eq!(offered(&["pair"]), Ok(Command::Pair));
         assert_eq!(offered(&["paired"]), Ok(Command::Paired));
         assert_eq!(
-            offered(&["unpair", " laptop 2 "]),
+            offered(&["unpair", " client 2 "]),
             Ok(Command::Unpair {
-                name: "laptop 2".parse().unwrap()
+                name: "client 2".parse().unwrap()
             })
         );
     }
@@ -662,7 +662,7 @@ mod tests {
             (&["pair", "x"][..], "x"),
             (&["paired", "x"], "x"),
             (&["unpair"], "unpair"),
-            (&["unpair", "laptop", "2"], "2"),
+            (&["unpair", "client", "2"], "2"),
         ] {
             let error = offered(words).unwrap_err().to_string();
             assert_eq!(
@@ -695,7 +695,7 @@ mod tests {
 
     #[test]
     fn a_pairing_command_is_no_smoke_check() {
-        for words in [&["pair"][..], &["paired"], &["unpair", "laptop"]] {
+        for words in [&["pair"][..], &["paired"], &["unpair", "client"]] {
             let command = offered(words).unwrap();
             assert_eq!(run_mode(&command), Run::UntilClosed);
             assert!(!waits_for_process_env(&command));

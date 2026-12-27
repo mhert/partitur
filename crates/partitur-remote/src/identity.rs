@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(again.key_der(), first.key_der());
         let attempt = attempt("127.0.0.1:0", &again, first.certificate()).await;
         attempt.host.unwrap();
-        attempt.laptop.unwrap();
+        attempt.client.unwrap();
     }
 
     #[test]

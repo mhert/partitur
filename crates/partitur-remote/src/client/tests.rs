@@ -24,7 +24,7 @@ use crate::test_support::{
     drained, facts, hosting, leading_to, next, pair, sinks, typed, until, within, without_its_key,
 };
 
-/// The app's end: a connection to the host `pc`, and what it feeds into the app's channels.
+/// The app's end: a connection to the host `host`, and what it feeds into the app's channels.
 struct Window {
     remote: Held<RemoteHost>,
     notes: ToolNotes,
@@ -69,11 +69,11 @@ impl Setup {
     fn connect_to(self, address: NetAddress, keys: &Keys) -> Window {
         let (sinks, told) = sinks();
         let to = HostAddress {
-            host: partitur_core::testing::host("pc"),
+            host: partitur_core::testing::host("host"),
             link: HostLinkId(1),
             address,
             certificate: keys.host.clone(),
-            identity: Arc::clone(&keys.laptop),
+            identity: Arc::clone(&keys.client),
         };
         let version = self.version.parse().unwrap();
         let (notes, html) = (self.notes.clone(), self.html.clone());
@@ -113,7 +113,7 @@ impl Window {
                 host,
                 link: HostLinkId(1),
                 reason,
-            } if host == partitur_core::testing::host("pc") => reason,
+            } if host == partitur_core::testing::host("host") => reason,
             other => panic!("not lost: {other:?}"),
         }
     }
@@ -123,7 +123,7 @@ impl Window {
             RequestId(request),
             session.clone(),
             &claude(),
-            &at_host("pc", "/w"),
+            &at_host("host", "/w"),
             SessionSetup::for_role(ToolRole::Plain),
         )
     }
@@ -134,13 +134,13 @@ impl Window {
             session.clone(),
             &claude(),
             &BackendSessionId::new("b-1"),
-            &at_host("pc", "/w"),
+            &at_host("host", "/w"),
             SessionSetup::for_role(ToolRole::Child),
         )
     }
 
     fn head(&self, request: u64) -> Result<(), GitError> {
-        let queries = vec![GitQuery::Head(at_host("pc", "/w"))];
+        let queries = vec![GitQuery::Head(at_host("host", "/w"))];
         Git::query(&*self.remote, GitRequestId(request), queries)
     }
 
@@ -158,7 +158,7 @@ impl Window {
     }
 
     fn read(&self, request: u64) {
-        let queries = vec![FilesQuery::Read(at_host("pc", "/w/a"))];
+        let queries = vec![FilesQuery::Read(at_host("host", "/w/a"))];
         Files::query(&*self.remote, FilesRequestId(request), queries);
     }
 }
@@ -187,7 +187,7 @@ fn list_sessions() -> PartiturTool {
 
 /// Whether `error` says that the host is not connected, in the words the user reads.
 fn not_connected(error: &impl ToString) -> bool {
-    error.to_string() == "pc is not connected"
+    error.to_string() == "host is not connected"
 }
 
 impl TestHost {
@@ -226,7 +226,7 @@ impl ScriptedHost {
         setup.connect(self.endpoint.local_addr().unwrap(), &self.keys)
     }
 
-    /// The connection of the next laptop and the control stream it opened.
+    /// The connection of the next client and the control stream it opened.
     async fn accept(&self) -> (Connection, Stream) {
         let connection = within(async { self.endpoint.accept().await.unwrap().await });
         let connection = connection.await.unwrap();
@@ -252,7 +252,7 @@ async fn greeted(control: &mut Stream) {
         .unwrap();
 }
 
-/// The stream the laptop opened for `session`.
+/// The stream the client opened for `session`.
 async fn lane_of(connection: &Connection, session: &SessionId) -> Stream {
     let (send, recv) = accepted(connection).await;
     let mut lane = Stream { send, recv };
@@ -261,7 +261,7 @@ async fn lane_of(connection: &Connection, session: &SessionId) -> Stream {
     lane
 }
 
-/// The stream of `session`, which the laptop opened with `request`, and which is live. The mark
+/// The stream of `session`, which the client opened with `request`, and which is live. The mark
 /// of the opening is returned as well.
 async fn live(
     window: &mut Window,
@@ -296,7 +296,7 @@ async fn send_answer_as(connection: &Connection, to: &AnswerTo, answer: &Answer)
     let mut stream = connection.open_uni().await.unwrap();
     let to = encode(to, MAX_ANSWER_TO).unwrap();
     let answer = encode(answer, MAX_MESSAGE).unwrap();
-    // At once, since the laptop may stop the stream after the first message.
+    // At once, since the client may stop the stream after the first message.
     within(stream.write_all(&[to, answer].concat()))
         .await
         .unwrap();
@@ -313,22 +313,22 @@ async fn connecting_reports_what_the_host_offers() {
         next(&mut window.hosts).await,
         HostEvent::Connected {
             link: HostLinkId(1),
-            host: partitur_core::testing::host("pc"),
+            host: partitur_core::testing::host("host"),
             facts: HostFacts {
-                home: Some(at_host("pc", "/home/pc")),
-                temp_dirs: vec![at_host("pc", "/tmp")],
+                home: Some(at_host("host", "/home/host")),
+                temp_dirs: vec![at_host("host", "/tmp")],
                 ..told
             },
         }
     );
-    assert_eq!(window.remote.host(), &partitur_core::testing::host("pc"));
+    assert_eq!(window.remote.host(), &partitur_core::testing::host("host"));
 }
 
 /// What the user reads when nothing answers at `address`.
 fn no_answer_at(address: &impl ToString) -> String {
     let address = address.to_string();
     format!(
-        "pc does not answer at {address}; check that \"partitur serve\" runs there and that the \
+        "host does not answer at {address}; check that \"partitur serve\" runs there and that the \
          network lets UDP through"
     )
 }
@@ -364,7 +364,7 @@ async fn a_host_that_stops_answering_is_lost_too() {
             ..Setup::default()
         });
 
-        // On a busy machine the laptop may give up before the host gets as far.
+        // On a busy machine the client may give up before the host gets as far.
         let version = VERSION.parse().unwrap();
         let stops_answering = async {
             if let Some(incoming) = host.endpoint.accept().await
@@ -404,7 +404,7 @@ async fn a_host_of_another_version_is_lost_with_both_versions() {
 
     assert_eq!(
         window.lost().await,
-        "this computer runs Partitur 0.10.0 and pc runs 0.9.0; update pc"
+        "this computer runs Partitur 0.10.0 and host runs 0.9.0; update host"
     );
 }
 
@@ -422,7 +422,7 @@ async fn a_host_of_a_long_version_is_lost_with_a_short_reason() {
     let reason = window.lost().await;
 
     assert!(reason.len() < 200, "{}", reason.len());
-    assert!(reason.ends_with("; update pc"), "{reason}");
+    assert!(reason.ends_with("; update host"), "{reason}");
 }
 
 #[tokio::test]
@@ -438,7 +438,7 @@ async fn a_host_whose_version_is_no_version_is_lost_with_a_short_reason() {
 
     let reason = window.lost().await;
 
-    assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
+    assert!(reason.starts_with("cannot connect to host: "), "{reason}");
     assert!(reason.len() < 600, "{}", reason.len());
 }
 
@@ -452,7 +452,7 @@ async fn another_host_is_named_as_such() {
 
     assert_eq!(
         window.lost().await,
-        format!("the computer at {address} is not the pc that was paired")
+        format!("the computer at {address} is not the host that was paired")
     );
 }
 
@@ -470,7 +470,7 @@ async fn a_host_that_shows_the_certificate_without_its_key_is_refused() {
 
     assert!(refused.is_err());
     let reason = window.lost().await;
-    assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
+    assert!(reason.starts_with("cannot connect to host: "), "{reason}");
     assert!(reason.contains("BadSignature"), "{reason}");
 }
 
@@ -490,14 +490,14 @@ async fn the_words_of_a_stranger_are_not_shown() {
     let words = "peer doesn't support any known protocol";
     assert!(said.contains(words), "{said}");
     let reason = window.lost().await;
-    assert!(reason.starts_with("cannot connect to pc: "), "{reason}");
+    assert!(reason.starts_with("cannot connect to host: "), "{reason}");
     assert!(!reason.contains(words), "{reason}");
 }
 
-const UNKNOWN: &str = "pc does not know this computer; pair it again";
+const UNKNOWN: &str = "host does not know this computer; pair it again";
 
 #[tokio::test]
-async fn a_host_that_does_not_know_the_laptop_says_so() {
+async fn a_host_that_does_not_know_the_client_says_so() {
     let host = TestHost::start();
     host.keys.unpair();
 
@@ -508,7 +508,7 @@ async fn a_host_that_does_not_know_the_laptop_says_so() {
 
 /// As a host does while it offers a code: it lets a stranger through the handshake alone.
 #[tokio::test]
-async fn a_host_that_refuses_the_laptop_after_the_handshake_says_so_too() {
+async fn a_host_that_refuses_the_client_after_the_handshake_says_so_too() {
     for greets in [false, true] {
         let host = ScriptedHost::listen();
         let mut window = host.connect(Setup::default());
@@ -524,7 +524,7 @@ async fn a_host_that_refuses_the_laptop_after_the_handshake_says_so_too() {
 }
 
 #[tokio::test]
-async fn a_laptop_that_is_unpaired_while_it_is_connected_is_told() {
+async fn a_client_that_is_unpaired_while_it_is_connected_is_told() {
     let mut host = TestHost::start();
     let (mut window, side) = host.connected(Setup::default()).await;
     let session = SessionId::new();
@@ -537,7 +537,7 @@ async fn a_laptop_that_is_unpaired_while_it_is_connected_is_told() {
         drained(&mut window.backend),
         [BackendEvent::SessionClosed {
             session,
-            error: SessionFailure::RequestFailed("the connection to pc was lost".into()),
+            error: SessionFailure::RequestFailed("the connection to host was lost".into()),
         }]
     );
     within(side.dropped).await.unwrap();
@@ -551,7 +551,7 @@ async fn an_address_nothing_can_listen_on_is_lost_at_once() {
 
     assert_eq!(
         window.lost().await,
-        "cannot connect to pc: nothing can be reached at 0.0.0.0: \
+        "cannot connect to host: nothing can be reached at 0.0.0.0: \
          invalid remote address: 0.0.0.0:7411"
     );
 }
@@ -582,8 +582,8 @@ async fn a_name_is_looked_up() {
 }
 
 /// The address that the tests of several addresses type.
-fn typed_pc() -> NetAddress {
-    "pc.test".parse().unwrap()
+fn typed_host() -> NetAddress {
+    "host.test".parse().unwrap()
 }
 
 #[tokio::test]
@@ -600,11 +600,11 @@ async fn a_name_that_leads_nowhere_says_so() {
             resolver,
             ..Setup::default()
         };
-        let mut window = setup.connect_to(typed_pc(), &keys);
+        let mut window = setup.connect_to(typed_host(), &keys);
 
         assert_eq!(
             window.lost().await,
-            format!("cannot connect to pc: cannot look up pc.test: {error}")
+            format!("cannot connect to host: cannot look up host.test: {error}")
         );
     }
 }
@@ -632,13 +632,13 @@ async fn the_next_address_is_tried() {
         &[none, address],
         &[another.server.address(), address],
     ] {
-        let mut window = leads_to(addresses).connect_to(typed_pc(), &host.keys);
+        let mut window = leads_to(addresses).connect_to(typed_host(), &host.keys);
 
         window.connected().await;
     }
 }
 
-const OTHER: &str = "the computer at pc.test is not the pc that was paired";
+const OTHER: &str = "the computer at host.test is not the host that was paired";
 
 /// An address that refuses does not keep the others from being tried. When none connects, its
 /// answer is what the user reads.
@@ -659,8 +659,8 @@ async fn an_answer_that_refuses_is_final() {
         (vec![another, refuses], OTHER.to_owned()),
         (vec![refuses, another], UNKNOWN.to_owned()),
         // Without an answer, silence says more than an address that is none.
-        (vec![none, silent], no_answer_at(&"pc.test")),
-        (vec![silent, none], no_answer_at(&"pc.test")),
+        (vec![none, silent], no_answer_at(&"host.test")),
+        (vec![silent, none], no_answer_at(&"host.test")),
     ];
     let windows = expected.map(|(addresses, expected)| {
         let setup = Setup {
@@ -668,7 +668,7 @@ async fn an_answer_that_refuses_is_final() {
             ..leads_to(&addresses)
         };
         (
-            setup.connect_to(typed_pc(), &host.keys),
+            setup.connect_to(typed_host(), &host.keys),
             addresses,
             expected,
         )
@@ -690,9 +690,9 @@ async fn no_address_is_tried_after_the_time_is_up() {
         ..leads_to(&addresses)
     };
 
-    let mut window = setup.connect_to(typed_pc(), &host.keys);
+    let mut window = setup.connect_to(typed_host(), &host.keys);
 
-    assert_eq!(window.lost().await, no_answer_at(&"pc.test"));
+    assert_eq!(window.lost().await, no_answer_at(&"host.test"));
 }
 
 /// Nothing can end the look-up, so nobody waits for it.
@@ -705,7 +705,7 @@ async fn a_host_can_be_dropped_during_the_look_up() {
         resolver,
         ..Setup::default()
     };
-    let mut window = setup.connect_to(typed_pc(), &keys);
+    let mut window = setup.connect_to(typed_host(), &keys);
     until(|| look_up.has_begun()).await;
 
     window.remote.dropped().await;
@@ -726,11 +726,11 @@ async fn a_look_up_that_hangs_is_given_up() {
         ..Setup::default()
     };
 
-    let mut window = setup.connect_to(typed_pc(), &keys);
+    let mut window = setup.connect_to(typed_host(), &keys);
 
     assert_eq!(
         window.lost().await,
-        "cannot connect to pc: cannot look up pc.test: timed out"
+        "cannot connect to host: cannot look up host.test: timed out"
     );
 }
 
@@ -1060,7 +1060,10 @@ async fn facts_that_do_not_hold_end_the_connection() {
 
         within(control.send.write_all(&frame)).await.unwrap();
 
-        assert_eq!(window.lost().await, format!("cannot connect to pc: {why}"));
+        assert_eq!(
+            window.lost().await,
+            format!("cannot connect to host: {why}")
+        );
         within(connection.closed()).await;
     }
 }
@@ -1069,7 +1072,7 @@ async fn facts_that_do_not_hold_end_the_connection() {
 async fn an_answer_has_as_many_parts_as_its_request() {
     let host = ScriptedHost::listen();
     let (mut window, connection, _control) = host.connected(Setup::default()).await;
-    let folder = at_host("pc", "/w");
+    let folder = at_host("host", "/w");
     let queries = vec![GitQuery::Head(folder.clone()), GitQuery::Changes(folder)];
     Git::query(&*window.remote, GitRequestId(1), queries).unwrap();
 
@@ -1098,9 +1101,9 @@ async fn git_and_file_answers_are_on_the_hosts_paths() {
     side.git.set_toplevel("/w/a", "/w");
     side.files.add_folder("/w");
 
-    let queries = vec![GitQuery::Toplevel(at_host("pc", "/w/a"))];
+    let queries = vec![GitQuery::Toplevel(at_host("host", "/w/a"))];
     Git::query(&*window.remote, GitRequestId(1), queries).unwrap();
-    let queries = vec![FilesQuery::Scan(at_host("pc", "/w"))];
+    let queries = vec![FilesQuery::Scan(at_host("host", "/w"))];
     Files::query(&*window.remote, FilesRequestId(2), queries);
     until(|| side.git.waiting() == 1 && side.files.waiting() == 1).await;
     for event in side.git.answer() {
@@ -1114,14 +1117,14 @@ async fn git_and_file_answers_are_on_the_hosts_paths() {
         next(&mut window.git).await,
         GitEvent::Answered {
             request: GitRequestId(1),
-            answers: vec![Ok(GitAnswer::Folder(at_host("pc", "/w")))],
+            answers: vec![Ok(GitAnswer::Folder(at_host("host", "/w")))],
         }
     );
     let FilesEvent::Answered { request, answers } = next(&mut window.files).await;
     assert_eq!(request, FilesRequestId(2));
     assert!(
         matches!(answers.as_slice(), [Ok(FilesAnswer::Scanned(listing))]
-            if listing.root == at_host("pc", "/w")),
+            if listing.root == at_host("host", "/w")),
         "{answers:?}"
     );
 }
@@ -1131,7 +1134,7 @@ async fn git_steps_run_on_the_host() {
     let mut host = TestHost::start();
     let (mut window, side) = host.connected(Setup::default()).await;
     let fetch = GitStep::Fetch {
-        repository: at_host("pc", "/w"),
+        repository: at_host("host", "/w"),
         remote: "origin".into(),
     };
 
@@ -1160,11 +1163,11 @@ async fn another_machines_path_is_refused() {
     let (mut window, side) = host.connected(Setup::default()).await;
     let wrong = |path| WrongMachine {
         path,
-        asked: Machine::Host(partitur_core::testing::host("pc")),
+        asked: Machine::Host(partitur_core::testing::host("host")),
     };
     let session = SessionId::new();
     let setup = || SessionSetup::for_role(ToolRole::Plain);
-    let (here, there) = (at("/w"), at_host("pc", "/w"));
+    let (here, there) = (at("/w"), at_host("host", "/w"));
 
     let remote = &*window.remote;
     for (foreign, paths) in [
@@ -1187,7 +1190,7 @@ async fn another_machines_path_is_refused() {
         );
         let paths = paths.map(Clone::clone).to_vec();
         let queries = vec![
-            FilesQuery::Read(at_host("pc", "/w/a")),
+            FilesQuery::Read(at_host("host", "/w/a")),
             FilesQuery::Resolve(paths),
         ];
         Files::query(remote, FilesRequestId(3), queries);
@@ -1222,10 +1225,10 @@ async fn another_machines_path_is_refused() {
 }
 
 #[tokio::test]
-async fn what_the_laptop_keeps_is_not_asked_of_a_host() {
+async fn what_the_client_keeps_is_not_asked_of_a_host() {
     let mut host = TestHost::start();
     let (mut window, side) = host.connected(Setup::default()).await;
-    let source = at_host("pc", "/w/a.png");
+    let source = at_host("host", "/w/a.png");
 
     for query in [
         FilesQuery::Settings(ProjectId::new()),
@@ -1272,7 +1275,7 @@ async fn a_picture_is_told_to_who_asked_for_it_alone() {
             )),
         ),
     ] {
-        let read = window.read_image(at_host("pc", name));
+        let read = window.read_image(at_host("host", name));
         until(|| side.files.waiting() == 1).await;
         assert_eq!(
             side.files.queries().last(),
@@ -1294,7 +1297,7 @@ async fn a_picture_that_cannot_be_asked_for_is_told_at_once() {
 
     let wrong = WrongMachine {
         path: at("/w/a.png"),
-        asked: Machine::Host(partitur_core::testing::host("pc")),
+        asked: Machine::Host(partitur_core::testing::host("host")),
     };
     let mut read = window.read_image(at("/w/a.png"));
     let refused = (Err(FilesError::WrongMachine(wrong)), true);
@@ -1302,8 +1305,8 @@ async fn a_picture_that_cannot_be_asked_for_is_told_at_once() {
 
     host.server.dropped().await;
     window.lost().await;
-    let mut read = window.read_image(at_host("pc", "/w/a.png"));
-    let lost = NotConnected(partitur_core::testing::host("pc"));
+    let mut read = window.read_image(at_host("host", "/w/a.png"));
+    let lost = NotConnected(partitur_core::testing::host("host"));
     let refused = (Err(FilesError::NotConnected(lost)), true);
     assert_eq!(read.try_recv().unwrap(), refused);
 
@@ -1322,7 +1325,7 @@ async fn an_answer_that_is_no_picture_is_told_as_an_error() {
         vec![],
         vec![picture(), picture()],
     ] {
-        let read = window.read_image(at_host("pc", "/w/a.png"));
+        let read = window.read_image(at_host("host", "/w/a.png"));
         let request = FilesRequestId(7);
         let answer = Answer::Files(FilesEvent::Answered { request, answers });
         send_answer(&connection, &answer).await;
@@ -1339,20 +1342,20 @@ async fn an_answer_that_is_no_picture_is_told_as_an_error() {
 async fn a_picture_is_told_before_its_host_is_lost() {
     let mut host = TestHost::start();
     let (mut window, side) = host.connected(Setup::default()).await;
-    let mut read = window.read_image(at_host("pc", "/w/a.png"));
+    let mut read = window.read_image(at_host("host", "/w/a.png"));
     until(|| side.files.waiting() == 1).await;
 
     host.server.dropped().await;
     window.lost().await;
 
-    let lost = FilesError::Unavailable("the connection to pc was lost".into());
+    let lost = FilesError::Unavailable("the connection to host was lost".into());
     assert_eq!(read.try_recv().unwrap(), (Err(lost), true));
     assert_eq!(drained(&mut window.files), []);
 }
 
 #[tokio::test]
 async fn a_lost_connection_answers_everything_open() {
-    const LOST: &str = "the connection to pc was lost";
+    const LOST: &str = "the connection to host was lost";
     let mut host = TestHost::start();
     let (mut window, side) = host.connected(Setup::default()).await;
     let [live, opening, closed] = [(); 3].map(|()| SessionId::new());
@@ -1362,11 +1365,11 @@ async fn a_lost_connection_answers_everything_open() {
     let calls = [next(&mut window.calls).await, next(&mut window.calls).await];
     window.remote.close_session(closed.clone()).unwrap();
     window.new_session(&opening, 3).unwrap();
-    let folder = at_host("pc", "/w");
+    let folder = at_host("host", "/w");
     let queries = vec![GitQuery::Head(folder.clone()), GitQuery::Changes(folder)];
     Git::query(&*window.remote, GitRequestId(4), queries).unwrap();
     window.remote.run(GitRequestId(5), Vec::new()).unwrap();
-    let file = FilesQuery::Read(at_host("pc", "/w/a"));
+    let file = FilesQuery::Read(at_host("host", "/w/a"));
     Files::query(&*window.remote, FilesRequestId(6), vec![file.clone(), file]);
     until(|| side.git.waiting() == 2 && side.files.waiting() == 1).await;
     assert!(calls.iter().any(|call| call.reply.is_waiting()));
@@ -1424,7 +1427,7 @@ async fn a_lost_connection_answers_everything_open() {
 /// Who reads a picture is the one thing the connection's thread calls that is not its own.
 #[tokio::test]
 async fn a_panic_while_connected_ends_everything_open_too() {
-    const LOST: &str = "the connection to pc was lost";
+    const LOST: &str = "the connection to host was lost";
     const FAILED: &str = "the work for the connection failed";
     let host = ScriptedHost::listen();
     let (mut window, connection, _control) = host.connected(Setup::default()).await;
@@ -1435,7 +1438,7 @@ async fn a_panic_while_connected_ends_everything_open_too() {
     let call = next(&mut window.calls).await;
     window.head(2).unwrap();
     let request = FilesRequestId(3);
-    let picture = at_host("pc", "/w/a.png");
+    let picture = at_host("host", "/w/a.png");
     window
         .remote
         .read_image(request, picture, |_| panic!("secret"));
@@ -1474,7 +1477,7 @@ async fn a_panic_while_connected_ends_everything_open_too() {
 async fn a_panic_over_one_ending_does_not_keep_the_others_back() {
     let host = ScriptedHost::listen();
     let (mut window, connection, _control) = host.connected(Setup::default()).await;
-    let picture = at_host("pc", "/w/a.png");
+    let picture = at_host("host", "/w/a.png");
     window
         .remote
         .read_image(FilesRequestId(1), picture, |_| panic!("secret"));
@@ -1484,7 +1487,7 @@ async fn a_panic_over_one_ending_does_not_keep_the_others_back() {
 
     let reason = window.lost().await;
     assert!(!reason.contains("secret"), "{reason}");
-    let lost = FilesError::Unavailable("the connection to pc was lost".into());
+    let lost = FilesError::Unavailable("the connection to host was lost".into());
     assert_eq!(
         drained(&mut window.files),
         [FilesEvent::Answered {
@@ -1723,7 +1726,7 @@ async fn a_host_that_breaks_the_rules_is_lost() {
 
         assert_eq!(
             window.lost().await,
-            format!("the connection to pc was lost: {reason}"),
+            format!("the connection to host was lost: {reason}"),
             "{fault:?}"
         );
         assert_eq!(drained(&mut window.backend).len(), 1, "{fault:?}");
@@ -1738,7 +1741,7 @@ async fn frames_are_written_in_order_until_there_are_no_more() {
         frames.send(frame.as_bytes().to_vec()).unwrap();
     }
     drop(frames);
-    let (send, _recv) = pair.laptop.open_bi().await.unwrap();
+    let (send, _recv) = pair.client.open_bi().await.unwrap();
 
     within(session::write_frames(send, to_write)).await.unwrap();
 
@@ -1754,11 +1757,11 @@ async fn a_request_with_a_path_that_is_not_text_fails() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    const WHY: &str = "the request cannot be sent to pc: path contains invalid UTF-8 characters";
+    const WHY: &str = "the request cannot be sent to host: path contains invalid UTF-8 characters";
     let mut host = TestHost::start();
     let (mut window, side) = host.connected(Setup::default()).await;
     let plain = OsStr::from_bytes(b"/w/\xff");
-    let path = at_host("pc", plain);
+    let path = at_host("host", plain);
     let session = SessionId::new();
 
     let setup = SessionSetup::for_role(ToolRole::Plain);
@@ -1798,7 +1801,7 @@ async fn a_request_with_a_path_that_is_not_text_fails() {
         }
     );
 
-    let read = window.read_image(at_host("pc", OsStr::from_bytes(b"/w/\xff.png")));
+    let read = window.read_image(at_host("host", OsStr::from_bytes(b"/w/\xff.png")));
     let unsent = Err(FilesError::Unavailable(WHY.into()));
     assert_eq!(within(read).await.unwrap(), (unsent, true));
 

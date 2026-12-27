@@ -142,9 +142,9 @@ A host is another computer whose projects run there ([remote](remote.md)). The f
 host this computer is paired with:
 
 ```toml
-[hosts.pc]
-address = "pc:7411"
-file_opener = "code --remote ssh-remote+pc -g {path}:{line}"
+[hosts.host]
+address = "host:7411"
+file_opener = "code --remote ssh-remote+host -g {path}:{line}"
 ```
 
 - Each key under `hosts` is a host's name: 1 to 32 letters, digits, `-`, `_` and `.`. Projects on

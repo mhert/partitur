@@ -1,19 +1,19 @@
 //! The host's part of a pairing, as the module [`pairing`](crate::pairing) describes the exchange.
 //!
 //! What decides is [`Access::claim`](crate::access::Access::claim), which counts the guess, checks
-//! the proof and spends the code in one step, so of several laptops that know the code one alone is
+//! the proof and spends the code in one step, so of several clients that know the code one alone is
 //! paired. The rest is about what outlasts this host, the [`PairingRecords`]. That the code is
-//! spent has to be kept before the host sends its own proof, and a laptop before it is let in and
-//! told so. When either fails, the laptop is refused.
+//! spent has to be kept before the host sends its own proof, and a client before it is let in and
+//! told so. When either fails, the client is refused.
 //!
 //! A code whose end could not be kept stays spent for as long as this host runs. After a restart
 //! it would be valid again, for the rest of its ten minutes and with all its guesses. That is
 //! accepted: nobody was paired with it, and no proof of the host's was sent. After the fifth wrong
 //! proof it means five more guesses at 130 random bits.
 //!
-//! The laptop has until the deadline of its arrival to say what it has to, and a limit of its own
+//! The client has until the deadline of its arrival to say what it has to, and a limit of its own
 //! to take the last answer. What was begun to be kept is waited for however long it takes, also
-//! when the laptop or the host itself stops meanwhile.
+//! when the client or the host itself stops meanwhile.
 
 #[cfg(test)]
 mod tests;
@@ -28,12 +28,12 @@ use tokio::task::spawn_blocking;
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::Host;
-use crate::access::{Claimed, InvalidName, LaptopName, Refused};
+use crate::access::{Claimed, ClientName, InvalidName, Refused};
 use crate::code::{Binding, PairingCode, Proof};
 use crate::endpoint::{CLOSING_LIMIT, peer_certificate};
 use crate::frame::{FrameError, MAX_PAIRING, encode, read};
 use crate::identity::Certificate;
-use crate::message::{PairingRefusal, PairingToHost, PairingToLaptop};
+use crate::message::{PairingRefusal, PairingToClient, PairingToHost};
 use crate::pairing::binding;
 use crate::reason::reason;
 
@@ -49,13 +49,13 @@ pub trait PairingRecords: Send + Sync {
     /// nobody is paired with it.
     fn code_spent(&self, code: &PairingCode) -> Result<(), RecordsError>;
 
-    /// Keeps the laptop with `certificate` under `name`, or one like it that is free, and then lets
+    /// Keeps the client with `certificate` under `name`, or one like it that is free, and then lets
     /// [`Access`](crate::Access) [learn](crate::Access::learn) it.
     ///
     /// # Errors
     ///
-    /// Fails when the laptop cannot be kept. `Access` must not have learned it then.
-    fn remember(&self, name: &LaptopName, certificate: &Certificate) -> Result<(), RecordsError>;
+    /// Fails when the client cannot be kept. `Access` must not have learned it then.
+    fn remember(&self, name: &ClientName, certificate: &Certificate) -> Result<(), RecordsError>;
 }
 
 /// What is kept of the pairings cannot be read or changed.
@@ -70,7 +70,7 @@ impl RecordsError {
     }
 }
 
-/// Why a laptop was not paired.
+/// Why a client was not paired.
 #[derive(Debug, Error)]
 enum Unpaired {
     /// It is told why.
@@ -99,48 +99,48 @@ enum Unpaired {
     Gone(#[from] ConnectionError),
 }
 
-/// Pairs the laptop at the other end of `connection` if it knows the code, and closes the
-/// connection. The laptop has until `deadline` to do its part. Returns only once nothing is being
+/// Pairs the client at the other end of `connection` if it knows the code, and closes the
+/// connection. The client has until `deadline` to do its part. Returns only once nothing is being
 /// kept any more.
 pub(super) async fn pair(connection: &Connection, deadline: Instant, host: &Host) {
-    let laptop = peer_certificate(connection);
-    let shown = laptop.as_ref().map(Certificate::fingerprint);
+    let client = peer_certificate(connection);
+    let shown = client.as_ref().map(Certificate::fingerprint);
     let fingerprint = shown.map(tracing::field::display);
-    match exchange(connection, deadline, host, laptop).await {
-        Ok(()) => tracing::info!(fingerprint, "a laptop was paired"),
+    match exchange(connection, deadline, host, client).await {
+        Ok(()) => tracing::info!(fingerprint, "a client was paired"),
         // A code dies with the fifth of these, so they cannot fill the log.
         Err(Unpaired::Refused(PairingRefusal::WrongCode)) => {
-            tracing::warn!(fingerprint, "a laptop tried a wrong pairing code");
+            tracing::warn!(fingerprint, "a client tried a wrong pairing code");
         }
         // Anybody can cause this while a code is valid, so the usual log does not show it.
         Err(error) => {
             let reason = reason(&error);
-            tracing::debug!(fingerprint, reason, "a laptop was not paired");
+            tracing::debug!(fingerprint, reason, "a client was not paired");
         }
     }
-    // Without a word: the laptop may be anybody.
+    // Without a word: the client may be anybody.
     connection.close(0u8.into(), b"");
 }
 
-/// Does the host's part with `laptop` on the stream that it opens.
+/// Does the host's part with `client` on the stream that it opens.
 async fn exchange(
     connection: &Connection,
     deadline: Instant,
     host: &Host,
-    laptop: Option<Certificate>,
+    client: Option<Certificate>,
 ) -> Result<(), Unpaired> {
-    let laptop = laptop.ok_or(Unpaired::Unbound)?;
-    let binding = binding(connection, &laptop, &host.certificate).ok_or(Unpaired::Unbound)?;
-    let (to_laptop, from_laptop) = in_time(deadline, connection.accept_bi()).await?;
+    let client = client.ok_or(Unpaired::Unbound)?;
+    let binding = binding(connection, &client, &host.certificate).ok_or(Unpaired::Unbound)?;
+    let (to_client, from_client) = in_time(deadline, connection.accept_bi()).await?;
     let mut talk = Talk {
         deadline,
-        to_laptop,
-        from_laptop,
+        to_client,
+        from_client,
     };
-    let done = talk.pair(host, laptop, &binding).await;
+    let done = talk.pair(host, client, &binding).await;
     match &done {
-        Ok(()) => talk.end(&PairingToLaptop::Remembered).await?,
-        Err(Unpaired::Refused(refusal)) => talk.end(&PairingToLaptop::Refused(*refusal)).await?,
+        Ok(()) => talk.end(&PairingToClient::Remembered).await?,
+        Err(Unpaired::Refused(refusal)) => talk.end(&PairingToClient::Refused(*refusal)).await?,
         Err(_) => {}
     }
     done
@@ -161,46 +161,46 @@ where
 /// The host's end of the stream of a pairing.
 struct Talk {
     deadline: Instant,
-    to_laptop: SendStream,
-    from_laptop: RecvStream,
+    to_client: SendStream,
+    from_client: RecvStream,
 }
 
 impl Talk {
-    /// Lets `laptop` prove that it knows the code, proves the same to it and keeps it.
+    /// Lets `client` prove that it knows the code, proves the same to it and keeps it.
     async fn pair(
         &mut self,
         host: &Host,
-        laptop: Certificate,
+        client: Certificate,
         binding: &Binding,
     ) -> Result<(), Unpaired> {
-        let PairingToHost::LaptopProves { proof } = self.next().await? else {
+        let PairingToHost::ClientProves { proof } = self.next().await? else {
             return Err(Unpaired::Unexpected);
         };
         let proof = claim(host, binding, &proof).await?;
-        let proven = encode(&PairingToLaptop::HostProves { proof }, MAX_PAIRING)?;
-        in_time(self.deadline, write(&mut self.to_laptop, &proven)).await?;
-        let PairingToHost::LaptopIs { name } = self.next().await? else {
+        let proven = encode(&PairingToClient::HostProves { proof }, MAX_PAIRING)?;
+        in_time(self.deadline, write(&mut self.to_client, &proven)).await?;
+        let PairingToHost::ClientIs { name } = self.next().await? else {
             return Err(Unpaired::Unexpected);
         };
-        // Before anything is done with it, since it is whatever the laptop likes.
-        let name: LaptopName = name.parse()?;
-        keep(host, move |records| records.remember(&name, &laptop)).await
+        // Before anything is done with it, since it is whatever the client likes.
+        let name: ClientName = name.parse()?;
+        keep(host, move |records| records.remember(&name, &client)).await
     }
 
     async fn next(&mut self) -> Result<PairingToHost, Unpaired> {
-        let message = in_time(self.deadline, read(&mut self.from_laptop, MAX_PAIRING)).await?;
+        let message = in_time(self.deadline, read(&mut self.from_client, MAX_PAIRING)).await?;
         message.ok_or(Unpaired::StreamFinished)
     }
 
-    /// Sends the last `message` and waits until the laptop has it, since what closing the
+    /// Sends the last `message` and waits until the client has it, since what closing the
     /// connection overtakes is lost. The deadline may be over by now, because of the host itself.
-    async fn end(&mut self, message: &PairingToLaptop) -> Result<(), Unpaired> {
+    async fn end(&mut self, message: &PairingToClient) -> Result<(), Unpaired> {
         let frame = encode(message, MAX_PAIRING)?;
-        // It fails when the laptop is gone, and one that does not take it is not waited for.
+        // It fails when the client is gone, and one that does not take it is not waited for.
         let _ = timeout(CLOSING_LIMIT, async {
-            write(&mut self.to_laptop, &frame).await?;
-            let _ = self.to_laptop.finish();
-            let _ = self.to_laptop.stopped().await;
+            write(&mut self.to_client, &frame).await?;
+            let _ = self.to_client.finish();
+            let _ = self.to_client.stopped().await;
             Ok::<_, FrameError>(())
         })
         .await;
@@ -213,7 +213,7 @@ async fn write(to: &mut SendStream, frame: &[u8]) -> Result<(), FrameError> {
     written.map_err(|error| FrameError::Io(error.into()))
 }
 
-/// The host's proof in return for the laptop's, once it is kept that the code is spent.
+/// The host's proof in return for the client's, once it is kept that the code is spent.
 async fn claim(host: &Host, binding: &Binding, proof: &Proof) -> Result<Proof, Unpaired> {
     match host.access.claim(binding, proof, SystemTime::now()) {
         Ok(Claimed { code, proof }) => {
@@ -223,7 +223,7 @@ async fn claim(host: &Host, binding: &Binding, proof: &Proof) -> Result<Proof, U
         Err(Refused::NoCode) => Err(Unpaired::Refused(PairingRefusal::NoCode)),
         Err(Refused::WrongCode { spent }) => {
             if let Some(code) = spent {
-                // The laptop is told the same when this fails: the proof was wrong either way.
+                // The client is told the same when this fails: the proof was wrong either way.
                 let _ = keep(host, move |records| records.code_spent(&code)).await;
             }
             Err(Unpaired::Refused(PairingRefusal::WrongCode))

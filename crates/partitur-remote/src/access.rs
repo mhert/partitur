@@ -1,7 +1,7 @@
-//! Who may connect to a host: the laptops that were paired with it, and whoever knows the code
+//! Who may connect to a host: the clients that were paired with it, and whoever knows the code
 //! that is offered just now.
 //!
-//! [`Access`] reads no file: its owner tells it the laptops and the offered code, again and again
+//! [`Access`] reads no file: its owner tells it the clients and the offered code, again and again
 //! as they are read. Being told the same changes nothing and wakes nobody. The time is a value
 //! that the caller passes.
 //!
@@ -30,40 +30,40 @@ use crate::identity::Certificate;
 /// How many proofs may be tried against one code.
 const GUESSES: u32 = 5;
 
-/// The most characters of a [`LaptopName`].
+/// The most characters of a [`ClientName`].
 const MAX_NAME: usize = 64;
 
-/// A text is no [`LaptopName`]: it is empty or too long, or holds a character that is not allowed.
+/// A text is no [`ClientName`]: it is empty or too long, or holds a character that is not allowed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[error("a computer's name has 1 to 64 characters and no line break")]
 pub struct InvalidName;
 
-/// What a paired laptop is called: 1 to 64 characters and no space at either end. Reading one cuts
+/// What a paired client is called: 1 to 64 characters and no space at either end. Reading one cuts
 /// such spaces off. None of the characters is a control character, breaks the line or changes the
 /// direction of the text: the name comes from another computer, and the line it is printed in must
-/// not look like another laptop's.
+/// not look like another client's.
 ///
 /// ```
-/// use partitur_remote::LaptopName;
+/// use partitur_remote::ClientName;
 ///
-/// let name: LaptopName = " my laptop ".parse()?;
-/// assert_eq!(name.to_string(), "my laptop");
+/// let name: ClientName = " my client ".parse()?;
+/// assert_eq!(name.to_string(), "my client");
 ///
-/// assert!("two\nlines".parse::<LaptopName>().is_err());
+/// assert!("two\nlines".parse::<ClientName>().is_err());
 /// # Ok::<(), partitur_remote::InvalidName>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct LaptopName(String);
+pub struct ClientName(String);
 
-impl LaptopName {
-    /// This name with `number` after it, for one more laptop of the same name. The name is cut
+impl ClientName {
+    /// This name with `number` after it, for one more client of the same name. The name is cut
     /// where both together would be too long.
     ///
     /// ```
-    /// use partitur_remote::LaptopName;
+    /// use partitur_remote::ClientName;
     ///
-    /// let name: LaptopName = "laptop".parse()?;
-    /// assert_eq!(name.numbered(2).to_string(), "laptop 2");
+    /// let name: ClientName = "client".parse()?;
+    /// assert_eq!(name.numbered(2).to_string(), "client 2");
     /// # Ok::<(), partitur_remote::InvalidName>(())
     /// ```
     #[must_use]
@@ -76,13 +76,13 @@ impl LaptopName {
 }
 
 /// What a computer is called whose own name can be none.
-impl Default for LaptopName {
+impl Default for ClientName {
     fn default() -> Self {
         Self("Partitur".to_owned())
     }
 }
 
-impl FromStr for LaptopName {
+impl FromStr for ClientName {
     type Err = InvalidName;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -111,22 +111,22 @@ pub(crate) fn breaks_the_line(character: char) -> bool {
         )
 }
 
-impl fmt::Display for LaptopName {
+impl fmt::Display for ClientName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(&self.0)
     }
 }
 
-/// A laptop that may connect. It is known by its certificate; the name is for the user.
+/// A client that may connect. It is known by its certificate; the name is for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PairedLaptop {
+pub struct PairedClient {
     /// What the user calls it.
-    pub name: LaptopName,
+    pub name: ClientName,
     /// The certificate it was paired with.
     pub certificate: Certificate,
 }
 
-/// A code that a laptop may pair with, and when it ends.
+/// A code that a client may pair with, and when it ends.
 #[derive(Debug, Clone)]
 pub struct PairingOffer {
     /// The code.
@@ -168,7 +168,7 @@ struct Shared {
 
 #[derive(Debug)]
 struct State {
-    laptops: Vec<PairedLaptop>,
+    clients: Vec<PairedClient>,
     offer: Option<PairingOffer>,
     /// Every code that somebody tried. The user makes each of them by hand, so they stay few.
     tried: Vec<Tried>,
@@ -206,12 +206,12 @@ impl State {
 }
 
 impl Access {
-    /// Lets in `laptops`, and offers no code.
+    /// Lets in `clients`, and offers no code.
     #[must_use]
-    pub fn new(laptops: Vec<PairedLaptop>) -> Self {
+    pub fn new(clients: Vec<PairedClient>) -> Self {
         Self(Arc::new(Shared {
             state: Mutex::new(State {
-                laptops,
+                clients,
                 offer: None,
                 tried: Vec::new(),
             }),
@@ -219,31 +219,31 @@ impl Access {
         }))
     }
 
-    /// The known laptops, in no particular order.
+    /// The known clients, in no particular order.
     #[must_use]
-    pub fn laptops(&self) -> Vec<PairedLaptop> {
-        self.state().laptops.clone()
+    pub fn clients(&self) -> Vec<PairedClient> {
+        self.state().clients.clone()
     }
 
-    /// Replaces the known laptops. The connection of one that is gone ends. The same laptops in
+    /// Replaces the known clients. The connection of one that is gone ends. The same clients in
     /// another order are no change.
     ///
-    /// A list that was read before a laptop was written, and is set after that laptop was
-    /// [learned](Self::learn), removes the laptop again. The caller therefore never lets reading
-    /// the list and setting it overlap with writing a laptop and learning it.
-    pub fn set_laptops(&self, laptops: Vec<PairedLaptop>) {
-        self.change_laptops(|_| laptops);
+    /// A list that was read before a client was written, and is set after that client was
+    /// [learned](Self::learn), removes the client again. The caller therefore never lets reading
+    /// the list and setting it overlap with writing a client and learning it.
+    pub fn set_clients(&self, clients: Vec<PairedClient>) {
+        self.change_clients(|_| clients);
     }
 
-    /// Adds a laptop, in place of one with the same certificate. The caller has written it before,
+    /// Adds a client, in place of one with the same certificate. The caller has written it before,
     /// and never lets the two overlap with reading a list for
-    /// [`set_laptops`](Self::set_laptops), which says why.
-    pub fn learn(&self, laptop: PairedLaptop) {
-        self.change_laptops(|known| {
-            let mut laptops = known.to_vec();
-            laptops.retain(|known| known.certificate != laptop.certificate);
-            laptops.push(laptop);
-            laptops
+    /// [`set_clients`](Self::set_clients), which says why.
+    pub fn learn(&self, client: PairedClient) {
+        self.change_clients(|known| {
+            let mut clients = known.to_vec();
+            clients.retain(|known| known.certificate != client.certificate);
+            clients.push(client);
+            clients
         });
     }
 
@@ -253,21 +253,21 @@ impl Access {
         self.state().offer = offer;
     }
 
-    /// Whether `certificate` is that of a paired laptop. It says nothing about who shows it: that
+    /// Whether `certificate` is that of a paired client. It says nothing about who shows it: that
     /// the other side has its key is for the TLS handshake to check.
     pub(crate) fn knows(&self, certificate: &Certificate) -> bool {
         let state = self.state();
-        let mut laptops = state.laptops.iter();
-        laptops.any(|laptop| laptop.certificate == *certificate)
+        let mut clients = state.clients.iter();
+        clients.any(|client| client.certificate == *certificate)
     }
 
-    /// Whether a code is valid at `now`, so that a laptop nobody knows may try to pair.
+    /// Whether a code is valid at `now`, so that a client nobody knows may try to pair.
     pub(crate) fn takes_codes(&self, now: SystemTime) -> bool {
         self.state().valid_code(now).is_some()
     }
 
-    /// Spends the offered code for the laptop whose `proof` shows that it knows the code, and
-    /// gives the host's own proof in return. This makes the laptop known to nobody: that is
+    /// Spends the offered code for the client whose `proof` shows that it knows the code, and
+    /// gives the host's own proof in return. This makes the client known to nobody: that is
     /// [`learn`](Self::learn).
     ///
     /// # Errors
@@ -277,14 +277,14 @@ impl Access {
     pub(crate) fn claim(
         &self,
         binding: &Binding,
-        proof_of_laptop: &Proof,
+        proof_of_client: &Proof,
         now: SystemTime,
     ) -> Result<Claimed, Refused> {
         let mut state = self.state();
         let (code, guesses_left) = state.valid_code(now).ok_or(Refused::NoCode)?;
         let guesses_left = guesses_left.saturating_sub(1);
         state.set_guesses_left(&code, guesses_left);
-        if proves(&code, Side::Laptop, binding, proof_of_laptop) {
+        if proves(&code, Side::Client, binding, proof_of_client) {
             state.set_guesses_left(&code, 0);
             let proof = proof(&code, Side::Host, binding);
             return Ok(Claimed { code, proof });
@@ -293,7 +293,7 @@ impl Access {
         Err(Refused::WrongCode { spent })
     }
 
-    /// Tells of every change of the known laptops: one that is gone, and also one that was added
+    /// Tells of every change of the known clients: one that is gone, and also one that was added
     /// or got another name. It does not say what changed, so whoever waits asks
     /// [`knows`](Self::knows) again. A connection has to take its receiver before it asks for the
     /// first time, or it misses a removal in between. The offered code is no part of this.
@@ -301,14 +301,14 @@ impl Access {
         self.0.changes.subscribe()
     }
 
-    /// Replaces the laptops by what `change` makes of them, and tells it when they differ.
-    fn change_laptops(&self, change: impl FnOnce(&[PairedLaptop]) -> Vec<PairedLaptop>) {
+    /// Replaces the clients by what `change` makes of them, and tells it when they differ.
+    fn change_clients(&self, change: impl FnOnce(&[PairedClient]) -> Vec<PairedClient>) {
         let mut state = self.state();
-        let laptops = change(&state.laptops);
-        if have_the_same(&state.laptops, &laptops) {
+        let clients = change(&state.clients);
+        if have_the_same(&state.clients, &clients) {
             return;
         }
-        state.laptops = laptops;
+        state.clients = clients;
         drop(state);
         self.0.changes.send_replace(());
     }
@@ -319,13 +319,13 @@ impl Access {
     }
 }
 
-/// Whether both lists hold the same laptops under the same names, in any order.
-fn have_the_same(one: &[PairedLaptop], other: &[PairedLaptop]) -> bool {
-    one.iter().all(|laptop| other.contains(laptop))
-        && other.iter().all(|laptop| one.contains(laptop))
+/// Whether both lists hold the same clients under the same names, in any order.
+fn have_the_same(one: &[PairedClient], other: &[PairedClient]) -> bool {
+    one.iter().all(|client| other.contains(client))
+        && other.iter().all(|client| one.contains(client))
 }
 
-/// What a laptop gets that proved to know the code.
+/// What a client gets that proved to know the code.
 #[derive(Debug)]
 pub(crate) struct Claimed {
     /// The code, which is spent now.
@@ -363,8 +363,8 @@ mod tests {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
     }
 
-    fn laptop(name: &str) -> PairedLaptop {
-        PairedLaptop {
+    fn client(name: &str) -> PairedClient {
+        PairedClient {
             name: name.parse().unwrap(),
             certificate: Identity::generate().unwrap().certificate().clone(),
         }
@@ -373,7 +373,7 @@ mod tests {
     fn binding() -> Binding {
         Binding {
             exporter: [1; 32],
-            laptop: "02".repeat(32).parse().unwrap(),
+            client: "02".repeat(32).parse().unwrap(),
             host: "03".repeat(32).parse().unwrap(),
         }
     }
@@ -393,9 +393,9 @@ mod tests {
         access
     }
 
-    /// Claims with the proof of a laptop that was given `code`.
+    /// Claims with the proof of a client that was given `code`.
     fn claim(access: &Access, code: &PairingCode, now: SystemTime) -> Result<Claimed, Refused> {
-        access.claim(&binding(), &proof(code, Side::Laptop, &binding()), now)
+        access.claim(&binding(), &proof(code, Side::Client, &binding()), now)
     }
 
     /// Claims with a wrong code, which leaves the offered one some guesses.
@@ -488,7 +488,7 @@ mod tests {
 
         for wrong in [
             proof(&code, Side::Host, &binding()),
-            proof(&code, Side::Laptop, &elsewhere),
+            proof(&code, Side::Client, &elsewhere),
         ] {
             let result = access.claim(&binding(), &wrong, now());
 
@@ -617,39 +617,39 @@ mod tests {
     }
 
     #[test]
-    fn a_removed_laptop_is_not_known() {
-        let (kept, removed) = (laptop("kept"), laptop("removed"));
+    fn a_removed_client_is_not_known() {
+        let (kept, removed) = (client("kept"), client("removed"));
         let access = Access::new(vec![kept.clone(), removed.clone()]);
         let changes = access.changes();
         assert!(access.knows(&kept.certificate));
         assert!(access.knows(&removed.certificate));
 
-        access.set_laptops(vec![kept.clone()]);
+        access.set_clients(vec![kept.clone()]);
 
         assert!(access.knows(&kept.certificate));
         assert!(!access.knows(&removed.certificate));
-        assert_eq!(access.laptops(), [kept]);
+        assert_eq!(access.clients(), [kept]);
         assert!(changes.has_changed().unwrap());
     }
 
     #[test]
     fn a_stranger_is_not_known() {
-        let access = Access::new(vec![laptop("laptop")]);
+        let access = Access::new(vec![client("client")]);
 
         // A name is no proof of anything.
-        assert!(!access.knows(&laptop("laptop").certificate));
-        assert!(!Access::new(Vec::new()).knows(&laptop("laptop").certificate));
+        assert!(!access.knows(&client("client").certificate));
+        assert!(!Access::new(Vec::new()).knows(&client("client").certificate));
     }
 
     #[test]
-    fn the_same_laptops_are_no_change() {
-        let (one, two) = (laptop("one"), laptop("two"));
+    fn the_same_clients_are_no_change() {
+        let (one, two) = (client("one"), client("two"));
         let access = Access::new(vec![one.clone(), two.clone()]);
         let changes = access.changes();
 
-        access.set_laptops(vec![one.clone(), two.clone()]);
+        access.set_clients(vec![one.clone(), two.clone()]);
         // A folder lists its files in any order.
-        access.set_laptops(vec![two.clone(), one.clone()]);
+        access.set_clients(vec![two.clone(), one.clone()]);
         access.learn(one.clone());
         access.set_offer(Some(offer(&new_code())));
 
@@ -658,27 +658,27 @@ mod tests {
     }
 
     #[test]
-    fn an_added_and_a_renamed_laptop_are_told() {
-        let (one, two) = (laptop("one"), laptop("two"));
+    fn an_added_and_a_renamed_client_are_told() {
+        let (one, two) = (client("one"), client("two"));
         let access = Access::new(vec![one.clone()]);
         let mut changes = access.changes();
 
-        access.set_laptops(vec![one.clone(), two.clone()]);
+        access.set_clients(vec![one.clone(), two.clone()]);
         assert!(changes.has_changed().unwrap());
         assert!(access.knows(&two.certificate));
 
         changes.mark_unchanged();
-        let renamed = PairedLaptop {
+        let renamed = PairedClient {
             name: "work".parse().unwrap(),
             ..one
         };
-        access.set_laptops(vec![renamed, two]);
+        access.set_clients(vec![renamed, two]);
         assert!(changes.has_changed().unwrap());
     }
 
     #[test]
-    fn a_learned_laptop_is_known_once() {
-        let (one, two) = (laptop("one"), laptop("two"));
+    fn a_learned_client_is_known_once() {
+        let (one, two) = (client("one"), client("two"));
         let access = Access::new(vec![one.clone()]);
         let mut changes = access.changes();
 
@@ -686,7 +686,7 @@ mod tests {
         assert!(access.knows(&one.certificate) && access.knows(&two.certificate));
         assert!(changes.has_changed().unwrap());
 
-        let renamed = PairedLaptop {
+        let renamed = PairedClient {
             name: "work".parse().unwrap(),
             ..one
         };
@@ -694,23 +694,23 @@ mod tests {
 
         // Only a list with each of the two once, under its last name, is no change.
         changes.mark_unchanged();
-        access.set_laptops(vec![two, renamed]);
+        access.set_clients(vec![two, renamed]);
         assert!(!changes.has_changed().unwrap());
     }
 
     #[test]
     fn clones_share_who_may_connect() {
         let access = Access::new(Vec::new());
-        let laptop = laptop("laptop");
+        let client = client("client");
 
-        access.clone().learn(laptop.clone());
+        access.clone().learn(client.clone());
 
-        assert!(access.knows(&laptop.certificate));
+        assert!(access.knows(&client.certificate));
     }
 
     #[test]
     fn a_poisoned_lock_lets_in_whom_it_did_before() {
-        let (known, code) = (laptop("known"), new_code());
+        let (known, code) = (client("known"), new_code());
         let access = offering(&code);
         access.learn(known.clone());
         claim(&access, &code, now()).unwrap();
@@ -725,9 +725,9 @@ mod tests {
         assert!(access.0.state.is_poisoned());
 
         assert!(access.knows(&known.certificate));
-        assert!(!access.knows(&laptop("stranger").certificate));
+        assert!(!access.knows(&client("stranger").certificate));
         assert_no_code(&access, &code, now());
-        access.set_laptops(Vec::new());
+        access.set_clients(Vec::new());
         assert!(!access.knows(&known.certificate));
     }
 
@@ -750,20 +750,20 @@ mod tests {
     fn a_name_is_short_and_plain() {
         let longest = "ä".repeat(64);
         for (text, name) in [
-            ("laptop", "laptop"),
-            ("  my laptop \n", "my laptop"),
+            ("client", "client"),
+            ("  my client \n", "my client"),
             ("x", "x"),
             (longest.as_str(), longest.as_str()),
         ] {
-            assert_eq!(text.parse::<LaptopName>().unwrap().to_string(), name);
+            assert_eq!(text.parse::<ClientName>().unwrap().to_string(), name);
         }
 
-        let default = LaptopName::default();
+        let default = ClientName::default();
         assert_eq!(default.to_string().parse(), Ok(default));
 
         let too_long = "x".repeat(65);
         for text in ["", "   ", &too_long, "one\ntwo", "red\u{1b}[31m", "nul\0"] {
-            assert_eq!(text.parse::<LaptopName>(), Err(InvalidName), "{text:?}");
+            assert_eq!(text.parse::<ClientName>(), Err(InvalidName), "{text:?}");
         }
         assert_eq!(
             InvalidName.to_string(),
@@ -776,14 +776,14 @@ mod tests {
         let longest = "ä".repeat(64);
         let cut = "x".repeat(61);
         for (name, number, numbered) in [
-            ("laptop", 2, "laptop 2".to_owned()),
-            ("laptop 2", 13, "laptop 2 13".to_owned()),
+            ("client", 2, "client 2".to_owned()),
+            ("client 2", 13, "client 2 13".to_owned()),
             (&longest, 2, format!("{} 2", "ä".repeat(62))),
             (&longest, 10, format!("{} 10", "ä".repeat(61))),
             // The cut leaves a space at the end, which goes too.
             (&format!("{cut} yz"), 2, format!("{cut} 2")),
         ] {
-            let name: LaptopName = name.parse().unwrap();
+            let name: ClientName = name.parse().unwrap();
 
             assert_eq!(name.numbered(number), numbered.parse().unwrap());
         }
@@ -794,9 +794,9 @@ mod tests {
         let marks = "\u{2028}\u{2029}\u{61c}\u{200e}\u{200f}\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}\
                      \u{2066}\u{2067}\u{2068}\u{2069}";
         for mark in marks.chars() {
-            let text = format!("my{mark}laptop");
+            let text = format!("my{mark}client");
 
-            assert_eq!(text.parse::<LaptopName>(), Err(InvalidName), "{text:?}");
+            assert_eq!(text.parse::<ClientName>(), Err(InvalidName), "{text:?}");
         }
         // Their neighbours are allowed: some languages need the joiners in a name.
         for text in [
@@ -806,7 +806,7 @@ mod tests {
             "a\u{2065}b",
             "a\u{206a}b",
         ] {
-            assert_eq!(text.parse::<LaptopName>().unwrap().to_string(), text);
+            assert_eq!(text.parse::<ClientName>().unwrap().to_string(), text);
         }
     }
 }

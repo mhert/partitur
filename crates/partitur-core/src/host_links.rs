@@ -18,11 +18,11 @@ use crate::net_address::NetAddress;
 /// ```
 /// use partitur_core::{HostId, HostTarget};
 ///
-/// let pc = HostTarget {
-///     host: HostId::try_from("pc")?,
+/// let host = HostTarget {
+///     host: HostId::try_from("host")?,
 ///     address: "10.0.0.7".parse()?,
 /// };
-/// assert_eq!(pc.address.to_string(), "10.0.0.7");
+/// assert_eq!(host.address.to_string(), "10.0.0.7");
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,10 +110,10 @@ mod tests {
 
     #[test]
     fn the_port_without_hosts_takes_every_command() {
-        let (links, host) = (NoHostLinks, crate::testing::host("pc"));
+        let (links, host) = (NoHostLinks, crate::testing::host("host"));
         let to = HostTarget {
             host: host.clone(),
-            address: "pc.test".parse().unwrap(),
+            address: "host.test".parse().unwrap(),
         };
 
         links.connect(HostLinkId(1), to.clone());

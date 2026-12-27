@@ -83,12 +83,12 @@ impl Page {
         page
     }
 
-    /// The page of an empty file, with a new row for `pc` at `pc.test` and the code typed.
+    /// The page of an empty file, with a new row for `host` at `host.test` and the code typed.
     fn adding() -> Self {
         let mut page = Self::new(&[], &[]);
         page.app().add_host();
-        page.type_in(0, HostPart::Name, "pc");
-        page.type_in(0, HostPart::Address, "pc.test");
+        page.type_in(0, HostPart::Name, "host");
+        page.type_in(0, HostPart::Address, "host.test");
         page.app().type_host_code(0, TypedCode::new(CODE));
         page
     }
@@ -194,13 +194,13 @@ impl Page {
     }
 
     fn paired(&mut self) {
-        let event = HostEvent::Paired { host: host("pc") };
+        let event = HostEvent::Paired { host: host("host") };
         self.app().apply_host_event(event);
     }
 
     fn not_paired(&mut self) {
         self.app().apply_host_event(HostEvent::PairingFailed {
-            host: host("pc"),
+            host: host("host"),
             reason: "the code is wrong".into(),
         });
     }
@@ -214,10 +214,10 @@ impl Page {
     }
 }
 
-/// The edit that writes `pc` at `address`.
-fn puts_pc(address: &str) -> ConfigEdit {
+/// The edit that writes `host` at `address`.
+fn puts_host(address: &str) -> ConfigEdit {
     ConfigEdit::PutHost {
-        id: host("pc"),
+        id: host("host"),
         entry: entry(address),
     }
 }
@@ -229,7 +229,7 @@ fn a_new_host_is_paired_then_written_then_connected() {
 
     page.app().pair_host(0);
 
-    assert_eq!(page.links.calls(), [pairs("pc", "pc.test")]);
+    assert_eq!(page.links.calls(), [pairs("host", "host.test")]);
     assert_eq!(page.row(0).pairing, Pairing::Running);
     assert!(page.writes().is_empty());
     // Once is enough, and nothing changes meanwhile.
@@ -237,28 +237,28 @@ fn a_new_host_is_paired_then_written_then_connected() {
     page.type_in(0, HostPart::Address, "other.test");
     page.app().type_host_code(0, TypedCode::new("other"));
     assert_eq!(page.pairings(), 1);
-    assert_eq!(page.row(0).address, "pc.test");
+    assert_eq!(page.row(0).address, "host.test");
     assert_eq!(page.row(0).code, TypedCode::new(CODE));
 
     page.paired();
 
-    assert_eq!(page.writes(), [puts_pc("pc.test")]);
+    assert_eq!(page.writes(), [puts_host("host.test")]);
     assert_eq!(page.row(0).pairing, Pairing::Done);
     assert_eq!(page.row(0).code, TypedCode::default());
     assert_eq!(page.links.calls().len(), 1);
     // Its name is what the file is about to say.
     page.type_in(0, HostPart::Name, "other");
-    assert_eq!(page.row(0).name, "pc");
+    assert_eq!(page.row(0).name, "host");
 
     page.answer_write();
 
     assert_eq!(page.rows(), 1);
     let row = page.row(0);
-    assert_eq!(row.original(), Some(&host("pc")));
+    assert_eq!(row.original(), Some(&host("host")));
     assert_eq!((row.pairing.clone(), row.changed()), (Pairing::None, false));
     let calls = page.links.calls();
     assert!(
-        matches!(&calls[1..], [HostCall::Connect(_, to)] if *to == target("pc", "pc.test")),
+        matches!(&calls[1..], [HostCall::Connect(_, to)] if *to == target("host", "host.test")),
         "{calls:?}"
     );
     assert_eq!(page.app().hosts()[0].state, HostState::Connecting);
@@ -279,10 +279,13 @@ fn a_host_that_could_not_be_saved_needs_no_second_code() {
     page.app().pair_host(0);
 
     assert_eq!(page.pairings(), 1);
-    assert_eq!(page.writes(), [puts_pc("pc.test"), puts_pc("pc.test")]);
+    assert_eq!(
+        page.writes(),
+        [puts_host("host.test"), puts_host("host.test")]
+    );
     assert_eq!(page.row(0).error, None);
     page.answer_write();
-    assert_eq!(page.row(0).original(), Some(&host("pc")));
+    assert_eq!(page.row(0).original(), Some(&host("host")));
 }
 
 #[test]
@@ -297,11 +300,11 @@ fn a_paired_host_is_saved_after_a_file_that_changed_is_read_again() {
     page.app().reload_settings();
     page.answer_read();
 
-    assert_eq!(page.writes().last(), Some(&puts_pc("pc.test")));
+    assert_eq!(page.writes().last(), Some(&puts_host("host.test")));
     page.answer_write();
     assert_eq!(page.pairings(), 1);
     let names: Vec<_> = (0..page.rows()).map(|at| page.row(at).name).collect();
-    assert_eq!(names, ["server", "pc"]);
+    assert_eq!(names, ["server", "host"]);
 }
 
 #[test]
@@ -318,10 +321,10 @@ fn a_new_address_after_the_pairing_pairs_again() {
 
     assert_eq!(
         page.links.calls(),
-        [pairs("pc", "pc.test"), pairs("pc", "10.0.0.8")]
+        [pairs("host", "host.test"), pairs("host", "10.0.0.8")]
     );
     page.paired();
-    assert_eq!(page.writes().last(), Some(&puts_pc("10.0.0.8")));
+    assert_eq!(page.writes().last(), Some(&puts_host("10.0.0.8")));
 }
 
 #[test]
@@ -335,7 +338,7 @@ fn what_was_paired_under_another_name_is_forgotten() {
     page.type_in(0, HostPart::Name, "pc3");
 
     assert_eq!(page.row(0).pairing, Pairing::None);
-    let forgets = HostCall::Forget(host("pc"));
+    let forgets = HostCall::Forget(host("host"));
     assert_eq!(page.links.calls()[1..], [forgets]);
 }
 
@@ -343,13 +346,13 @@ fn what_was_paired_under_another_name_is_forgotten() {
 fn a_name_that_is_taken_or_malformed_is_not_paired() {
     let mut page = Page::new(&[("server", "10.0.0.7")], &[]);
     page.app().add_host();
-    page.type_in(1, HostPart::Address, "pc.test");
+    page.type_in(1, HostPart::Address, "host.test");
     page.app().type_host_code(1, TypedCode::new(CODE));
 
     for (name, reason) in [
         ("server", "a host named server already exists"),
         (
-            "my pc",
+            "my host",
             "a host is named with 1 to 32 letters, digits, '-', '_' and '.'",
         ),
     ] {
@@ -359,23 +362,23 @@ fn a_name_that_is_taken_or_malformed_is_not_paired() {
     }
 
     // Nor one that another new row is being paired under.
-    page.type_in(1, HostPart::Name, "pc");
+    page.type_in(1, HostPart::Name, "host");
     page.app().pair_host(1);
     assert_eq!(page.row(1).error, None);
     page.app().add_host();
-    page.type_in(2, HostPart::Name, "pc");
+    page.type_in(2, HostPart::Name, "host");
     page.type_in(2, HostPart::Address, "10.0.0.9");
     page.app().type_host_code(2, TypedCode::new(CODE));
     page.app().pair_host(2);
-    let reason = "a host named pc already exists";
+    let reason = "a host named host already exists";
     assert_eq!(page.row(2).error.as_deref(), Some(reason));
-    assert_eq!(page.links.calls(), [pairs("pc", "pc.test")]);
+    assert_eq!(page.links.calls(), [pairs("host", "host.test")]);
 }
 
 #[test]
 fn an_address_that_is_none_is_not_paired() {
     let mut page = Page::adding();
-    page.type_in(0, HostPart::Address, "http://pc");
+    page.type_in(0, HostPart::Address, "http://host");
 
     page.app().pair_host(0);
 
@@ -405,7 +408,10 @@ fn a_failed_pairing_says_why_and_keeps_the_fields() {
 
     let row = page.row(0);
     assert_eq!(row.pairing, Pairing::Failed("the code is wrong".into()));
-    assert_eq!((row.name.as_str(), row.address.as_str()), ("pc", "pc.test"));
+    assert_eq!(
+        (row.name.as_str(), row.address.as_str()),
+        ("host", "host.test")
+    );
     assert_eq!(row.code, TypedCode::default());
     assert!(page.writes().is_empty());
 
@@ -421,7 +427,7 @@ fn closing_the_dialog_during_a_pairing_still_saves_the_host() {
     page.app().close_settings();
 
     page.paired();
-    assert_eq!(page.writes(), [puts_pc("pc.test")]);
+    assert_eq!(page.writes(), [puts_host("host.test")]);
     page.answer_write();
 
     assert_eq!(page.app().hosts()[0].state, HostState::Connecting);
@@ -443,7 +449,7 @@ fn a_dialog_opened_again_shows_the_pairing_under_way() {
 
     page.paired();
     page.answer_write();
-    assert_eq!(page.row(0).original(), Some(&host("pc")));
+    assert_eq!(page.row(0).original(), Some(&host("host")));
 }
 
 #[test]
@@ -456,7 +462,7 @@ fn a_failure_without_the_dialog_goes_to_the_error_bar() {
     let told = page.app().take_config_error();
     assert_eq!(
         told.as_deref(),
-        Some("pc was not paired: the code is wrong")
+        Some("host was not paired: the code is wrong")
     );
     assert!(!page.fixture.app.settings_editor.kept());
 
@@ -467,7 +473,7 @@ fn a_failure_without_the_dialog_goes_to_the_error_bar() {
     page.refuse_write(WriteRefusal::Io("the disk is full".into()));
 
     let told = page.app().take_config_error();
-    let expected = "pc was paired, but the configuration could not be written: the disk is full";
+    let expected = "host was paired, but the configuration could not be written: the disk is full";
     assert_eq!(told.as_deref(), Some(expected));
 }
 
@@ -481,7 +487,7 @@ fn a_file_changed_outside_without_the_dialog_goes_to_the_error_bar() {
     page.refuse_write(WriteRefusal::Conflict);
 
     let told = page.app().take_config_error();
-    let expected = "pc was paired, but the configuration could not be written: \
+    let expected = "host was paired, but the configuration could not be written: \
                     config.toml changed outside Partitur";
     assert_eq!(told.as_deref(), Some(expected));
     assert!(!page.fixture.app.settings_editor.kept());
@@ -490,11 +496,11 @@ fn a_file_changed_outside_without_the_dialog_goes_to_the_error_bar() {
 #[test]
 fn a_change_that_is_refused_without_the_dialog_is_not_called_a_pairing() {
     for refusal in [WriteRefusal::Conflict, WriteRefusal::Io("full".into())] {
-        let mut page = Page::new(&[("pc", "pc.test")], &[]);
+        let mut page = Page::new(&[("host", "host.test")], &[]);
         page.type_in(0, HostPart::Address, "10.0.0.8");
         page.app().commit_host(0);
         page.app().close_settings();
-        let expected = format!("the change to pc could not be saved: {refusal}");
+        let expected = format!("the change to host could not be saved: {refusal}");
         page.refuse_write(refusal);
 
         assert_eq!(page.app().take_config_error(), Some(expected));
@@ -503,12 +509,12 @@ fn a_change_that_is_refused_without_the_dialog_is_not_called_a_pairing() {
 
 #[test]
 fn a_changed_address_is_written_and_used_at_the_next_connect() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
-    page.app().connect_host(&host("pc"));
+    let mut page = Page::new(&[("host", "host.test")], &[]);
+    page.app().connect_host(&host("host"));
     let asked = page.links.calls().len();
     // A host of the file keeps its name.
     page.type_in(0, HostPart::Name, "other");
-    assert_eq!(page.row(0).name, "pc");
+    assert_eq!(page.row(0).name, "host");
     page.app().commit_host(0);
     assert!(page.writes().is_empty());
 
@@ -517,29 +523,29 @@ fn a_changed_address_is_written_and_used_at_the_next_connect() {
     page.app().commit_host(0);
     page.app().commit_host(0);
 
-    assert_eq!(page.writes(), [puts_pc("10.0.0.8")]);
+    assert_eq!(page.writes(), [puts_host("10.0.0.8")]);
     page.answer_write();
     assert!(!page.row(0).changed());
     assert_eq!(page.writes().len(), 1, "it is written once");
     // The connection there is goes on.
     assert_eq!(page.links.calls().len(), asked);
-    let link = page.links.link(&host("pc")).unwrap();
+    let link = page.links.link(&host("host")).unwrap();
     page.app().apply_host_event(HostEvent::Lost {
-        host: host("pc"),
+        host: host("host"),
         link,
         reason: "gone".into(),
     });
-    page.app().connect_host(&host("pc"));
+    page.app().connect_host(&host("host"));
     let calls = page.links.calls();
     assert!(
-        matches!(calls.last(), Some(HostCall::Connect(_, to)) if *to == target("pc", "10.0.0.8")),
+        matches!(calls.last(), Some(HostCall::Connect(_, to)) if *to == target("host", "10.0.0.8")),
         "{calls:?}"
     );
 }
 
 #[test]
 fn a_file_opener_is_checked_and_written() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
 
     page.type_in(0, HostPart::FileOpener, "code {file}");
     page.app().commit_host(0);
@@ -550,16 +556,16 @@ fn a_file_opener_is_checked_and_written() {
     page.app().pair_host(0);
     assert!(page.links.calls().is_empty());
 
-    let opener = "code --remote ssh-remote+pc {path}";
+    let opener = "code --remote ssh-remote+host {path}";
     page.type_in(0, HostPart::FileOpener, opener);
     page.app().commit_host(0);
     assert_eq!(page.row(0).error, None);
     let file_opener = Some(opener.to_owned());
     let written = ConfigEdit::PutHost {
-        id: host("pc"),
+        id: host("host"),
         entry: HostEntry {
             file_opener,
-            ..entry("pc.test")
+            ..entry("host.test")
         },
     };
     assert_eq!(page.writes(), std::slice::from_ref(&written));
@@ -569,19 +575,19 @@ fn a_file_opener_is_checked_and_written() {
 
     page.type_in(0, HostPart::FileOpener, " ");
     page.app().commit_host(0);
-    assert_eq!(page.writes(), [written, puts_pc("pc.test")]);
+    assert_eq!(page.writes(), [written, puts_host("host.test")]);
 }
 
 #[test]
 fn a_host_of_the_file_is_paired_again() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
     page.type_in(0, HostPart::Address, "10.0.0.8");
     page.app().type_host_code(0, TypedCode::new(CODE));
 
     page.app().pair_host(0);
 
-    assert_eq!(page.writes(), [puts_pc("10.0.0.8")]);
-    assert_eq!(page.links.calls(), [pairs("pc", "10.0.0.8")]);
+    assert_eq!(page.writes(), [puts_host("10.0.0.8")]);
+    assert_eq!(page.links.calls(), [pairs("host", "10.0.0.8")]);
     page.answer_write();
     assert_eq!(page.row(0).pairing, Pairing::Running);
 
@@ -592,7 +598,7 @@ fn a_host_of_the_file_is_paired_again() {
     assert_eq!(page.writes().len(), 1);
     let calls = page.links.calls();
     assert!(
-        matches!(&calls[1..], [HostCall::Connect(_, to)] if *to == target("pc", "10.0.0.8")),
+        matches!(&calls[1..], [HostCall::Connect(_, to)] if *to == target("host", "10.0.0.8")),
         "{calls:?}"
     );
 }
@@ -606,7 +612,7 @@ fn a_new_row_that_is_discarded_is_gone() {
     page.refuse_write(WriteRefusal::Io("the disk is full".into()));
     page.app().discard_host(0);
     assert_eq!(page.rows(), 0);
-    assert_eq!(page.links.calls()[1..], [HostCall::Forget(host("pc"))]);
+    assert_eq!(page.links.calls()[1..], [HostCall::Forget(host("host"))]);
 
     // One that is being paired is, once that is over.
     let mut page = Page::adding();
@@ -616,13 +622,13 @@ fn a_new_row_that_is_discarded_is_gone() {
     assert_eq!(page.links.calls().len(), 1);
     // Until then its name is taken.
     page.app().add_host();
-    page.type_in(0, HostPart::Name, "pc");
-    page.type_in(0, HostPart::Address, "pc.test");
+    page.type_in(0, HostPart::Name, "host");
+    page.type_in(0, HostPart::Address, "host.test");
     page.app().type_host_code(0, TypedCode::new(CODE));
     page.app().pair_host(0);
     assert_eq!(page.pairings(), 1);
     page.paired();
-    assert_eq!(page.links.calls()[1..], [HostCall::Forget(host("pc"))]);
+    assert_eq!(page.links.calls()[1..], [HostCall::Forget(host("host"))]);
     assert!(page.writes().is_empty());
     page.app().pair_host(0);
     assert_eq!(page.pairings(), 2);
@@ -639,7 +645,7 @@ fn a_new_row_that_is_discarded_is_gone() {
 
 #[test]
 fn a_host_of_the_file_is_not_discarded() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
 
     page.app().discard_host(0);
     page.app().discard_host(7);
@@ -652,7 +658,7 @@ fn a_host_with_projects_is_not_removed() {
     let named = |name: &str, closed| Project {
         id: crate::ids::ProjectId::new(),
         name: name.into(),
-        root: at_host("pc", format!("/{name}")),
+        root: at_host("host", format!("/{name}")),
         closed,
         ..remote_project()
     };
@@ -661,30 +667,30 @@ fn a_host_with_projects_is_not_removed() {
         ..named("other", false)
     };
     let projects = [named("api", false), elsewhere, named("web", true)];
-    let mut page = Page::new(&[("pc", "pc.test")], &projects);
-    assert_eq!(page.app().projects_on(&host("pc")), ["api", "web"]);
+    let mut page = Page::new(&[("host", "host.test")], &projects);
+    assert_eq!(page.app().projects_on(&host("host")), ["api", "web"]);
 
-    page.app().remove_host(&host("pc"));
+    page.app().remove_host(&host("host"));
 
-    let reason = "pc still has projects: api, web";
+    let reason = "host still has projects: api, web";
     assert_eq!(page.row(0).error.as_deref(), Some(reason));
     assert!(page.writes().is_empty());
 }
 
 #[test]
 fn a_removed_host_is_forgotten_after_the_write() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
 
-    page.app().remove_host(&host("pc"));
+    page.app().remove_host(&host("host"));
 
-    assert_eq!(page.writes(), [ConfigEdit::RemoveHost(host("pc"))]);
+    assert_eq!(page.writes(), [ConfigEdit::RemoveHost(host("host"))]);
     assert!(page.links.calls().is_empty());
 
     page.answer_write();
 
     let gone = [
-        HostCall::Disconnect(host("pc")),
-        HostCall::Forget(host("pc")),
+        HostCall::Disconnect(host("host")),
+        HostCall::Forget(host("host")),
     ];
     assert_eq!(page.links.calls(), gone);
     assert_eq!(page.rows(), 0);
@@ -693,8 +699,8 @@ fn a_removed_host_is_forgotten_after_the_write() {
 
 #[test]
 fn a_removal_that_is_refused_marks_its_row() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
-    page.app().remove_host(&host("pc"));
+    let mut page = Page::new(&[("host", "host.test")], &[]);
+    page.app().remove_host(&host("host"));
 
     page.refuse_write(WriteRefusal::Io("the disk is full".into()));
 
@@ -705,7 +711,7 @@ fn a_removal_that_is_refused_marks_its_row() {
 
 #[test]
 fn what_is_typed_stays_while_another_row_is_saved() {
-    let mut page = Page::new(&[("pc", "pc.test"), ("server", "server.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test"), ("server", "server.test")], &[]);
     page.type_in(0, HostPart::Address, "10.0.0.8");
     page.type_in(1, HostPart::Address, "10.0.0.9");
 
@@ -720,13 +726,13 @@ fn what_is_typed_stays_while_another_row_is_saved() {
     let row = page.row(0);
     assert_eq!(row.address, "10.0.0.88");
     assert!(row.changed());
-    assert_eq!(row.original(), Some(&host("pc")));
-    assert_eq!(page.writes().last(), Some(&puts_pc("10.0.0.8")));
+    assert_eq!(row.original(), Some(&host("host")));
+    assert_eq!(page.writes().last(), Some(&puts_host("10.0.0.8")));
 }
 
 #[test]
 fn a_row_nothing_was_typed_in_follows_the_file() {
-    let mut page = Page::new(&[("pc", "pc.test"), ("server", "server.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test"), ("server", "server.test")], &[]);
     page.app().type_host_code(0, TypedCode::new(CODE));
     page.type_in(1, HostPart::Address, "10.0.0.9");
     page.app().commit_host(1);
@@ -750,7 +756,7 @@ fn a_row_nothing_was_typed_in_follows_the_file() {
 
 #[test]
 fn two_hosts_with_the_same_address_are_both_written() {
-    let mut page = Page::new(&[("pc", "pc.test"), ("server", "server.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test"), ("server", "server.test")], &[]);
     page.type_in(0, HostPart::Address, "10.0.0.9");
     page.type_in(1, HostPart::Address, "10.0.0.9");
 
@@ -762,7 +768,7 @@ fn two_hosts_with_the_same_address_are_both_written() {
         id: host("server"),
         entry: entry("10.0.0.9"),
     };
-    assert_eq!(page.writes(), [puts_pc("10.0.0.9"), server]);
+    assert_eq!(page.writes(), [puts_host("10.0.0.9"), server]);
 }
 
 #[test]
@@ -777,13 +783,13 @@ fn two_new_hosts_are_paired_at_the_same_time() {
     page.app().pair_host(1);
 
     assert_eq!(page.row(1).error, None);
-    let asked = [pairs("pc", "pc.test"), pairs("attic", "attic.test")];
+    let asked = [pairs("host", "host.test"), pairs("attic", "attic.test")];
     assert_eq!(page.links.calls(), asked);
 }
 
 #[test]
 fn a_row_that_is_not_there_changes_nothing() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
     let before = page.row(0);
 
     page.app().commit_host(7);
@@ -799,14 +805,14 @@ fn a_row_that_is_not_there_changes_nothing() {
 
 #[test]
 fn a_host_is_not_changed_without_the_dialog() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
     page.app().close_settings();
 
     page.app().add_host();
     page.app().commit_host(0);
     page.app().pair_host(0);
     page.app().discard_host(0);
-    page.app().remove_host(&host("pc"));
+    page.app().remove_host(&host("host"));
     page.paired();
     page.not_paired();
 
@@ -830,12 +836,12 @@ fn a_new_host_that_is_being_written_is_not_discarded() {
 
     assert_eq!(page.rows(), 1);
     page.answer_write();
-    assert_eq!(page.row(0).original(), Some(&host("pc")));
+    assert_eq!(page.row(0).original(), Some(&host("host")));
 }
 
 #[test]
 fn only_the_hosts_can_be_changed_while_one_of_them_is_the_problem() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
     page.app().close_settings();
     page.app().open_settings();
     let Some(ConfigCall::Read(request)) = page.port.calls().pop() else {
@@ -844,7 +850,7 @@ fn only_the_hosts_can_be_changed_while_one_of_them_is_the_problem() {
     let mut snapshot = page.snapshot();
     snapshot.applied = Err(crate::config_file::ConfigProblem {
         at: crate::config_file::ProblemAt::Hosts,
-        message: "pc: not an address".into(),
+        message: "host: not an address".into(),
     });
     page.app().apply_config_event(ConfigEvent::Read {
         request,
@@ -858,7 +864,7 @@ fn only_the_hosts_can_be_changed_while_one_of_them_is_the_problem() {
 
 #[test]
 fn a_row_with_changes_counts_as_unsaved() {
-    let mut page = Page::new(&[("pc", "pc.test")], &[]);
+    let mut page = Page::new(&[("host", "host.test")], &[]);
     let unsaved = |page: &Page| page.fixture.app.settings().unwrap().unsaved();
     assert_eq!(unsaved(&page), 0);
 

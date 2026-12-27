@@ -392,8 +392,8 @@ mod tests {
         let target = FileTarget::parse(absolute, None).unwrap();
 
         assert_eq!(
-            target.candidates(&[&at_host("pc", "/w/docs"), &at_host("pc", "/w")]),
-            [at_host("pc", absolute)]
+            target.candidates(&[&at_host("host", "/w/docs"), &at_host("host", "/w")]),
+            [at_host("host", absolute)]
         );
     }
 

@@ -1024,11 +1024,11 @@ mod tests {
         init_repo(&repo);
         let setup = Setup::new();
         // The same folder as the session's, but on another computer.
-        let pc = Machine::Host(partitur_core::testing::host("pc"));
+        let the_host = Machine::Host(partitur_core::testing::host("host"));
         let mut remote = discover_project(&scan_folder(&repo).unwrap());
-        remote.root = MachinePath::new(pc.clone(), &repo);
+        remote.root = MachinePath::new(the_host.clone(), &repo);
         for repository in &mut remote.repositories {
-            repository.path = MachinePath::new(pc.clone(), &repo);
+            repository.path = MachinePath::new(the_host.clone(), &repo);
         }
         setup
             .store()

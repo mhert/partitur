@@ -6,31 +6,31 @@
 //! projects and the conversations. Each connection gets adapters of its own, started by
 //! [`machine`], which end with it. `config.toml` is read anew for each, so a changed one applies
 //! from the next connection on. One that cannot be used is logged, the built-in configuration takes
-//! its place, and the laptop is told why.
+//! its place, and the client is told why.
 //!
 //! It listens in the network: where the command line says, else on what `listen` in the table
 //! `serve` of `config.toml` names, else on every IPv4 address of this computer. The file is read for
 //! that once, at the start, and only when the command line names no address. One that cannot be used
 //! stops the start then, so that nobody is served on an address the user did not mean. Anybody in the
-//! network can knock. It lets in the laptops that were paired with it and nobody else. Which
-//! these are, and the identity the laptops know this computer by, is in the files of [`HostFiles`].
+//! network can knock. It lets in the clients that were paired with it and nobody else. Which
+//! these are, and the identity the clients know this computer by, is in the files of [`HostFiles`].
 //! One that cannot be read stops the start.
 //!
-//! A laptop that proves to know the offered code is paired while the program runs: the code is
-//! withdrawn, the laptop gets a file, and from then on it is let in. When the code cannot be
+//! A client that proves to know the offered code is paired while the program runs: the code is
+//! withdrawn, the client gets a file, and from then on it is let in. When the code cannot be
 //! withdrawn, nobody is paired, and the code stays spent for as long as the program runs. After a
 //! restart it would be valid again, until it is too old.
 //!
-//! While it runs, a thread of its own, the [`Follower`], looks at the paired laptops and the offered
-//! code every second, since other programs change them. A laptop that was added is let in from then
-//! on, and one that was removed loses its connection. A laptop's file that cannot be read lets
+//! While it runs, a thread of its own, the [`Follower`], looks at the paired clients and the offered
+//! code every second, since other programs change them. A client that was added is let in from then
+//! on, and one that was removed loses its connection. A client's file that cannot be read lets
 //! nobody new in: those that were known stay so for as long as they have a file, since a damaged
 //! file does not say that the user removed anybody. An offer that cannot be read is no offer. The
 //! log names such a file once.
 //!
-//! While a laptop is connected, this computer does not go to sleep: each connection holds the
+//! While a client is connected, this computer does not go to sleep: each connection holds the
 //! [`Awake`] the program shares from when its adapters are made until they have ended. The
-//! screen still locks and turns off, and once the last laptop is gone the computer's own sleep
+//! screen still locks and turns off, and once the last client is gone the computer's own sleep
 //! settings apply again.
 //!
 //! Everything it writes goes below the folder `serve` of the data folder. It therefore runs beside
@@ -53,7 +53,7 @@ use partitur_config::ConfigError;
 use partitur_core::{HostFacts, Version};
 use partitur_process::ProcessEnv;
 use partitur_remote::{
-    Access, Certificate, DEFAULT_PORT, HostPorts, Hosting, LaptopName, PairingCode, PairingRecords,
+    Access, Certificate, ClientName, DEFAULT_PORT, HostPorts, Hosting, PairingCode, PairingRecords,
     RecordsError, Server, Sinks,
 };
 use partitur_store::StatePaths;
@@ -79,7 +79,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// # Errors
 ///
 /// Fails when no address is given and `config_file` cannot be used, when another `serve` runs on
-/// `data_dir`, when the identity or a paired laptop cannot be read from there, when the signals
+/// `data_dir`, when the identity or a paired client cannot be read from there, when the signals
 /// cannot be listened for, when the address cannot be listened on, when a thread cannot be started,
 /// and when standard output is closed.
 pub(crate) fn serve(
@@ -103,7 +103,7 @@ pub(crate) fn serve(
         let _runtime = runtime.enter();
         asked_to_stop().context("failed to listen for the signals that end the program")?
     };
-    let access = Access::new(files.laptops()?);
+    let access = Access::new(files.clients()?);
     let identity = files.identity()?;
     let paths = StatePaths::under(files.folder());
     let pairings = Arc::new(Pairings::new(files, access.clone()));
@@ -153,16 +153,16 @@ fn where_to_listen(
 struct Pairings {
     files: HostFiles,
     access: Access,
-    /// Held from reading the files until `access` was told what they say, and from writing a laptop
+    /// Held from reading the files until `access` was told what they say, and from writing a client
     /// until `access` has learned it. Otherwise a list that was read just before would remove the
-    /// laptop again.
+    /// client again.
     turn: Mutex<Troubles>,
 }
 
 /// What the log says of the files that cannot be read.
 #[derive(Debug, Default)]
 struct Troubles {
-    laptops: Told,
+    clients: Told,
     code: Told,
 }
 
@@ -176,7 +176,7 @@ impl Pairings {
         }
     }
 
-    /// Waits until nobody else reads the files for `access` or pairs a laptop.
+    /// Waits until nobody else reads the files for `access` or pairs a client.
     fn turn(&self) -> MutexGuard<'_, Troubles> {
         // What a panic left there is only what the log says.
         self.turn.lock().unwrap_or_else(PoisonError::into_inner)
@@ -185,20 +185,20 @@ impl Pairings {
     /// Reads the files and tells `access` what they say, as the module doc has it.
     fn look(&self) {
         let mut troubles = self.turn();
-        let (laptops, unread) = match self.files.laptops() {
-            Ok(laptops) => (laptops, None),
+        let (clients, unread) = match self.files.clients() {
+            Ok(clients) => (clients, None),
             Err(error) => {
-                let mut known = self.access.laptops();
-                known.retain(|laptop| !self.files.is_gone(&laptop.certificate));
+                let mut known = self.access.clients();
+                known.retain(|client| !self.files.is_gone(&client.certificate));
                 (known, Some(error))
             }
         };
-        self.access.set_laptops(laptops);
+        self.access.set_clients(clients);
         if let Some(error) = troubles
-            .laptops
+            .clients
             .news(unread.as_ref().map(|error| chain(error)))
         {
-            tracing::error!(%error, "a paired laptop cannot be read, so no new one is let in");
+            tracing::error!(%error, "a paired client cannot be read, so no new one is let in");
         }
         let (offer, unread) = match self.files.offer() {
             Ok(offer) => (offer, None),
@@ -214,7 +214,7 @@ impl Pairings {
     }
 }
 
-/// What the server has kept when a laptop pairs.
+/// What the server has kept when a client pairs.
 impl PairingRecords for Pairings {
     /// Needs no turn: a look that has read the offer just before tells `access` of a code that it
     /// knows to be spent.
@@ -222,10 +222,10 @@ impl PairingRecords for Pairings {
         self.files.withdraw(code).map_err(RecordsError::new)
     }
 
-    fn remember(&self, name: &LaptopName, certificate: &Certificate) -> Result<(), RecordsError> {
+    fn remember(&self, name: &ClientName, certificate: &Certificate) -> Result<(), RecordsError> {
         let _turn = self.turn();
-        let laptop = self.files.remember(name, certificate);
-        self.access.learn(laptop.map_err(RecordsError::new)?);
+        let client = self.files.remember(name, certificate);
+        self.access.learn(client.map_err(RecordsError::new)?);
         Ok(())
     }
 }
@@ -245,7 +245,7 @@ impl Follower {
         let (stop, stopped) = mpsc::channel();
         let follow = move || {
             loop {
-                // Without another look an unpaired laptop would stay connected. The panic itself has
+                // Without another look an unpaired client would stay connected. The panic itself has
                 // been printed.
                 let _ = catch_unwind(AssertUnwindSafe(&look));
                 let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(pause) else {
@@ -280,7 +280,7 @@ fn ports(
     exe: Option<&Path>,
     awake: &Awake,
 ) -> Result<HostPorts, MachineError> {
-    // The settings a configuration sets for all projects are the laptop's own.
+    // The settings a configuration sets for all projects are the client's own.
     let (config, _, unusable) = load_config(config_file);
     let (backend, backend_events) = unbounded();
     let (git, git_events) = unbounded();
@@ -361,7 +361,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::SystemTime;
 
-    use partitur_remote::{Identity, PairedLaptop, PairingOffer};
+    use partitur_remote::{Identity, PairedClient, PairingOffer};
     use tempfile::TempDir;
 
     use super::*;
@@ -373,25 +373,25 @@ mod tests {
         Pairings::new(HostFiles::under(data_dir.path()), Access::new(Vec::new()))
     }
 
-    /// Writes down a new laptop called `name`.
-    fn remember(pairings: &Pairings, name: &str) -> PairedLaptop {
-        let laptop = Identity::generate().unwrap();
+    /// Writes down a new client called `name`.
+    fn remember(pairings: &Pairings, name: &str) -> PairedClient {
+        let client = Identity::generate().unwrap();
         let name = name.parse().unwrap();
         pairings
             .files
-            .remember(&name, laptop.certificate())
+            .remember(&name, client.certificate())
             .unwrap()
     }
 
-    fn file_of(pairings: &Pairings, laptop: &PairedLaptop) -> PathBuf {
-        let name = format!("{}.json", laptop.certificate.fingerprint());
-        pairings.files.folder().join("laptops").join(name)
+    fn file_of(pairings: &Pairings, client: &PairedClient) -> PathBuf {
+        let name = format!("{}.json", client.certificate.fingerprint());
+        pairings.files.folder().join("clients").join(name)
     }
 
-    /// The names of the laptops that are let in.
+    /// The names of the clients that are let in.
     fn known(pairings: &Pairings) -> Vec<String> {
-        let laptops = pairings.access.laptops();
-        let mut names: Vec<_> = laptops.iter().map(|one| one.name.to_string()).collect();
+        let clients = pairings.access.clients();
+        let mut names: Vec<_> = clients.iter().map(|one| one.name.to_string()).collect();
         names.sort();
         names
     }
@@ -421,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_lets_in_the_laptops_that_have_a_file() {
+    fn a_look_lets_in_the_clients_that_have_a_file() {
         let data_dir = tempfile::tempdir().unwrap();
         let pairings = pairings(&data_dir);
         let first = remember(&pairings, "first");
@@ -459,9 +459,9 @@ mod tests {
         assert_eq!(known(&pairings), ["damaged", "new", "whole"]);
     }
 
-    /// A list that was read just before the laptop was written must not remove it again.
+    /// A list that was read just before the client was written must not remove it again.
     #[test]
-    fn a_laptop_stays_paired_while_the_files_are_read() {
+    fn a_client_stays_paired_while_the_files_are_read() {
         let data_dir = tempfile::tempdir().unwrap();
         let pairings = Arc::new(pairings(&data_dir));
         let looks = Arc::new(AtomicUsize::new(0));
@@ -476,16 +476,16 @@ mod tests {
         let _follower = Follower::start(Duration::from_micros(200), look).unwrap();
 
         for round in 0..200 {
-            let laptop = Identity::generate().unwrap();
+            let client = Identity::generate().unwrap();
             let is_known = || {
-                let known = pairings.access.laptops();
+                let known = pairings.access.clients();
                 known
                     .iter()
-                    .any(|one| one.certificate == *laptop.certificate())
+                    .any(|one| one.certificate == *client.certificate())
             };
 
-            let name = "laptop".parse().unwrap();
-            PairingRecords::remember(&*pairings, &name, laptop.certificate()).unwrap();
+            let name = "client".parse().unwrap();
+            PairingRecords::remember(&*pairings, &name, client.certificate()).unwrap();
 
             // Until the look that was under way has told what it read.
             let looked = looks.load(Ordering::SeqCst);
@@ -494,20 +494,20 @@ mod tests {
             }
             assert!(is_known(), "round {round}");
         }
-        assert_eq!(pairings.files.laptops().unwrap().len(), 200);
+        assert_eq!(pairings.files.clients().unwrap().len(), 200);
     }
 
     #[test]
-    fn a_laptop_that_cannot_be_written_is_not_let_in() {
+    fn a_client_that_cannot_be_written_is_not_let_in() {
         let data_dir = tempfile::tempdir().unwrap();
         let pairings = pairings(&data_dir);
         let damaged = remember(&pairings, "damaged");
         let file = file_of(&pairings, &damaged);
         fs::write(&file, "{").unwrap();
-        let laptop = Identity::generate().unwrap();
-        let name = "laptop".parse().unwrap();
+        let client = Identity::generate().unwrap();
+        let name = "client".parse().unwrap();
 
-        let error = PairingRecords::remember(&pairings, &name, laptop.certificate()).unwrap_err();
+        let error = PairingRecords::remember(&pairings, &name, client.certificate()).unwrap_err();
 
         assert_eq!(
             chain(&error),

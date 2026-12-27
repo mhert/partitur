@@ -990,13 +990,16 @@ mod tests {
 
     #[test]
     fn every_git_event_survives_the_wire() {
-        let pc = Machine::Host(crate::testing::host("pc"));
+        let the_host = Machine::Host(crate::testing::host("host"));
 
         let sent = serde_json::to_string(&every_event(|path| at(path))).unwrap();
         let read: Vec<GitEvent> = serde_json::from_str(&sent).unwrap();
-        let placed: Vec<GitEvent> = read.into_iter().map(|event| event.placed_on(&pc)).collect();
+        let placed: Vec<GitEvent> = read
+            .into_iter()
+            .map(|event| event.placed_on(&the_host))
+            .collect();
 
-        assert_eq!(placed, every_event(|path| at_host("pc", path)));
+        assert_eq!(placed, every_event(|path| at_host("host", path)));
     }
 
     /// One query of each kind, listed as [`every_answer`] lists the answers.

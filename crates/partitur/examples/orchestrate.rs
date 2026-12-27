@@ -26,7 +26,7 @@
 //! ```
 //!
 //! With `PARTITUR_E2E_SERVE=1` the same run goes through a served machine: the example starts the
-//! `partitur serve` built beside it, pairs with it, connects to it as the host `pc` and opens the
+//! `partitur serve` built beside it, pairs with it, connects to it as the host `host` and opens the
 //! project there, so that every agent is a child of that program. The program's configuration and
 //! data go to a third temporary folder. To pair, the example does what a user does: it runs
 //! `partitur pair` on that folder, reads the code and proves with it who it is, under an identity
@@ -110,7 +110,7 @@ const BACKEND: &str = "claude";
 const SERVE: &str = "PARTITUR_E2E_SERVE";
 
 /// The name the served machine is given.
-const HOST: &str = "pc";
+const HOST: &str = "host";
 
 /// The one backend of the example's own configuration when the agents belong on the served
 /// machine: a command found nowhere, so no session can start on this side.
@@ -399,7 +399,7 @@ fn take_host(app: &mut App, event: HostEvent) -> Result<(), BoxError> {
 /// Fails when the two are not paired.
 fn pair(known: &KnownHostsFile, offer: &Offer) -> Result<(), BoxError> {
     let host = HostId::try_from(HOST)?;
-    let (identity, name) = (known.identity()?, known.laptop());
+    let (identity, name) = (known.identity()?, known.client());
     let deadline = Instant::now() + LOOK_LIMIT;
     loop {
         // It ends by itself in half a minute.

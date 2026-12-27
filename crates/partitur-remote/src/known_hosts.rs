@@ -1,10 +1,10 @@
-//! What a laptop knows of the hosts it was paired with, and who it is itself.
+//! What a client knows of the hosts it was paired with, and who it is itself.
 
 use std::sync::Arc;
 
 use partitur_core::HostId;
 
-use crate::access::LaptopName;
+use crate::access::ClientName;
 use crate::host::RecordsError;
 use crate::identity::{Certificate, Identity};
 
@@ -19,7 +19,7 @@ pub trait KnownHosts: Send + Sync + 'static {
     fn identity(&self) -> Result<Arc<Identity>, RecordsError>;
 
     /// What this computer calls itself when it is paired.
-    fn laptop(&self) -> LaptopName;
+    fn client(&self) -> ClientName;
 
     /// The certificate `host` was paired with, `None` when it was not.
     ///

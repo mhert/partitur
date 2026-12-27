@@ -386,7 +386,7 @@ impl Fields {
     fn address<'a>(&self, draft: &'a HostDraft) -> Element<'a, Message> {
         self.input(
             "Address",
-            "pc or 10.0.0.7:7411",
+            "host or 10.0.0.7:7411",
             &draft.address,
             ("address", HostPart::Address),
         )
@@ -485,7 +485,7 @@ fn form(draft: &HostDraft, editable: bool) -> Element<'_, Message> {
     .spacing(8);
     let body = column![
         text("New host").size(theme::SMALL).font(theme::UI_SEMIBOLD),
-        fields.input("Name", "pc", &draft.name, ("name", HostPart::Name)),
+        fields.input("Name", "host", &draft.name, ("name", HostPart::Name)),
         fields.address(draft),
         last,
         actions,

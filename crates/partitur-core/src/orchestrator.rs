@@ -1899,12 +1899,12 @@ mod tests {
 
         assert!(reads(at(&worktree)));
         // The same folder of this computer is not the child's worktree.
-        assert!(!reads(at_host("pc", &worktree)));
+        assert!(!reads(at_host("host", &worktree)));
     }
 
     #[test]
     fn a_check_asks_about_paths_on_the_machine_of_its_working_folder() {
-        let (work, worktree) = (at_host("pc", "/w"), at_host("pc", "/w/api"));
+        let (work, worktree) = (at_host("host", "/w"), at_host("host", "/w/api"));
         let check = PathCheck::new(
             ToolKind::Read,
             &[PathBuf::from("/w/api/a.rs")],

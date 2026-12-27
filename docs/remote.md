@@ -1,8 +1,8 @@
 # Another computer's agents
 
 A *host* is a computer that runs agents, git and file reads for a Partitur on another computer,
-the *laptop*. The code and the agents' logins are on the host, and so is the work of the linters
-and tests the agents run. The projects, the sessions and their transcripts stay on the laptop.
+the *client*. The code and the agents' logins are on the host, and so is the work of the linters
+and tests the agents run. The projects, the sessions and their transcripts stay on the client.
 
 The host runs Linux. The window can use a host from Linux, macOS and Windows; from macOS and
 Windows this has not been tried yet.
@@ -28,7 +28,7 @@ Windows this has not been tried yet.
    partitur pair
    ```
 
-4. On the laptop, open the settings (`Ctrl ,`, on macOS `⌘,`), pick `Hosts` and `+ Add a host`.
+4. On the client, open the settings (`Ctrl ,`, on macOS `⌘,`), pick `Hosts` and `+ Add a host`.
    Enter a name for the host, its address and the code, and press `Pair and add`.
 5. In the tree, click `open project folder`, pick the host and then the folder with the code.
 
@@ -38,7 +38,7 @@ From there a session is started and used like one on this computer.
 
 The name of the host stands beside the name of its project in the tree. The agents, their
 backends and the default backend are the host's, from the `config.toml` there. The other settings
-are the laptop's and the project's.
+are the client's and the project's.
 
 **Connecting.** Partitur connects a host when it starts, if an open project is on it, when you add
 the host and when you press `Connect`. After a lost connection it does not connect again by itself.
@@ -50,19 +50,19 @@ sessions. Starting or prompting an agent, answering it, reviews and everything g
 wait. A project whose host is no longer in the settings says `not set up` and stays readable in the
 same way. Deleting a session then leaves its worktree and branch on the host.
 
-**When the connection is lost,** the agents that ran for the laptop end, and a turn that was running
+**When the connection is lost,** the agents that ran for the client end, and a turn that was running
 fails. Connect again and send the next prompt: a new agent goes on with the session. What the old
 one had already written to the host's disk is still there.
 
-**Opening files.** A file that is clicked in a transcript is on the host, so the laptop needs a
+**Opening files.** A file that is clicked in a transcript is on the host, so the client needs a
 command that can open it there. Set it as `File opener` of the host in the settings, for example
-`code --remote ssh-remote+pc -g {path}:{line}`. A `file_opener` of the project or repository wins
-over it. The laptop's own file opener is never used for a host's file. Links open on the laptop.
+`code --remote ssh-remote+host -g {path}:{line}`. A `file_opener` of the project or repository wins
+over it. The client's own file opener is never used for a host's file. Links open on the client.
 
 **Attaching files.** Pictures (PNG, JPEG, GIF and WebP) are sent with the prompt. Any other file is
 refused, since the agent could not read it: copy it to the host and name its path in the prompt.
 
-**Quitting** Partitur on the laptop ends its agents on the host. While one is working, Partitur asks
+**Quitting** Partitur on the client ends its agents on the host. While one is working, Partitur asks
 first; a turn that is cut off this way shows as [interrupted](sessions.md#interrupted-sessions) at
 the next start. On macOS, `⌘Q` may quit without asking.
 
@@ -108,8 +108,8 @@ as a rented server, behind a VPN and let `serve` listen on the VPN's address, or
 own address in the firewall.
 
 At most 16 computers can be on their way to a connection at the same time, 4 of them from the same
-address. So one stranger cannot keep your laptop out, but one with many addresses can, for as long
-as they go on. Laptops that are connected already notice nothing.
+address. So one stranger cannot keep your client out, but one with many addresses can, for as long
+as they go on. Clients that are connected already notice nothing.
 
 ## Pairing
 
@@ -121,17 +121,17 @@ partitur pair
 ```
 
 This prints a code such as `7K2QF-9XH4M-…`. It works once and for 10 minutes, and five wrong
-guesses end it. A new `partitur pair` replaces the code before. The code is typed on the laptop and
+guesses end it. A new `partitur pair` replaces the code before. The code is typed on the client and
 never sent: both computers only prove to each other that they know it. From then on each knows the
 other by its certificate, and no code is needed again.
 
-**Whoever is paired can do what you can do on the host.** The laptop starts agents there under your
+**Whoever is paired can do what you can do on the host.** The client starts agents there under your
 user, and agents run commands. Pair only computers you trust like your own account, and give the
 code to nobody.
 
 ```sh
 partitur paired           # the names of the paired computers, one per line
-partitur unpair laptop    # removes the one called laptop
+partitur unpair client    # removes the one called client
 ```
 
 A computer that is removed loses its connection within a few seconds, and its agents end. `paired`
@@ -145,10 +145,10 @@ Everything is in Partitur's data folder: on Linux `~/.local/share/partitur`, on 
 | File | What it is |
 | --- | --- |
 | `serve/identity.json` | the host's certificate and private key |
-| `serve/laptops/<fingerprint>.json` | one paired computer: its name and certificate |
+| `serve/clients/<fingerprint>.json` | one paired computer: its name and certificate |
 | `serve/code.json` | the code that is valid now |
-| `remote/identity.json` | the laptop's certificate and private key |
-| `remote/hosts.json` | on the laptop: the certificate of each host it was paired with |
+| `remote/identity.json` | the client's certificate and private key |
+| `remote/hosts.json` | on the client: the certificate of each host it was paired with |
 
 On Linux and macOS only your user can read them. **Whoever copies an `identity.json` can pose as
 that computer**, so leave these files out of anything you share, and be careful with backups.
@@ -160,10 +160,10 @@ still removes any other computer, and names the damaged file too.
 
 **The host's:** stop `partitur serve` first (the service with `systemctl --user stop
 partitur-serve`), since it goes on with the old key for as long as it runs. Then delete
-`serve/identity.json`, start `serve` again and pair every laptop again, with `Pair again` in the
-host's row of the settings. Until a laptop is paired again, it still trusts the old key.
+`serve/identity.json`, start `serve` again and pair every client again, with `Pair again` in the
+host's row of the settings. Until a client is paired again, it still trusts the old key.
 
-**A laptop's**, or the whole laptop: run `partitur unpair` on the host. That ends the connection and
+**A client's**, or the whole client computer: run `partitur unpair` on the host. That ends the connection and
 the agents, but not everything that was done before: whoever had the key could run commands as your
 user, so a program they left behind goes on, and may have read the host's key or paired another
 computer. If you cannot rule that out, treat your account on the host as broken into:
@@ -173,4 +173,4 @@ computer. If you cannot rule that out, treat your account on the host as broken 
 3. Change the logins and keys that the account could read, the agents' among them.
 4. Start `serve` again and pair the computers you trust.
 
-If you still have the laptop, delete its `remote/identity.json` before you pair it again.
+If you still have the client computer, delete its `remote/identity.json` before you pair it again.
