@@ -65,6 +65,11 @@ exclude_globs = [
 #   would survive. Proven by file_uri_path_drops_the_slash_before_a_drive on the Windows lane.
 # - `KnownLaptops::root_hint_subjects -> Vec::leak(Vec::new())`: equivalent. It returns the empty
 #   slice already.
+# - `take_lock -> Ok(Default::default())` in partitur's `awake.rs`: the body that says no logind
+#   is there, compiled only off Linux; the Linux run cannot build it, so its mutant survives. The
+#   Linux `take_lock` in `awake/logind.rs` is mutated and tested against a fake logind.
+# - `<impl Drop for Bus>::drop -> ()` in partitur's `awake/tests.rs`: test support that kills the
+#   private `dbus-daemon` of a test; a daemon left running changes no test's result.
 exclude_re = [
   'agent\.rs:.*replace AgentProfile::process_env -> Vec<\(String, String\)> with vec!\[\]$',
   'fake-google\.rs:.*replace gemini_auth_methods -> Vec<AuthMethod> with vec!\[\]$',
@@ -94,5 +99,7 @@ exclude_re = [
   'notify/src/macos\.rs:.*replace send -> ',
   'route/tools\.rs:.*replace <impl ToolReply for AlreadyAnswered>::send with \(\)',
   'core/src/link_target\.rs:.*(replace drive_path -> |in drive_path$)',
+  'partitur/src/awake\.rs:.*replace take_lock -> Result<Lock, SleepLockError> with Ok\(Default::default\(\)\)$',
+  'partitur/src/awake/tests\.rs:.*replace <impl Drop for Bus>::drop with \(\)$',
   'remote/src/verify\.rs:.*replace <impl ClientCertVerifier for KnownLaptops>::root_hint_subjects -> .* with Vec::leak\(Vec::new\(\)\)$',
 ]
