@@ -47,7 +47,8 @@ the host and when you press `Connect`. After a lost connection it does not conne
 and its sessions are dimmed. A click on the state shows the reason and `Connect`, which also stand
 where the prompt box would be. You can still read the transcripts, and archive and delete the
 sessions. Starting or prompting an agent, answering it, reviews and everything git reads have to
-wait. Deleting a session then leaves its worktree and branch on the host.
+wait. A project whose host is no longer in the settings says `not set up` and stays readable in the
+same way. Deleting a session then leaves its worktree and branch on the host.
 
 **When the connection is lost,** the agents that ran for the laptop end, and a turn that was running
 fails. Connect again and send the next prompt: a new agent goes on with the session. What the old
@@ -73,9 +74,9 @@ both. A running `serve` stays on the old version after an update until it is sta
 
 `partitur serve` and the commands for pairing are in Partitur for Linux; on macOS and Windows only
 development builds have them. The service `partitur-serve` runs this command, and no package starts
-it for you. Its messages are in `journalctl --user -u partitur-serve`. A service does not see what
-your shell sets up, such as a changed `PATH`: a backend whose command is not found there needs the
-full path in the host's `config.toml`. To run it by hand:
+it for you. Its messages are in `journalctl --user -u partitur-serve`. The service asks your login
+shell for its environment, so agents find the commands your terminal finds; after a change of the
+shell's files, restart the service. To run it by hand:
 
 ```sh
 partitur serve
