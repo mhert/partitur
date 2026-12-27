@@ -1,5 +1,7 @@
 //! The system text of a session: what [`SessionSetup::instructions`] holds, which the backend
-//! hands the agent on every open, so that it survives compaction.
+//! hands the agent by the channel that agent has for it. A system prompt and a file the agent
+//! reads carry it on every open, so that it survives compaction; an agent with neither gets it
+//! once, ahead of the first prompt of a session it creates.
 //!
 //! It is made of up to three blocks, joined by line breaks:
 //!

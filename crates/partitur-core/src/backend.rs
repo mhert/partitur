@@ -668,7 +668,7 @@ pub enum BackendError {
 }
 
 /// What a session is opened with: the tools it is offered and its system text, which the
-/// backend hands its agent on every open.
+/// backend hands its agent by the channel that agent has for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSetup {
     /// The tools the session is offered.
