@@ -63,16 +63,17 @@
 
 Every application-wide setting can be changed in the settings dialog: click the gear at the
 top left of the toolbar or press `Ctrl ,` (`⌘,` on macOS). Its sections are General (the
-worktree path, the link opener, the file opener and the check for updates), Backends and
-Notifications. Changes apply as you make them and only valid values are written to the file;
-sessions that are already running keep the backend and settings they started with. The file
-stays editable by hand, with comments and formatting kept when the dialog writes to it, and
-the dialog reads it again each time it opens. If the file is broken, the dialog shows why; see
-[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener`,
-`command_check_model` or `notify`, and a `default` that is missing or names no backend of the
-file, can be corrected in the dialog. Anything else, such as a syntax error, an unknown key, a
-value of the wrong type or an `update_check` or `thinking` value that is not one of the allowed
-ones, has to be corrected in the file by hand; the dialog's Reload then reads it again.
+worktree path, the link opener, the file opener and the check for updates), Backends, Hosts
+(the [other computers](#hosts) whose agents you use) and Notifications. Changes apply as you
+make them and only valid values are written to the file; sessions that are already running
+keep the backend and settings they started with. The file stays editable by hand, with
+comments and formatting kept when the dialog writes to it, and the dialog reads it again each
+time it opens. If the file is broken, the dialog shows why; see [Command line](#command-line).
+An invalid `worktree_path`, `link_opener`, `file_opener`, `command_check_model` or `notify`,
+and a `default` that is missing or names no backend of the file, can be corrected in the
+dialog. Anything else, such as a syntax error, an unknown key, a value of the wrong type or an
+`update_check` or `thinking` value that is not one of the allowed ones, has to be corrected in
+the file by hand; the dialog's Reload then reads it again.
 
 The file names the agent backends and the one new sessions run on. Each session can be
 moved to another backend from the picker next to Model and Effort.
@@ -151,7 +152,22 @@ file_opener = "code --remote ssh-remote+pc -g {path}:{line}"
 - `address` is required: a name or an IP address, with a port or without one, which is then 7411.
   An IPv6 address with a port is in brackets, as in `[fd00::7]:7411`.
 - `file_opener` is optional. It is the command *this* computer opens a file of that host with,
-  written like the [global one](#settings).
+  written like the [global one](#settings). A `file_opener` of the project or repository wins over
+  it, and the global one is never used for a host's file. Without any of them the file is not
+  opened, and the error bar says where to set one.
+
+The `Hosts` page of the settings dialog writes these entries:
+
+- `+ Add a host` takes a name, an address and the code that `partitur pair` prints on the host.
+  `Pair and add` pairs the two computers, writes the entry and connects.
+- A row shows the host's name and address and whether it is `connected`, `connecting…` or
+  `not connected`, with the reason and `Connect`. Unfolded, it changes the address, which the next
+  connection uses, and the file opener.
+- `Pair again` takes a new code, for a host whose certificate changed.
+- `Remove` asks once more, then deletes the entry and forgets the pairing. A host that projects are
+  on is not removed; the row names them.
+
+An entry written by hand names a host, but only a code pairs with it: use `Pair again` in its row.
 
 On the host itself, the table `serve` says where `partitur serve` listens:
 
@@ -561,7 +577,9 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
 - A value without a program, a `{name}` other than `{path}` and `{line}`, and a `{` that is
   never closed are errors.
 - It is resolved like `link_opener`: repository, then project, then `config.toml`, read when
-  Partitur started or the project was first opened.
+  Partitur started or the project was first opened. For a project on a [host](#hosts) the host's
+  own `file_opener` takes the place of the one at the top of `config.toml`, and of the system's
+  default handler.
 
 `allowed_commands` lists command patterns that an [orchestrator](orchestration.md)
 may run without being judged: a command matching one counts as not writing inside the

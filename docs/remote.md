@@ -1,27 +1,91 @@
 # Another computer's agents
 
-**Work in progress.** The window cannot use another computer yet. What is here already is the other
-side: a computer that offers its agents, and the pairing that decides who may use them. The
-commands on this page are in Partitur for Linux; on macOS and Windows only development builds have
-them.
-
 A *host* is a computer that runs agents, git and file reads for a Partitur on another computer,
-the *laptop*. The code and the agents' logins are on the host. The projects, the sessions and
-their transcripts stay on the laptop.
+the *laptop*. The code and the agents' logins are on the host, and so is the work of the linters
+and tests the agents run. The projects, the sessions and their transcripts stay on the laptop.
+
+The host runs Linux. The window can use a host from Linux, macOS and Windows; from macOS and
+Windows this has not been tried yet.
+
+## The short way
+
+1. Install Partitur on both computers, in the same version. On the host, log in to the agents and
+   check out the code as you would to work there.
+2. On the host, start the service of the Arch and Debian packages, and let it run while you are not
+   logged in:
+
+   ```sh
+   systemctl --user enable --now partitur-serve
+   sudo loginctl enable-linger "$USER"
+   ```
+
+   With the AppImage, run it as `./partitur-<version>-x86_64.AppImage serve` in a terminal
+   instead, and use its name for `partitur` below. If the host has a firewall, let UDP port 7411
+   through.
+3. On the host, get a code:
+
+   ```sh
+   partitur pair
+   ```
+
+4. On the laptop, open the settings (`Ctrl ,`, on macOS `⌘,`), pick `Hosts` and `+ Add a host`.
+   Enter a name for the host, its address and the code, and press `Pair and add`.
+5. In the tree, click `open project folder`, pick the host and then the folder with the code.
+
+From there a session is started and used like one on this computer.
+
+## Working on a host
+
+The name of the host stands beside the name of its project in the tree. The agents, their
+backends and the default backend are the host's, from the `config.toml` there. The other settings
+are the laptop's and the project's.
+
+**Connecting.** Partitur connects a host when it starts, if an open project is on it, when you add
+the host and when you press `Connect`. After a lost connection it does not connect again by itself.
+
+**While a host is not connected,** its project says `not connected` or `connecting…` in the tree,
+and its sessions are dimmed. A click on the state shows the reason and `Connect`, which also stand
+where the prompt box would be. You can still read the transcripts, and archive and delete the
+sessions. Starting or prompting an agent, answering it, reviews and everything git reads have to
+wait. Deleting a session then leaves its worktree and branch on the host.
+
+**When the connection is lost,** the agents that ran for the laptop end, and a turn that was running
+fails. Connect again and send the next prompt: a new agent goes on with the session. What the old
+one had already written to the host's disk is still there.
+
+**Opening files.** A file that is clicked in a transcript is on the host, so the laptop needs a
+command that can open it there. Set it as `File opener` of the host in the settings, for example
+`code --remote ssh-remote+pc -g {path}:{line}`. A `file_opener` of the project or repository wins
+over it. The laptop's own file opener is never used for a host's file. Links open on the laptop.
+
+**Attaching files.** Pictures (PNG, JPEG, GIF and WebP) are sent with the prompt. Any other file is
+refused, since the agent could not read it: copy it to the host and name its path in the prompt.
+
+**Quitting** Partitur on the laptop ends its agents on the host. While one is working, Partitur asks
+first; a turn that is cut off this way shows as [interrupted](sessions.md#interrupted-sessions) at
+the next start. On macOS, `⌘Q` may quit without asking.
 
 ## Running a host
 
-Partitur is installed on both computers, in the same version: two different versions refuse each
-other and name both. On the host run
+Both computers need the same version of Partitur: two different versions refuse each other and name
+both. A running `serve` stays on the old version after an update until it is started again, with
+`systemctl --user restart partitur-serve`. That ends the agents that run there.
+
+`partitur serve` and the commands for pairing are in Partitur for Linux; on macOS and Windows only
+development builds have them. The service `partitur-serve` runs this command, and no package starts
+it for you. Its messages are in `journalctl --user -u partitur-serve`. A service does not see what
+your shell sets up, such as a changed `PATH`: a backend whose command is not found there needs the
+full path in the host's `config.toml`. To run it by hand:
 
 ```sh
 partitur serve
 ```
 
-It opens no window and runs until Ctrl-C or SIGTERM, or until its terminal is closed. The agents
-are those of the host's own `config.toml` ([configuration](configuration.md)), which is read anew
-for each connection. While that file is broken, the built-in agent takes their place, and `serve`
-does not start without `--listen`. It may run beside a window of Partitur, but only once per user.
+It opens no window and runs until Ctrl-C or SIGTERM, or until its terminal is closed. The
+agents are those of the host's own `config.toml` ([configuration](configuration.md)), which is read
+anew for each connection. While that file is broken, the built-in agent takes their place, and
+`serve` does not start without `--listen`. It may run beside a window of Partitur, but only once
+per user, so not beside the service.
 
 `serve` listens on UDP port 7411 on every IPv4 address of the computer. `listen` in the table
 `serve` of its `config.toml` names another IP address and port
@@ -39,9 +103,6 @@ own address in the firewall.
 At most 16 computers can be on their way to a connection at the same time, 4 of them from the same
 address. So one stranger cannot keep your laptop out, but one with many addresses can, for as long
 as they go on. Laptops that are connected already notice nothing.
-
-When the connection is lost, the agents that ran for that laptop end. The next connection starts
-new ones.
 
 ## Pairing
 
@@ -80,6 +141,7 @@ Everything is in Partitur's data folder: on Linux `~/.local/share/partitur`, on 
 | `serve/laptops/<fingerprint>.json` | one paired computer: its name and certificate |
 | `serve/code.json` | the code that is valid now |
 | `remote/identity.json` | the laptop's certificate and private key |
+| `remote/hosts.json` | on the laptop: the certificate of each host it was paired with |
 
 On Linux and macOS only your user can read them. **Whoever copies an `identity.json` can pose as
 that computer**, so leave these files out of anything you share, and be careful with backups.
@@ -89,9 +151,10 @@ still removes any other computer, and names the damaged file too.
 
 ## When a key got into other hands
 
-**The host's:** stop `partitur serve` first, since it goes on with the old key for as long as it
-runs. Then delete `serve/identity.json`, start `serve` again and pair every laptop again. Until a
-laptop is paired again, it still trusts the old key.
+**The host's:** stop `partitur serve` first (the service with `systemctl --user stop
+partitur-serve`), since it goes on with the old key for as long as it runs. Then delete
+`serve/identity.json`, start `serve` again and pair every laptop again, with `Pair again` in the
+host's row of the settings. Until a laptop is paired again, it still trusts the old key.
 
 **A laptop's**, or the whole laptop: run `partitur unpair` on the host. That ends the connection and
 the agents, but not everything that was done before: whoever had the key could run commands as your

@@ -9,6 +9,12 @@ with a dim `scanning…`, and picking the same folder again meanwhile changes no
 already known, by any spelling of its path, is rescanned and reopened with its sessions. A
 folder that cannot be opened leaves the tree and the error bar says why.
 
+With a [host](remote.md) in the settings, `open project folder` first asks for the machine. `This
+computer` opens the folder dialog. A host opens a sheet that connects it and lists its folders:
+click your way through them or type a path, and press `Open`. The host's name then stands beside
+the project's. What differs in the sessions of such a project is said below where it does;
+[Working on a host](remote.md#working-on-a-host) has it in one place.
+
 ## Starting a session
 
 `+ new session` in the tree, or `N` on the Projects tab, opens the new-session sheet for a
@@ -338,7 +344,8 @@ once it has copied. Your prompts and tool calls have no copy button.
   an image shows a small picture of it beside its name once it is decoded, which never holds
   up the window; until then, and for any other file, the chip shows only the name.
 - PNG, JPEG, GIF and WebP files go to the agent inline as images; any other file goes as a
-  link the agent reads itself.
+  link the agent reads itself. The agent of a session on a [host](remote.md) could not read such a
+  file, so it is refused there: `<file> is on this computer; copy it to <host> and name its path`.
 - A sent prompt shows a preview of each image and the names of its other files. An image
   shows its name while its preview loads, which never holds up the window, and when it has
   none. A click on a preview opens the full picture over the window, scaled down to fit and
@@ -531,6 +538,10 @@ be created shows `failed`, and its transcript says why. Like an interrupted sess
 you: it sorts first among its siblings, marks every session above it with `child asks you`,
 so a folded parent still shows it, and the status line counts it, with its dot, as
 `N failed`. The mark stays until the session's next turn.
+
+A turn on a [host](remote.md) fails this way when the connection to the host is lost. `Connect`
+stands in the place of the prompt box; once the host is connected, the next prompt goes on with
+the session.
 
 ## Background work
 
@@ -932,6 +943,9 @@ project session has one when the project folder is itself a repository:
   and files you attached to a prompt do not count. It comes from the transcript, so it is
   still there after a restart.
 
+For a session on a [host](remote.md) all of this is read there, so while the host is not connected
+the instruction files and git cannot be read. `~` is the home folder on the host.
+
 Git is read in the background whenever the Env tab opens, and again each time a turn of the
 shown session ends (also when its agent crashed) or the shown session is restored while the tab
 is open. Partitur only reports a branch change or files
@@ -1015,6 +1029,9 @@ sheet asks for confirmation first, and only on confirmation does anything change
   the fresh reading and the removal.
 - A removal that fails or keeps something is reported in the error bar. The session is
   deleted regardless.
+- While the [host](remote.md) of a session is not connected, its block says `<host> is not
+  connected` and has no boxes: the session can be deleted, but its worktree and branch stay on
+  the host.
 - Deleting removes Partitur's records of the sessions and their transcripts, so the Session,
   Spec and Env tabs have nothing left to show: they are disabled and the Projects tab opens.
   The agent's own session data, such as Claude Code's files under its config folder, is left

@@ -48,6 +48,9 @@ Copilot, opencode, Gemini CLI and Antigravity CLI are supported.
   sessions.
 - **Bring your Claude Code sessions.** `partitur import --claude` puts the sessions you ran in
   Claude Code into the tree, in their projects, ready to resume.
+- **Let another computer do the work.** Pair Partitur with a Linux computer in your network, and
+  the agents of a project run there, with their linters and tests, while the sessions stay on
+  yours. See [Another computer's agents](docs/remote.md).
 - **Desktop notifications** when a session needs you, with a click that opens it.
 - **Update notice** when a newer release is out, with a link to its page.
 - **Safe by default.** Partitur denies the orchestrator's edit, delete, move and execute
@@ -213,6 +216,7 @@ on stderr (default `partitur=info`).
   widgets and drawings, reviews, notifications, archiving, deleting and importing from
   Claude Code.
 - [Orchestration](docs/orchestration.md): how an orchestrator splits, steers and collects work.
+- [Another computer's agents](docs/remote.md): pairing with a host, working on it and running one.
 - [Workflow reporting](docs/workflows.md): the flow rail, the Spec tab and the gates of a
   superpowers session, and BMAD workflows and runs.
 - [Windows code signing](docs/code-signing.md): what is signed, and how to check a signature.
