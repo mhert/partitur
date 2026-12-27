@@ -312,8 +312,8 @@ jobs:
           # suite named in .cargo/mutants.toml, which the test lane executes.
           cargo llvm-cov -p partitur-core -p partitur-store -p partitur-git -p partitur-backend-acp \
             -p partitur-mcp -p partitur-notify -p partitur-update -p partitur-widgets -p partitur-process \
-            -p partitur-widget-host -p partitur-workflow -p partitur-remote -p partitur --all-features \
-            --lcov --output-path lcov.info
+            -p partitur-widget-host -p partitur-workflow -p partitur-remote -p partitur-config \
+            -p partitur --all-features --lcov --output-path lcov.info
 
           # The lines this branch added, as "<path>:<line>", read off the plus side of every hunk
           # header. `-U0` is what makes those the changed lines rather than three lines of
