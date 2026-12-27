@@ -23,11 +23,11 @@ use partitur_core::testing::{Call, MemoryGit, MemoryStore, RecordingBackend, sin
 use partitur_core::{
     AgentUpdate, App, BackendEvent, BackendId, BackendInfo, BackendSessionId, ChildOutcome,
     ChildState, ChildWait, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId,
-    Decision, Entry, GateDecision, GlobalSettings, OrchestratorTool, PermissionId, PermissionKind,
-    PermissionOption, PermissionOptionId, PlannedTask, Prepared, PromptContent, ProposalId,
-    ProposedChild, RESUME_PROMPT, RepositoryId, Scope, SentAttachment, SessionId, Status,
-    StopReason, SuperpowersV7Event, TitleProposal, ToolCallId, ToolContent, ToolKind, ToolStatus,
-    TranscriptRecord, TurnOrigin,
+    Decision, Entry, Folder, GateDecision, GlobalSettings, OrchestratorTool, PermissionId,
+    PermissionKind, PermissionOption, PermissionOptionId, PlannedTask, Prepared, PromptContent,
+    ProposalId, ProposedChild, RESUME_PROMPT, RepositoryId, Scope, SentAttachment, SessionId,
+    Status, StopReason, SuperpowersV7Event, TitleProposal, ToolCallId, ToolContent, ToolKind,
+    ToolStatus, TranscriptRecord, TurnOrigin,
 };
 use tempfile::TempDir;
 
@@ -42,8 +42,9 @@ use crate::paste::{Image, Pasted};
 use crate::prose::{COPIED, COPY};
 use crate::status_pills::{CHILD_ASKS_YOU, shown_status};
 use crate::test_support::{
-    backend_id, composer_of, deliver, deliver_tool, feed, orchestrated, settle_files, shown,
-    shown_composer, state_after_interrupted_turn, state_on_removed_backend, temp_dir, two_backends,
+    backend_id, composer_of, deliver, deliver_tool, feed, orchestrated, session_on_host,
+    settle_files, shown, shown_composer, state_after_interrupted_turn, state_on_removed_backend,
+    temp_dir, two_backends,
 };
 
 /// A state whose current session was created by the backend with a model and an effort
@@ -6015,4 +6016,60 @@ fn paths_stay_text_when_the_files_port_cannot_tell() {
     paths_checked(&mut fixture.state, &session, checks, None);
 
     assert!(answer_links(&fixture, 0).is_empty());
+}
+
+/// What refuses the file `name` for a session on `pc`.
+fn not_on_pc(name: &str) -> String {
+    format!("{name} is on this computer; copy it to pc and name its path")
+}
+
+#[test]
+fn a_file_a_host_cannot_read_is_refused_and_the_others_stay() {
+    let (mut on, id) = session_on_host(Folder::MainCheckout);
+    let state = &mut on.state;
+    let _composer = shown_composer(state);
+    let files = || vec![PathBuf::from("/tmp/a.txt"), PathBuf::from("/tmp/b.png")];
+
+    drop_file(state, "/tmp/a.txt");
+    assert_eq!(state.error, Some(not_on_pc("a.txt")));
+    drop_file(state, "/tmp/b.png");
+    assert_eq!(composer_of(state).attachments, files()[1..]);
+
+    state.error = None;
+    apply(
+        state,
+        [session(SessionMessage::Attached(id.clone(), files()))],
+    );
+    assert_eq!(state.error, Some(not_on_pc("a.txt")));
+    assert_eq!(composer_of(state).attachments.len(), 2);
+
+    state.error = None;
+    let pasted = paste::Pasted::Files(files());
+    apply(state, [session(SessionMessage::Pasted(id, pasted))]);
+    assert_eq!(state.error, Some(not_on_pc("a.txt")));
+    assert_eq!(composer_of(state).attachments.len(), 3);
+    assert!(!composer_of(state).attachments.contains(&files()[0]));
+}
+
+#[test]
+fn a_file_that_is_a_picture_by_name_alone_is_refused_at_sending() {
+    let (mut on, _) = session_on_host(Folder::MainCheckout);
+    let dir = temp_dir();
+    let fake = dir.path().join("x.png");
+    std::fs::write(&fake, "a text by the name of a picture").unwrap();
+    on.store.set_attachment_root(dir.path());
+    let state = &mut on.state;
+    shown_composer(state).prompt = text_editor::Content::with_text("look");
+    drop_file(state, fake.to_str().unwrap());
+    assert_eq!(state.error, None);
+    let calls = on.backend.calls();
+
+    let prepared = first_message(update(state, session(SessionMessage::Submit)));
+    apply(state, [prepared]);
+
+    assert_eq!(state.error, Some(not_on_pc("x.png")));
+    assert_eq!(on.backend.calls(), calls);
+    assert_eq!(composer_of(state).prompt.text(), "look");
+    assert_eq!(composer_of(state).attachments, [fake]);
+    assert!(!composer_of(state).sending);
 }

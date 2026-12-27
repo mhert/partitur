@@ -318,7 +318,8 @@ fn sync_draft(state: &mut State, session: &SessionId) {
 
 /// Attaches the file `path`, dropped on the window, to the composer of the `current` session
 /// and shows the Session tab, so its chip is seen. Without a current session, for an archived
-/// one and while its prompt is being prepared, the drop does nothing.
+/// one and while its prompt is being prepared, the drop does nothing. A file the session's host
+/// could not read is refused in the error bar.
 fn dropped(state: &mut State, current: Option<SessionId>, path: PathBuf) {
     let Some(id) = current else {
         return;
@@ -331,7 +332,7 @@ fn dropped(state: &mut State, current: Option<SessionId>, path: PathBuf) {
     if archived || composer.sending {
         return;
     }
-    composer.attachments.push(path);
+    attach(state, &id, vec![path]);
     state.tab = app::Tab::Session;
 }
 
@@ -679,7 +680,7 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
             return prepared(state, &id, &text, &files, dir, result);
         }
         SessionMessage::Stop => return stop(state),
-        SessionMessage::Attached(id, files) => attached(session, &id, files),
+        SessionMessage::Attached(id, files) => attach(state, &id, files),
         SessionMessage::Pasted(id, pasted) => return pasted_into(state, &id, pasted),
         SessionMessage::PastedText(id, text) => window_text(session, &id, text),
         SessionMessage::PasteSaved(id, saved) => return image_saved(state, &id, saved),
@@ -1249,8 +1250,8 @@ fn on_current_session(
 }
 
 /// Puts what the clipboard held when the user pasted into `id` into that session's composer:
-/// files as attachments, text into the prompt, and an image, once it is saved in the
-/// background, as an attachment. A session deleted meanwhile has no composer, and the paste is
+/// files as attachments (see [`attach`]), text into the prompt, and an image, once it is saved in
+/// the background, as an attachment. A session deleted meanwhile has no composer, and the paste is
 /// dropped.
 fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task<Message> {
     // Only an image is saved, with the attachments of the session it was pasted into.
@@ -1265,7 +1266,7 @@ fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task
     };
     composer.reading = composer.reading.saturating_sub(1);
     match pasted {
-        paste::Pasted::Files(files) => composer.attachments.extend(files),
+        paste::Pasted::Files(files) => attach(state, id, files),
         paste::Pasted::Text(text) => paste_text(composer, text),
         paste::Pasted::Image(image) => {
             let dir = match dir {
@@ -1290,11 +1291,18 @@ fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task
     Task::none()
 }
 
-/// Attaches `files`, picked in the file dialog opened in `id`, to that session's composer,
-/// unless the session is gone.
-fn attached(session: &mut SessionState, id: &SessionId, files: Vec<PathBuf>) {
-    if let Some(composer) = session.composers.get_mut(id) {
-        composer.attachments.extend(files);
+/// Attaches `files` to the composer of the session `id`, unless the session is gone. For a session
+/// on a host those it could not read there (see [`App::check_attachment`]) are left out, and the
+/// error bar says so.
+fn attach(state: &mut State, id: &SessionId, files: Vec<PathBuf>) {
+    let Some(composer) = state.session.composers.get_mut(id) else {
+        return;
+    };
+    for file in files {
+        let taken = state.app.check_attachment(id, &file);
+        if app::report(&mut state.error, taken).is_some() {
+            composer.attachments.push(file);
+        }
     }
 }
 
