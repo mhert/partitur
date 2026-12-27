@@ -276,17 +276,48 @@ fn open_opens_the_typed_folder() {
     let mut ui = simulator(app_view(&on.state));
     ui.click(Id::new(FIELD)).unwrap();
     let _ = ui.tap_key(Named::Enter);
+    let submit = [Message::Open(OpenMessage::Submit)];
+    assert_eq!(ui.into_messages().collect::<Vec<_>>(), submit);
     let open = [Message::Open(OpenMessage::Open)];
-    assert_eq!(ui.into_messages().collect::<Vec<_>>(), open);
     assert_eq!(click(&on, "open-folder-open"), open);
 
-    send(&mut on, OpenMessage::Open);
+    on.settle();
+    send(&mut on, OpenMessage::Submit);
 
     assert!(on.state.open.is_none());
     on.settle();
     let tree = on.state.app.tree();
     assert_eq!(tree.projects[0].name, "shop");
     assert_eq!(tree.projects[0].root, at_host("pc", "/home/pc/work/shop"));
+}
+
+#[test]
+fn enter_goes_into_the_only_folder_that_matches() {
+    let mut on = listing();
+    type_in(&mut on, "~/wo");
+
+    send(&mut on, OpenMessage::Submit);
+    on.settle();
+
+    assert_eq!(typed(&on), "~/work/");
+    assert!(shows(&on, "shop"));
+
+    // Two folders match, or none: the field is taken as it is.
+    for text in ["~/work/o", "~/work/x"] {
+        let mut on = listing();
+        type_in(&mut on, text);
+        on.settle();
+        send(&mut on, OpenMessage::Submit);
+        assert!(on.state.open.is_none(), "{text}");
+    }
+    // Nothing is typed after the last slash, so the folder itself is meant.
+    let mut on = listing();
+    on.files.add_folder(at_host("pc", "/home/pc/music/live"));
+    type_in(&mut on, "~/music/");
+    on.settle();
+    assert!(shows(&on, "live"));
+    send(&mut on, OpenMessage::Submit);
+    assert!(on.state.open.is_none());
 }
 
 #[test]

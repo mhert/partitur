@@ -8,8 +8,9 @@
 //! field names.
 //!
 //! *Open* and Enter open the folder the whole field names, on the host, and close the sheet. When
-//! it is none, the error bar says so, as for a folder of this computer. Escape, *Cancel* and a
-//! click beside the sheet close it.
+//! it is none, the error bar says so, as for a folder of this computer. While a single folder is
+//! left in the list and the field does not name it whole, Enter goes into that one instead. Escape,
+//! *Cancel* and a click beside the sheet close it.
 //!
 //! Opening the sheet connects its host. Until that is done, and once the connection is lost, the
 //! sheet says so instead of listing folders, with the reason and *Connect*.
@@ -25,7 +26,7 @@ use iced::widget::{Column, Id, Space, button, column, container, row, scrollable
 use iced::widget::{operation, text_input};
 use iced::{Alignment, Element, Length, Task};
 use partitur_core::{
-    App, FilesAnswer, FilesAnswers, FilesQuery, HostId, HostState, Machine, MachinePath,
+    App, FilesAnswer, FilesAnswers, FilesQuery, HostId, HostState, Machine, MachinePath, Subfolder,
     Subfolders, typed_folder,
 };
 
@@ -81,6 +82,9 @@ pub enum OpenMessage {
     Enter(MachinePath),
     /// The user asked to connect the host.
     Connect,
+    /// The user pressed Enter: the only folder that is left in the list is entered, unless the
+    /// field names it whole; else the folder the field names is opened.
+    Submit,
     /// The user asked to open the folder the field names.
     Open,
     /// The user closed the sheet.
@@ -139,6 +143,13 @@ pub(crate) fn update(state: &mut State, message: OpenMessage) -> Task<Message> {
         }
         OpenMessage::Connect => {
             state.app.connect_host(&sheet.host);
+        }
+        OpenMessage::Submit => {
+            let next = match sheet.only_match(&state.app) {
+                Some(folder) => OpenMessage::Enter(folder),
+                None => OpenMessage::Open,
+            };
+            return update(state, next);
         }
         OpenMessage::Open => {
             if !matches!(
@@ -199,7 +210,7 @@ pub(crate) fn listed(state: &mut State, folder: &MachinePath, answers: FilesAnsw
 /// sheet. Every other key does nothing, since the window under the sheet takes no keys.
 pub(crate) fn press(state: &mut State, key: BareKey) -> Task<Message> {
     let message = match key {
-        BareKey::Enter => OpenMessage::Open,
+        BareKey::Enter => OpenMessage::Submit,
         BareKey::Escape => OpenMessage::Close,
         BareKey::Tab
         | BareKey::BackTab
@@ -288,6 +299,27 @@ impl OpenSheet {
         typed_folder(&parts(&self.typed).0, &machine, app.home_on(&machine))
     }
 
+    /// The folders of `listing` whose names hold what is typed after the last slash.
+    fn matching<'a>(&self, listing: &'a Subfolders) -> impl Iterator<Item = &'a Subfolder> {
+        let wanted = parts(&self.typed).1.to_lowercase();
+        listing.folders.iter().filter(move |each| {
+            let name = each.path.file_name();
+            name.is_some_and(|name| name.to_string_lossy().to_lowercase().contains(&wanted))
+        })
+    }
+
+    /// The one folder the list shows for what is typed after the last slash; `None` when nothing
+    /// is, when that is its whole name, and when there may be others.
+    fn only_match(&self, app: &App) -> Option<MachinePath> {
+        let typed = parts(&self.typed).1;
+        let listing = self.listing.as_ref().filter(|_| self.lists(app))?;
+        let listing = listing.as_ref().ok().filter(|listing| !listing.more)?;
+        let mut matching = self.matching(listing);
+        let only = matching.next().filter(|_| matching.next().is_none())?;
+        let whole = only.path.file_name().is_some_and(|name| name == typed);
+        (!typed.is_empty() && !whole).then(|| only.path.clone())
+    }
+
     /// Whether the folder the field names is the one that was asked about last.
     fn lists(&self, app: &App) -> bool {
         self.asked.is_some() && self.asked == self.folder(app)
@@ -305,7 +337,7 @@ pub(crate) fn view<'a>(
     let field = text_input("~/", &sheet.typed)
         .id(Id::new(FIELD))
         .on_input(|typed| Message::Open(OpenMessage::Input(typed)))
-        .on_submit(Message::Open(OpenMessage::Open))
+        .on_submit(Message::Open(OpenMessage::Submit))
         .padding(PICKER_PADDING)
         .size(theme::SMALL)
         .font(theme::MONO)
@@ -415,20 +447,15 @@ fn folders<'a>(app: &App, sheet: &OpenSheet) -> Element<'a, Message> {
             return rows.push(container(error).padding([4, 10]).boxed()).boxed();
         }
     };
-    let wanted = parts(&sheet.typed).1.to_lowercase();
     let mut shown = 0_usize;
-    for each in &listing.folders {
-        let Some(name) = each.path.file_name().map(|name| name.to_string_lossy()) else {
-            continue;
-        };
-        if name.to_lowercase().contains(&wanted) {
-            let id = shown.to_string();
-            rows = rows.push(entry(on_one_line(&name), each.git, &id, each.path.clone()));
-            shown = shown.saturating_add(1);
-        }
+    for each in sheet.matching(listing) {
+        let name = each.path.file_name().unwrap_or_default().to_string_lossy();
+        let id = shown.to_string();
+        rows = rows.push(entry(on_one_line(&name), each.git, &id, each.path.clone()));
+        shown = shown.saturating_add(1);
     }
     if shown == 0 {
-        let none = if wanted.is_empty() {
+        let none = if parts(&sheet.typed).1.is_empty() {
             "there are no folders in it"
         } else {
             "no folder has that in its name"
