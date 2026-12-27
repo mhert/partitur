@@ -3,7 +3,9 @@
 //! [`chrome`] turns the [`Platform`] into
 //! the [`Chrome`], the facts the rest of the interface asks: whether the system's decorations
 //! stay, whether the toolbar draws its own window buttons and whether dragging it moves the
-//! window. [`window_settings`] builds the window's settings from that chrome.
+//! window. [`window_settings`] builds the window's settings from that chrome. The system's request
+//! to close the window does not close it: it asks as the toolbar's button does (see
+//! [`quit_sheet`](crate::quit_sheet)).
 //!
 //! Without the system's decorations the window is moved, resized, minimized, maximized and
 //! closed through [`WindowAction`]s. [`resize_edges`] lays a frame of thin strips over the
@@ -86,6 +88,7 @@ pub(crate) fn window_settings(chrome: Chrome) -> window::Settings {
         size: Size::new(1200.0, 800.0),
         min_size: Some(Size::new(720.0, 480.0)),
         decorations: chrome.decorations,
+        exit_on_close_request: false,
         platform_specific: platform_specific(chrome),
         icon: window_icon(),
         ..window::Settings::default()
@@ -303,6 +306,7 @@ mod tests {
     fn the_window_settings_follow_the_chrome() {
         let other = chrome(Platform::Other);
         assert!(!window_settings(other).decorations);
+        assert!(!window_settings(other).exit_on_close_request);
         assert!(window_settings(chrome(Platform::MacOs)).decorations);
         assert_eq!(
             window_settings(other).min_size,

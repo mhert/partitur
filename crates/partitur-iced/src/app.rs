@@ -47,6 +47,7 @@ use crate::lookups::{self, Lookups};
 use crate::new_session_sheet::{self, AwaitedSession, NewSessionMessage};
 use crate::open_sheet::{self, OpenMessage, OpenSheet};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
+use crate::quit_sheet::{self, QuitMessage};
 use crate::review_view::{self, ReviewMessage, ReviewState};
 use crate::session_view::{self, SessionMessage, SessionState, question};
 use crate::settings_sheet::{self, SettingsMessage, SettingsUi};
@@ -226,6 +227,8 @@ pub enum Message {
     FrameDrawn,
     /// The user asked something of the window the system draws no decorations for.
     Window(WindowAction),
+    /// The user answered whether to quit.
+    Quit(QuitMessage),
     /// The left mouse button went down on the title bar outside its buttons; the first move
     /// that follows starts moving the window.
     BarPressed,
@@ -294,6 +297,8 @@ pub struct State {
     pub(crate) awaited: Option<AwaitedSession>,
     /// The sheet that opens a folder on a host, while it is open over the window.
     pub(crate) open: Option<OpenSheet>,
+    /// Whether the sheet that asks before quitting is open, over whatever else is.
+    pub(crate) quitting: bool,
     /// The viewer, while it is open over the window.
     pub(crate) viewer: Option<Viewer>,
     /// The current time in seconds since the Unix epoch, as of the start or the last tick.
@@ -369,6 +374,7 @@ pub fn boot(
         confirm: None,
         awaited: None,
         open: None,
+        quitting: false,
         viewer: None,
         now: unix_seconds(),
         process_env: ProcessEnv::ready(Vec::new()),
@@ -450,6 +456,7 @@ impl Follows {
             | Message::Tick
             | Message::FrameDrawn
             | Message::Window(_)
+            | Message::Quit(_)
             | Message::BarPressed
             | Message::BarMoved
             | Message::BarReleased
@@ -775,7 +782,8 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         // A sheet covers the window and keeps the user's attention: no shortcut reaches
         // the page under it.
         Message::SelectTab(_) | Message::Jump(JumpMessage::Open)
-            if state.confirm.is_some()
+            if state.quitting
+                || state.confirm.is_some()
                 || state.viewer.is_some()
                 || new_session_sheet::is_open(state)
                 || state.app.settings().is_some() =>
@@ -851,8 +859,13 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::FrameDrawn => iced::exit(),
         Message::Window(action) => {
             state.bar_pressed = false;
-            window_task(action)
+            if action == WindowAction::Close {
+                quit_sheet::close(state)
+            } else {
+                window_task(action)
+            }
         }
+        Message::Quit(message) => quit_sheet::update(state, message),
         Message::BarPressed => {
             state.bar_pressed = true;
             Task::none()
@@ -898,12 +911,9 @@ fn system_theme(state: &mut State, mode: Mode) -> Task<Message> {
     Task::none()
 }
 
-/// The task that does what `action` asks of the window: closing it ends the application,
-/// every other action is done to the latest window, which is the only one.
+/// The task that does what `action` asks of the latest window, which is the only one. Closing it
+/// is up to the [`quit_sheet`].
 fn window_task(action: WindowAction) -> Task<Message> {
-    if action == WindowAction::Close {
-        return iced::exit();
-    }
     window::latest().and_then(move |id| match action {
         WindowAction::Drag => window::drag(id),
         WindowAction::ToggleMaximize => window::toggle_maximize(id),
@@ -943,17 +953,16 @@ fn unix_seconds() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Hands the bare `key` to whoever answers to it now: the viewer, the new-session sheet, the
-/// confirmation sheet or the search panel while it is open, then the title field of the
-/// Projects tab while it is open (Enter commits it, Escape cancels it and every other key is
-/// ignored), else the tabs (Tab cycles them forward and Shift+Tab back, skipping the disabled
-/// ones), the Session tab
-/// (Enter approves the gate the session waits at, or else a proposed split; Escape cancels
-/// the open question and the digits 1 to 6 pick its options), the Spec tab
-/// (Enter approves only the gate), the Review tab (Enter approves only the review; Enter and
-/// Escape close its open menu), Escape on every tab but Projects when nothing above took it
-/// (it stops the current session's running turn), G (on
-/// every tab: the Spec tab of the oldest waiting gate) and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
+/// Hands the bare `key` to whoever answers to it now: the sheet that asks before quitting, the
+/// viewer, the new-session sheet, the confirmation sheet or the search panel while it is open, then
+/// the title field of the Projects tab while it is open (Enter commits it, Escape cancels it and
+/// every other key is ignored), else the tabs (Tab cycles them forward and Shift+Tab back, skipping
+/// the disabled ones), the Session tab (Enter approves the gate the session waits at, or else a
+/// proposed split; Escape cancels the open question and the digits 1 to 6 pick its options), the
+/// Spec tab (Enter approves only the gate), the Review tab (Enter approves only the review; Enter
+/// and Escape close its open menu), Escape on every tab but Projects when nothing above took it (it
+/// stops the current session's running turn), G (on every tab: the Spec tab of the oldest waiting
+/// gate) and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
 fn press(state: &mut State, key: BareKey) -> Task<Message> {
     if key == BareKey::Escape {
         return press_escape(state, true);
@@ -965,7 +974,8 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
 /// holds (a text field other than the prompt box did not take it) and no picker's menu is
 /// open.
 fn press_escape(state: &mut State, may_stop: bool) -> Task<Message> {
-    let taken = state.viewer.is_some()
+    let taken = state.quitting
+        || state.viewer.is_some()
         || new_session_sheet::is_open(state)
         || state.confirm.is_some()
         || state.open.is_some()
@@ -986,6 +996,9 @@ fn press_escape(state: &mut State, may_stop: bool) -> Task<Message> {
 
 /// Hands every bare key on as [`press`] describes, Escape only to what is open.
 fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
+    if state.quitting {
+        return quit_sheet::press(state, key);
+    }
     if state.viewer.is_some() {
         return viewer::press(state, key);
     }
@@ -1161,10 +1174,11 @@ fn overlaid(state: &State) -> Element<'_, Message> {
     }
 }
 
-/// Whether the viewer, the new-session sheet, the confirmation sheet, the open sheet or the search
-/// panel is open.
+/// Whether the sheet that asks before quitting, the viewer, the new-session sheet, the confirmation
+/// sheet, the open sheet or the search panel is open.
 fn modal_open(state: &State) -> bool {
-    state.viewer.is_some()
+    state.quitting
+        || state.viewer.is_some()
         || new_session_sheet::is_open(state)
         || state.confirm.is_some()
         || state.open.is_some()
@@ -1172,14 +1186,17 @@ fn modal_open(state: &State) -> bool {
         || state.app.settings().is_some()
 }
 
-/// `page` with the viewer, the new-session sheet, the confirmation sheet, the open sheet or the
-/// search panel over it while it is open, the first of them that is open; `tree` gives what the
-/// search panel lists, and is asked only while it is open.
+/// `page` with the sheet that asks before quitting, the viewer, the new-session sheet, the
+/// confirmation sheet, the open sheet or the search panel over it while it is open, the first of
+/// them that is open; `tree` gives what the search panel lists, and is asked only while it is open.
 fn covered<'a, 't>(
     state: &'a State,
     page: Element<'a, Message>,
     tree: impl FnOnce() -> &'t TreeModel,
 ) -> Element<'a, Message> {
+    if state.quitting {
+        return quit_sheet::view(page, &state.app.running_on_hosts());
+    }
     if let Some(viewer) = &state.viewer {
         return viewer::view(page, viewer, &state.widgets);
     }
@@ -1235,6 +1252,7 @@ pub fn subscription(state: &State) -> Subscription<Message> {
         event::listen_with(rescaled),
         event::listen_with(focus_message),
         event::listen_with(dropped),
+        close_requests(),
         system::theme_changes().map(Message::SystemTheme),
         time::every(TICK).map(|_| Message::Tick),
     ];
@@ -1291,6 +1309,21 @@ fn rescaled(event: Event, _status: event::Status, _window: window::Id) -> Option
         Event::Window(window::Event::Rescaled(scale)) => Some(Message::Rescaled(scale)),
         _ => None,
     }
+}
+
+/// The system's requests to close the window, each taken as a press of the toolbar's button.
+pub(crate) fn close_requests() -> Subscription<Message> {
+    event::listen_with(close_requested)
+}
+
+/// What closes the window, if `event` is the system's request to.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "`event::listen_with` hands the event over by value"
+)]
+fn close_requested(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    matches!(event, Event::Window(window::Event::CloseRequested))
+        .then_some(Message::Window(WindowAction::Close))
 }
 
 /// The file dropped on the window, if `event` reports one; iced reports each file of a drop
@@ -4171,6 +4204,14 @@ mod tests {
         let id = window::Id::unique();
         let path = PathBuf::from("/tmp/a.png");
 
+        let close = Event::Window(window::Event::CloseRequested);
+        assert_eq!(
+            close_requested(close.clone(), status, id),
+            Some(Message::Window(WindowAction::Close))
+        );
+        assert_eq!(dropped(close, status, id), None);
+        let hovered = Event::Window(window::Event::FileHovered(path.clone()));
+        assert_eq!(close_requested(hovered, status, id), None);
         assert_eq!(
             dropped(
                 Event::Window(window::Event::FileDropped(path.clone())),

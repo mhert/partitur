@@ -546,7 +546,7 @@ fn what_goes<'a>(archived: bool, tokens: &Tokens) -> Element<'a, Message> {
 }
 
 /// The line height of the text in the box that tells what the action means.
-fn box_line_height() -> text::LineHeight {
+pub(crate) fn box_line_height() -> text::LineHeight {
     text::LineHeight::Absolute(BOX_LINE_HEIGHT.into())
 }
 

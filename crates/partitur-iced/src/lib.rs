@@ -38,6 +38,7 @@ mod prepare;
 mod previews;
 pub(crate) mod projects_view;
 mod prose;
+pub(crate) mod quit_sheet;
 pub(crate) mod review_view;
 pub(crate) mod selectable;
 pub(crate) mod session_view;
@@ -325,10 +326,12 @@ fn frame_listener(run: Run) -> Option<Subscription<Message>> {
 struct Shell(Option<app::State>, Run);
 
 impl Shell {
+    /// Without an interface the only messages are the first frame and the request to close the
+    /// window, and either ends the application.
     fn update(&mut self, message: Message) -> Task<Message> {
         self.0
             .as_mut()
-            .map_or_else(Task::none, |state| app::update(state, message))
+            .map_or_else(iced::exit, |state| app::update(state, message))
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -344,7 +347,7 @@ impl Shell {
         let app = self
             .0
             .as_ref()
-            .map_or_else(Subscription::none, app::subscription);
+            .map_or_else(app::close_requests, app::subscription);
         Subscription::batch(std::iter::once(app).chain(frame_listener(self.1)))
     }
 }

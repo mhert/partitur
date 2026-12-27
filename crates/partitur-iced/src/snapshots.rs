@@ -1881,6 +1881,18 @@ fn away_screens() {
     render(state, "delete-host-away");
 }
 
+/// Renders the question before quitting while a session on a host is in a turn (`quit`).
+fn quit_screen() {
+    let (mut on, _) = session_on_host(Folder::Worktree);
+    on.state.app.submit_prompt("Go on").unwrap();
+    on.settle();
+    let _task = update(
+        &mut on.state,
+        Message::Window(crate::chrome::WindowAction::Close),
+    );
+    render(&mut on.state, "quit");
+}
+
 /// Renders the tree of a window without projects while it offers the machines to open a folder on
 /// (`open-machines`), and the sheet that lists the folders of a host (`open-on-host`).
 fn open_screens() {
@@ -2453,6 +2465,7 @@ fn every_screen() {
     settings_screens();
     host_screens();
     away_screens();
+    quit_screen();
     open_screens();
 
     let mut review = review_open();

@@ -13,8 +13,9 @@ use tempfile::TempDir;
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
     fixture_global, fixture_on, from_card, lose_pc, model, on_pc, pc_config, project_dir, prompts,
-    proposal_settings, proposed, remote_app, remote_app_with, remote_project, repository, saved,
-    select, send, store_with, stored_session, two_children, waiting_on_the_card,
+    proposal_settings, proposed, read_request, remote_app, remote_app_with, remote_project,
+    repository, saved, select, send, status, store_with, stored_session, two_children,
+    waiting_on_the_card,
 };
 use crate::app::tests::load_request;
 use crate::app::{App, AppError, Approval, ChildChoice, Cleanup, Prepared};
@@ -1328,4 +1329,37 @@ fn a_prompt_to_a_host_carries_pictures_alone() {
     answer_files(&mut fixture);
     assert_eq!(prompts(&fixture.backend, &there).len(), 1);
     assert_eq!(prompts(&fixture.backend, &here).len(), 1);
+}
+
+#[test]
+fn the_sessions_that_run_on_a_connected_host_are_counted() {
+    let (mut fixture, remote) = remote_app();
+    let (_dir, local) = local_project(&mut fixture);
+    let pc = host("pc");
+    let running = |app: &App| app.running_on_hosts();
+    let prompted = |fixture: &mut Fixture, project: &ProjectId| {
+        let session = attached_session(fixture, project, Scope::Project);
+        let app = &mut fixture.app;
+        app.submit_prepared(&session, "Go on", Vec::new()).unwrap();
+        answer_files(fixture);
+        session
+    };
+    let _idle = attached_session(&mut fixture, &remote, Scope::Project);
+    let _here = prompted(&mut fixture, &local);
+    assert_eq!(running(&fixture.app), []);
+
+    let _in_a_turn = prompted(&mut fixture, &remote);
+    assert_eq!(running(&fixture.app), [(pc.clone(), 1)]);
+
+    let asking = prompted(&mut fixture, &remote);
+    send(&mut fixture, &asking, read_request());
+    assert_eq!(status(&fixture.app, &asking), Status::WaitingForYou);
+    assert_eq!(running(&fixture.app), [(pc.clone(), 2)]);
+
+    let working = attached_session(&mut fixture, &remote, Scope::Project);
+    fixture.app.set_background(&working, 1);
+    assert_eq!(running(&fixture.app), [(pc, 3)]);
+
+    lose_pc(&mut fixture.app);
+    assert_eq!(running(&fixture.app), []);
 }

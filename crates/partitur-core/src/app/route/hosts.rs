@@ -140,6 +140,27 @@ impl App {
         self.settings.backends(self.sessions.machine_of(project))
     }
 
+    /// How many sessions an end of the connection to each connected host would stop: those in a
+    /// turn, waiting for an answer to a permission request among them, and those whose agent works
+    /// in the background. A host without any is left out.
+    #[must_use]
+    pub fn running_on_hosts(&self) -> Vec<(HostId, usize)> {
+        let connected = |view: &HostView| matches!(view.state, HostState::Connected { .. });
+        let hosts = self.host_states.all().into_iter().filter(connected);
+        hosts
+            .map(|HostView { host, .. }| {
+                let machine = Machine::Host(host.clone());
+                let sessions = self.sessions.all().iter().map(|session| &session.id);
+                let running = sessions
+                    .filter(|id| *self.machine_of(id) == machine)
+                    .filter(|id| self.in_turn(id).unwrap_or(false) || self.background_of(id) > 0)
+                    .count();
+                (host, running)
+            })
+            .filter(|(_, running)| *running > 0)
+            .collect()
+    }
+
     /// The home folder on `machine`; `None` while it is not connected, and where there is none.
     #[must_use]
     pub fn home_on(&self, machine: &Machine) -> Option<&MachinePath> {
