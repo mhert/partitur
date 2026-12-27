@@ -55,7 +55,8 @@ use partitur_store::StatePaths;
 
 use crate::compose::{chain, load_config, usable_config};
 use crate::machine::{self, MachineError, MachineSetup};
-use crate::pairings::{HostFiles, PairingsError};
+use crate::pairings::HostFiles;
+use crate::told::Told;
 
 /// Where the program listens unless it is told another address: on every IPv4 address of this
 /// computer.
@@ -186,7 +187,7 @@ impl Pairings {
             }
         };
         self.access.set_laptops(laptops);
-        if let Some(error) = troubles.laptops.news(unread.as_ref()) {
+        if let Some(error) = troubles.laptops.news(unread.as_ref().map(|error| chain(error))) {
             tracing::error!(%error, "a paired laptop cannot be read, so no new one is let in");
         }
         let (offer, unread) = match self.files.offer() {
@@ -194,7 +195,7 @@ impl Pairings {
             Err(error) => (None, Some(error)),
         };
         self.access.set_offer(offer);
-        if let Some(error) = troubles.code.news(unread.as_ref()) {
+        if let Some(error) = troubles.code.news(unread.as_ref().map(|error| chain(error))) {
             tracing::error!(%error, "the offered code cannot be read, so none is valid");
         }
     }
@@ -213,22 +214,6 @@ impl PairingRecords for Pairings {
         let laptop = self.files.remember(name, certificate);
         self.access.learn(laptop.map_err(RecordsError::new)?);
         Ok(())
-    }
-}
-
-/// The error that was told last, for as long as it lasts.
-#[derive(Debug, Default)]
-struct Told(Option<String>);
-
-impl Told {
-    /// `error` with its causes, unless it was there the last time too.
-    fn news(&mut self, error: Option<&PairingsError>) -> Option<String> {
-        let error = error.map(|error| chain(error));
-        if error == self.0 {
-            return None;
-        }
-        self.0.clone_from(&error);
-        error
     }
 }
 
@@ -365,7 +350,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::pairings::Damage;
 
     const LIMIT: Duration = Duration::from_secs(10);
 
@@ -545,28 +529,6 @@ mod tests {
         fs::write(pairings.files.folder().join("code.json"), "{").unwrap();
         let error = pairings.code_spent(&newer).unwrap_err();
         assert!(chain(&error).starts_with("the pairings cannot be read or kept: "));
-    }
-
-    #[test]
-    fn an_error_is_news_until_it_was_told() {
-        let damaged = |name: &str| PairingsError::Damaged {
-            path: name.into(),
-            error: Damage::Unreadable,
-        };
-        let mut told = Told::default();
-
-        assert_eq!(told.news(None), None);
-        let news = told.news(Some(&damaged("one")));
-        assert_eq!(
-            news.as_deref(),
-            Some("one is damaged: it is not what Partitur writes there")
-        );
-        assert_eq!(told.news(Some(&damaged("one"))), None);
-        assert!(told.news(Some(&damaged("two"))).is_some());
-        assert!(told.news(Some(&damaged("one"))).is_some());
-        // Once it was gone, it is news again.
-        assert_eq!(told.news(None), None);
-        assert!(told.news(Some(&damaged("one"))).is_some());
     }
 
     #[test]

@@ -83,6 +83,7 @@
 //!   whole process tree when the session stops. The backend list keeps showing the configured
 //!   command.
 
+mod awake;
 mod cli;
 mod clock;
 mod compose;
@@ -96,6 +97,7 @@ mod serve;
 mod shell_env;
 #[cfg(test)]
 mod test_support;
+mod told;
 mod widget_engine;
 
 use std::env;

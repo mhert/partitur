@@ -43,6 +43,10 @@ tokio = { workspace = true, features = ["macros", "rt", "signal"] }
 # The channel the widget engine reports on.
 futures = { workspace = true, features = ["std"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Asks systemd-logind not to sleep while a laptop is connected to `partitur serve`.
+zbus = { version = "6", default-features = false, features = ["default-rt"] }
+
 [target.'cfg(windows)'.dependencies]
 win32job = "2.1.0"
 
@@ -54,6 +58,10 @@ partitur-core = { workspace = true, features = ["testing"] }
 # Tells whether an agent of `partitur serve` still runs.
 partitur-process = { workspace = true, features = ["testing"] }
 futures = { workspace = true, features = ["std", "executor"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The fake logind on a private bus that the sleep lock's tests talk to.
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 [package.metadata.deb]
 name = "partitur"
