@@ -11,10 +11,10 @@
 //! the start. It takes the adapter bundle of the release
 //! ([`bundled_adapter`](super::bundled_adapter)), which the default adapter command prefers
 //! over `PATH` and `npx` when Claude Code is installed. Every backend is then given Partitur's
-//! instructions folder in the data folder (`StatePaths::instructions_dir`), from whose
-//! per-role `partitur.instructions.md` files agents such as GitHub Copilot CLI read Partitur's
-//! tool instructions. On Windows every adapter is started through the binary's own
-//! `--job-run` launcher ([`launcher`]). Both are applied in the pipeline, as its [`Launch`]
+//! instructions folder in the data folder (`StatePaths::instructions_dir`), below which each
+//! connection's `partitur.instructions.md` holds its session's text, for agents such as GitHub
+//! Copilot CLI that read it from there. On Windows every adapter is started through the binary's
+//! own `--job-run` launcher ([`launcher`]). Both are applied in the pipeline, as its [`Launch`]
 //! says.
 
 use std::collections::HashMap;
@@ -69,7 +69,7 @@ pub fn launcher(windows: bool, current_exe: Option<PathBuf>) -> Option<PathBuf> 
 pub struct Launch {
     /// The launcher every adapter runs under (see [`launcher`]).
     pub launcher: Option<PathBuf>,
-    /// The folder Partitur's tool instructions are written to (`StatePaths::instructions_dir`).
+    /// The folder below which each session's text is written (`StatePaths::instructions_dir`).
     pub instructions: Option<PathBuf>,
 }
 

@@ -102,8 +102,8 @@ impl StatePaths {
             .join(format!("{session}{DRAFT_SUFFIX}"))
     }
 
-    /// The folder Partitur's tool instructions are written to, for agents that read them from
-    /// a folder.
+    /// The folder below which each session's text is written, for agents that read it from a
+    /// folder.
     pub fn instructions_dir(&self) -> PathBuf {
         self.data_dir.join(INSTRUCTIONS_DIR)
     }
