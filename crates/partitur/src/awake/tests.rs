@@ -9,11 +9,13 @@ use std::io::{BufRead, BufReader, PipeReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use tempfile::TempDir;
+use tracing::Dispatch;
+use tracing::subscriber::NoSubscriber;
 use zbus::connection::Builder;
 use zbus::{Connection, block_on};
 
@@ -186,8 +188,14 @@ fn ended(mut reader: PipeReader, within: Duration) -> bool {
 /// What the log says when no lock can be had.
 const WARNING: &str = "the computer may go to sleep while a client is connected";
 
+/// A second subscriber beside the one of [`logged`], alive to the end. While `tracing` knows one
+/// alone, a log line another thread reaches first is switched off for all when that thread has no
+/// subscriber, and [`logged`] misses it.
+static SECOND: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::new()));
+
 /// What `run` logs on this thread.
 fn logged(run: impl FnOnce()) -> String {
+    LazyLock::force(&SECOND);
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&buffer);
     let subscriber = tracing_subscriber::fmt()

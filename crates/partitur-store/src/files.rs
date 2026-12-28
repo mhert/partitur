@@ -468,9 +468,12 @@ mod tests {
             fs::read(one.join("1-shot.png")).unwrap()
         );
         for refused in [&folder, &large, &text] {
-            let answer = in_two(refused);
-            assert!(matches!(answer, Err(FilesError::Image(_))), "{answer:?}");
-            assert_eq!(answer, in_one(refused));
+            // On Windows the path of a picture on a host is written with other separators.
+            let told = |answer| match answer {
+                Err(FilesError::Image(told)) => told.replace('\\', "/"),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(told(in_two(refused)), told(in_one(refused)));
         }
     }
 
