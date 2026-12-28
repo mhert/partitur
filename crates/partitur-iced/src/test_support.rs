@@ -433,15 +433,16 @@ fn orchestrated_with_settings(
     settings: GlobalSettings,
 ) -> Orchestrated {
     let dir = temp_dir();
+    let root = dir.path().join("shop-app");
     for name in ["api", "web"] {
-        std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
+        std::fs::create_dir_all(root.join(name).join(".git")).unwrap();
     }
     let backend = RecordingBackend::new();
     let store = MemoryStore::new();
     let (backends, default) = backends;
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());
     let git = MemoryGit::new();
-    let child_folder = partitur_process::canonical(dir.path().join("api")).unwrap();
+    let child_folder = partitur_process::canonical(root.join("api")).unwrap();
     git.set_head(&child_folder, START);
     let app = App::load(
         Box::new(backend.clone()),
@@ -458,7 +459,7 @@ fn orchestrated_with_settings(
     let mut state = booted(app);
     let search = MemorySearch::new();
     state.search = Box::new(search.clone());
-    let project = partitur_core::testing::open_project(&mut state.app, &files, dir.path()).unwrap();
+    let project = partitur_core::testing::open_project(&mut state.app, &files, &root).unwrap();
     let orchestrator = state.app.new_session(project, Scope::Project).unwrap();
     attach(&mut state, &backend, &orchestrator, "b-orchestrator");
     if let Some(prompt) = prompt {
