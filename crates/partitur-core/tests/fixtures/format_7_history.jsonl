@@ -1,0 +1,7 @@
+{"CommandChecked":{"id":3,"outcome":{"Judged":{"verdict":"Writes","reason":"git commit records a commit in api"}}}}
+{"CommandChecked":{"id":3,"outcome":{"Judged":{"verdict":"NoWrites","reason":"gh pr view only reads"}}}}
+{"CommandChecked":{"id":3,"outcome":{"Judged":{"verdict":"Unsure","reason":"no reason given"}}}}
+{"CommandChecked":{"id":3,"outcome":"TimedOut"}}
+{"CommandChecked":{"id":3,"outcome":"Unreadable"}}
+{"CommandChecked":{"id":3,"outcome":"Failed"}}
+{"CommandChecked":{"id":3,"outcome":"NotSent"}}

@@ -17,6 +17,10 @@
 //! children) and the free folders. A command that could break out of the checker's prompt is asked
 //! of the user without a check.
 //!
+//! What a check came to is recorded in the orchestrator's transcript before its request is
+//! decided, an unavailable checker as a failed check. A command the allowlist passed, or one no
+//! model judges, has no such record.
+//!
 //! A verdict that the command writes rejects the request and tells the user why in the
 //! orchestrator's transcript. A verdict that it does not write decides it as any request of the
 //! orchestrator: allowed with auto-allow, else asked. An unsure verdict, and a check that came
@@ -89,6 +93,7 @@ impl App {
             Err(error) => {
                 let told = self.checkers.unusable(session, error);
                 self.perform_checkers(told)?;
+                self.record_check(session, permission, &CheckOutcome::Failed)?;
                 return self.ask_of_user(session, permission, call, options);
             }
         };
@@ -227,11 +232,9 @@ impl App {
         for session in sessions {
             self.close_checker(&session);
             for permission in self.permissions.checking_of(&session) {
-                if let Some((call, options)) = self.permissions.checked(&session, permission) {
-                    let asked = self.ask_of_user(&session, permission, call, options);
-                    // The first error is kept, and the other requests are asked all the same.
-                    outcome = outcome.and(asked);
-                }
+                let asked = self.command_checked(&session, permission, &CheckOutcome::Failed);
+                // The first error is kept, and the other requests are asked all the same.
+                outcome = outcome.and(asked);
             }
         }
         outcome
@@ -322,7 +325,25 @@ impl App {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Decides `orchestrator`'s request `permission` on `outcome`, as [the module](self)
+    /// Keeps the `outcome` of the check of `session`'s request `permission` in its transcript.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session is gone.
+    fn record_check(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        outcome: &CheckOutcome,
+    ) -> Result<(), AppError> {
+        let checked = TranscriptRecord::CommandChecked {
+            id: permission,
+            outcome: outcome.clone(),
+        };
+        self.apply_update(session, &checked)
+    }
+
+    /// Records the `outcome` and decides `orchestrator`'s request `permission` on it, as [the module](self)
     /// describes; a request that no longer waits for one changes nothing.
     ///
     /// # Errors
@@ -337,6 +358,7 @@ impl App {
         let Some((call, options)) = self.permissions.checked(orchestrator, permission) else {
             return Ok(());
         };
+        self.record_check(orchestrator, permission, outcome)?;
         match outcome {
             CheckOutcome::Judged {
                 verdict: CommandVerdict::Writes,

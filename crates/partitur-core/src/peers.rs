@@ -323,6 +323,7 @@ mod tests {
         ChildOutcome, ChildState, Decision, PermissionKind, PermissionOption, ProposedChild,
         SentAttachment, StopReason, TitleProposal, ToolKind, ToolStatus, TurnOrigin,
     };
+    use crate::command_check::CheckOutcome;
     use crate::drawing::KeptImage;
     use crate::ids::{PermissionId, PermissionOptionId, ProposalId, ToolCallId};
     use crate::ids::{ProjectId, QuestionId, RepositoryId};
@@ -488,7 +489,22 @@ mod tests {
                 kind: PermissionKind::AllowOnce,
             }],
             answer,
+            check: None,
         }
+    }
+
+    #[test]
+    fn a_checked_permission_renders_as_one_without_a_check() {
+        let checked = |outcome: Option<CheckOutcome>| {
+            let mut entry = permission(None);
+            if let Entry::Permission { check, .. } = &mut entry {
+                *check = outcome;
+            }
+            text(&entry)
+        };
+
+        assert_eq!(checked(Some(CheckOutcome::TimedOut)), checked(None));
+        assert_eq!(checked(None), "permission: Edit x · open");
     }
 
     fn text(entry: &Entry) -> String {

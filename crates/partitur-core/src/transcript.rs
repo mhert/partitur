@@ -10,6 +10,7 @@ use crate::backend::{
     WidgetSlot,
 };
 use crate::child_settings::ProposedSettings;
+use crate::command_check::CheckOutcome;
 use crate::drawing::{Drawing, KeptImage, ShownMark, ToShow};
 use crate::ids::{
     PermissionId, PermissionOptionId, ProposalId, QuestionId, RepositoryId, ReviewId, SessionId,
@@ -75,6 +76,8 @@ pub enum Entry {
         /// `None` while unanswered; `Some(None)` when cancelled; `Some(Some(option))` when
         /// the user picked an option.
         answer: Option<Option<PermissionOptionId>>,
+        /// What the check of its command came to, `None` when none ended.
+        check: Option<CheckOutcome>,
     },
     /// An informational message.
     Notice(String),
@@ -344,9 +347,13 @@ impl Transcript {
                 kind: *kind,
                 options: options.clone(),
                 answer: None,
+                check: None,
             }),
             TranscriptRecord::PermissionAnswered { id, option } => {
                 self.answer_permission(*id, option.clone());
+            }
+            TranscriptRecord::CommandChecked { id, outcome } => {
+                self.command_checked(*id, outcome.clone());
             }
             TranscriptRecord::Usage { used, size } => self.usage = Some((*used, *size)),
             TranscriptRecord::ConfigOptions(_)
@@ -600,6 +607,24 @@ impl Transcript {
         });
         if let Some(answer) = request {
             *answer = Some(option);
+        }
+    }
+
+    /// Keeps the `outcome` of a check on the latest unanswered permission request `id`; does
+    /// nothing when none is open. An older request can have the same id, since they start again
+    /// with each run of Partitur.
+    fn command_checked(&mut self, id: PermissionId, outcome: CheckOutcome) {
+        let request = self.entries.iter_mut().rev().find_map(|entry| match entry {
+            Entry::Permission {
+                id: existing,
+                answer: None,
+                check,
+                ..
+            } if *existing == id => Some(check),
+            _ => None,
+        });
+        if let Some(check) = request {
+            *check = Some(outcome);
         }
     }
 
@@ -1960,6 +1985,49 @@ mod tests {
             option: None,
         });
         assert_eq!(transcript.entries(), settled);
+    }
+
+    #[test]
+    fn a_checks_outcome_lands_on_the_latest_open_request_of_its_id() {
+        let checks = |transcript: &Transcript| -> Vec<Option<CheckOutcome>> {
+            transcript
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Permission { check, .. } => Some(check.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let checked = |id: u64, outcome: CheckOutcome| TranscriptRecord::CommandChecked {
+            id: PermissionId(id),
+            outcome,
+        };
+        let answered = TranscriptRecord::PermissionAnswered {
+            id: PermissionId(1),
+            option: None,
+        };
+        let mut transcript = Transcript::from_updates(&[
+            permission(1),
+            answered.clone(),
+            permission(2),
+            permission(1),
+        ]);
+
+        transcript.apply(&checked(1, CheckOutcome::TimedOut));
+        assert_eq!(
+            checks(&transcript),
+            [None, None, Some(CheckOutcome::TimedOut)]
+        );
+
+        // It stays once the request is answered, and a later one changes nothing.
+        transcript.apply(&answered);
+        transcript.apply(&checked(1, CheckOutcome::Failed));
+        transcript.apply(&checked(9, CheckOutcome::Failed));
+        assert_eq!(
+            checks(&transcript),
+            [None, None, Some(CheckOutcome::TimedOut)]
+        );
     }
 
     #[test]

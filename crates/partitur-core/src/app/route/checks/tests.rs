@@ -15,6 +15,7 @@ use crate::backend::{
     AgentUpdate, BackendEvent, PermissionKind, PermissionOption, SessionFailure, StopReason,
     ToolKind,
 };
+use crate::command_check::{CheckOutcome, CheckReason, CommandVerdict};
 use crate::files::{FilesError, FilesEvent};
 use crate::ids::{
     BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, SessionId,
@@ -22,6 +23,7 @@ use crate::ids::{
 };
 use crate::machine_path::MachinePath;
 use crate::orchestrator::command_denial_notice;
+use crate::record::TranscriptRecord;
 use crate::session::Status;
 use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::Call;
@@ -1073,4 +1075,177 @@ fn closing_the_project_asks_a_command_whose_folders_are_being_read() {
     assert!(fixture.app.standing().waits(&parent).permission);
     assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
     assert!(checkers(fixture).is_empty());
+}
+
+/// The outcome of a check judged `verdict` for `reason`.
+fn judged(verdict: CommandVerdict, reason: &str) -> CheckOutcome {
+    CheckOutcome::Judged {
+        verdict,
+        reason: CheckReason::from(reason.to_owned()),
+    }
+}
+
+/// What the check of `session`'s latest permission request came to, as its card shows it.
+fn check_shown(fixture: &Fixture, session: &SessionId) -> Option<CheckOutcome> {
+    fixture
+        .app
+        .transcript(session)
+        .unwrap()
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|entry| match entry {
+            Entry::Permission { check, .. } => Some(check.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// The names of `session`'s saved records of a check and of an answer, in order.
+fn settling_records(fixture: &Fixture, session: &SessionId) -> Vec<&'static str> {
+    use crate::store::Store as _;
+    let project = fixture.app.session(session).unwrap().project.clone();
+    fixture
+        .store
+        .load_records(project, session.clone())
+        .unwrap()
+        .iter()
+        .filter_map(|record| match record {
+            TranscriptRecord::CommandChecked { .. } => Some("checked"),
+            TranscriptRecord::PermissionAnswered { .. } => Some("answered"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn each_reply_is_kept_on_the_card_before_the_request_is_decided() {
+    for (answer, auto_allow, outcome, records) in [
+        (
+            r#"{"reason":"it builds","verdict":"writes"}"#,
+            true,
+            judged(CommandVerdict::Writes, "it builds"),
+            &["checked", "answered"][..],
+        ),
+        (
+            r#"{"reason":"it reads","verdict":"no_writes"}"#,
+            true,
+            judged(CommandVerdict::NoWrites, "it reads"),
+            &["checked", "answered"],
+        ),
+        (
+            r#"{"reason":"it reads","verdict":"no_writes"}"#,
+            false,
+            judged(CommandVerdict::NoWrites, "it reads"),
+            &["checked"],
+        ),
+        (
+            r#"{"reason":"a script","verdict":"unsure"}"#,
+            true,
+            judged(CommandVerdict::Unsure, "a script"),
+            &["checked"],
+        ),
+        (
+            "Sure! It only builds.",
+            true,
+            CheckOutcome::Unreadable,
+            &["checked"],
+        ),
+    ] {
+        let mut family = mid_turn("claude/haiku");
+        let parent = family.parent.clone();
+        let fixture = &mut family.fixture;
+        fixture
+            .app
+            .set_auto_allow(parent.clone(), auto_allow)
+            .unwrap();
+        let checker = checking(fixture, &parent, "cargo test");
+        assert_eq!(check_shown(fixture, &parent), None);
+
+        reply(fixture, &checker, answer);
+
+        assert_eq!(check_shown(fixture, &parent), Some(outcome), "{answer}");
+        assert_eq!(settling_records(fixture, &parent), records, "{answer}");
+    }
+}
+
+#[test]
+fn a_check_without_a_verdict_is_kept_with_what_became_of_it() {
+    // It took too long.
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    checking(fixture, &parent, "cargo test");
+    fixture.clock.advance(CHECK_TIMEOUT);
+    fixture.app.tick();
+    assert_eq!(check_shown(fixture, &parent), Some(CheckOutcome::TimedOut));
+
+    // Its turn failed.
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let checker = checking(fixture, &parent, "cargo test");
+    send(fixture, &checker, AgentUpdate::Failed("crashed".into()));
+    assert_eq!(check_shown(fixture, &parent), Some(CheckOutcome::Failed));
+
+    // Its checker is unavailable.
+    let mut family = mid_turn("work/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    ask(fixture, &parent, command_request("cargo test"));
+    assert_eq!(check_shown(fixture, &parent), Some(CheckOutcome::Failed));
+
+    // The command cannot be put into the prompt.
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    ask(fixture, &parent, command_request("make\rmake lint"));
+    assert_eq!(check_shown(fixture, &parent), Some(CheckOutcome::NotSent));
+
+    // Its project was closed.
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let project = family.project.clone();
+    let fixture = &mut family.fixture;
+    send(
+        fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    checking(fixture, &parent, "cargo test");
+    fixture.app.close_project(project).unwrap();
+    assert_eq!(check_shown(fixture, &parent), Some(CheckOutcome::Failed));
+}
+
+#[test]
+fn a_command_no_model_judged_keeps_no_check() {
+    // The allowlist passed it.
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    ask(fixture, &parent, command_request("git status"));
+    assert_eq!(check_shown(fixture, &parent), None);
+    assert!(settling_records(fixture, &parent).is_empty());
+
+    // The user answered it first.
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let checker = checking(fixture, &parent, "cargo test");
+    fixture
+        .app
+        .answer_permission(parent.clone(), PermissionId(1), None)
+        .unwrap();
+    reply(fixture, &checker, NO_WRITES);
+    assert_eq!(check_shown(fixture, &parent), None);
+    assert_eq!(settling_records(fixture, &parent), ["answered"]);
+
+    // No model is configured.
+    let mut family = family_global(GlobalSettings::default());
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    ask(fixture, &parent, command_request("cargo test"));
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+    assert_eq!(check_shown(fixture, &parent), None);
 }

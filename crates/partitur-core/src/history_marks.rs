@@ -85,6 +85,7 @@ impl HistoryMarks {
 fn shown(record: &TranscriptRecord) -> Shown {
     match record {
         TranscriptRecord::PermissionAnswered { .. }
+        | TranscriptRecord::CommandChecked { .. }
         | TranscriptRecord::Usage { .. }
         | TranscriptRecord::Title(_)
         | TranscriptRecord::RunningBackground(_)

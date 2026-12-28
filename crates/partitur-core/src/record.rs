@@ -1,6 +1,6 @@
 //! What a session's transcript records. [`TranscriptRecord`] holds every update an agent
 //! backend reports, under the same name, together with what only Partitur records: the
-//! user's prompts, answered permissions, orchestration and questions, and workflow progress.
+//! user's prompts, answered permissions, checked commands, orchestration and questions, and workflow progress.
 //! It is the form the store writes as JSON lines, and its JSON is the one earlier versions
 //! wrote, so histories load both ways.
 
@@ -14,6 +14,7 @@ use crate::backend::{
     TurnOrigin, WidgetSlot,
 };
 use crate::child_settings::ProposedSettings;
+use crate::command_check::CheckOutcome;
 use crate::drawing::KeptImage;
 use crate::ids::{
     ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProposalId, QuestionId,
@@ -122,6 +123,13 @@ pub enum TranscriptRecord {
         id: PermissionId,
         /// The chosen option, `None` when the request was cancelled.
         option: Option<PermissionOptionId>,
+    },
+    /// The check of the command a permission request asks to run ended.
+    CommandChecked {
+        /// The request whose command was checked.
+        id: PermissionId,
+        /// What the check came to.
+        outcome: CheckOutcome,
     },
     /// The context window usage changed.
     Usage {
@@ -451,6 +459,7 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
             only_partitur @ (TranscriptRecord::UserText(_)
             | TranscriptRecord::UserAttachments(_)
             | TranscriptRecord::PermissionAnswered { .. }
+            | TranscriptRecord::CommandChecked { .. }
             | TranscriptRecord::ChildrenProposed { .. }
             | TranscriptRecord::SettingsProposed { .. }
             | TranscriptRecord::ProposalDecided { .. }
@@ -514,6 +523,7 @@ mod tests {
             TranscriptRecord::ToolCallUpdate { .. } => "ToolCallUpdate",
             TranscriptRecord::PermissionRequested { .. } => "PermissionRequested",
             TranscriptRecord::PermissionAnswered { .. } => "PermissionAnswered",
+            TranscriptRecord::CommandChecked { .. } => "CommandChecked",
             TranscriptRecord::Usage { .. } => "Usage",
             TranscriptRecord::Title(_) => "Title",
             TranscriptRecord::RunningBackground(_) => "RunningBackground",
@@ -546,8 +556,8 @@ mod tests {
     const FORMAT_3_HISTORY: &str = include_str!("../tests/fixtures/format_3_history.jsonl");
 
     /// How many kinds [`kind`] names: every one of them is in the v0.4.0 fixture or in the
-    /// format 3, format 4 and format 5 ones.
-    const KINDS: usize = 32;
+    /// format 3, format 4, format 5 and format 7 ones.
+    const KINDS: usize = 33;
 
     /// How many of them the v0.4.0 fixture holds.
     const V0_4_0_KINDS: usize = 27;
@@ -572,17 +582,22 @@ mod tests {
     /// One history line of each kind format 5 added.
     const FORMAT_5_HISTORY: &str = include_str!("../tests/fixtures/format_5_history.jsonl");
 
+    /// One history line of each outcome of a check, the kind format 7 added.
+    const FORMAT_7_HISTORY: &str = include_str!("../tests/fixtures/format_7_history.jsonl");
+
     #[test]
-    fn format_3_history_parses() {
+    fn the_history_of_later_formats_parses() {
         assert_eq!(FORMAT_3_HISTORY.lines().count(), 4);
         assert_eq!(FORMAT_4_HISTORY.lines().count(), 2);
         assert_eq!(FORMAT_5_HISTORY.lines().count(), 1);
+        assert_eq!(FORMAT_7_HISTORY.lines().count(), 7);
         let mut kinds = std::collections::BTreeSet::new();
         for line in V0_4_0_HISTORY
             .lines()
             .chain(FORMAT_3_HISTORY.lines())
             .chain(FORMAT_4_HISTORY.lines())
             .chain(FORMAT_5_HISTORY.lines())
+            .chain(FORMAT_7_HISTORY.lines())
         {
             let record: TranscriptRecord = serde_json::from_str(line).unwrap();
             assert_eq!(serde_json::to_string(&record).unwrap(), line);
@@ -595,6 +610,7 @@ mod tests {
             .lines()
             .chain(FORMAT_4_HISTORY.lines())
             .chain(FORMAT_5_HISTORY.lines())
+            .chain(FORMAT_7_HISTORY.lines())
         {
             let record: TranscriptRecord = serde_json::from_str(line).unwrap();
             assert_eq!(AgentUpdate::try_from(record.clone()), Err(record), "{line}");
