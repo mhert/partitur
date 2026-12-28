@@ -38,8 +38,9 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Size, Theme, border};
 use partitur_core::{
-    Entry, MachinePath, PermissionKind, PermissionOption, PermissionOptionId, SentAttachment,
-    SessionViewModel, StopReason, ToolContent, ToolKind, ToolStatus,
+    CheckOutcome, CommandVerdict, Entry, MachinePath, PermissionKind, PermissionOption,
+    PermissionOptionId, SentAttachment, SessionViewModel, StopReason, ToolContent, ToolKind,
+    ToolStatus,
 };
 
 use super::shown_row::shown_row;
@@ -1018,7 +1019,9 @@ fn framed(content: Element<'_, Message>, tint: Ink) -> Element<'_, Message> {
 /// A permission request: what asks, then a button per option, or the outcome once it is
 /// settled. While it waits, the heading shows the whole title. Once settled, a title longer
 /// than [`EXCERPT_BUDGET`] shows how it begins, with a button that expands the card to the
-/// whole title on a line of its own and collapses it again; short titles get no button. While
+/// whole title on a line of its own and collapses it again; short titles get no button. What the
+/// check of its command came to stands above the buttons or the outcome, also once it is settled,
+/// and the outcome says when the checker rejected it. While
 /// its paths are being checked, its options that allow cannot be pressed. `entry` is the
 /// request; anything else draws nothing.
 fn permission<'a>(
@@ -1033,6 +1036,7 @@ fn permission<'a>(
         kind,
         options,
         answer,
+        check,
         ..
     } = entry
     else {
@@ -1070,16 +1074,23 @@ fn permission<'a>(
         ),
     };
     let heading = heading.spacing(8).align_y(Alignment::Center);
+    let check = check.as_ref();
+    let checked = check.map(|check| {
+        selectable::text(check_line(check))
+            .size(theme::SMALL)
+            .width(Length::Fill)
+            .style(style::muted)
+    });
     let outcome: Element<'a, Message> = match answer {
         None => option_buttons(options, checking, |option| {
             Message::Session(SessionMessage::AnswerPermission(id, Some(option)))
         }),
-        Some(chosen) => text(settled(options, chosen.as_ref()))
+        Some(chosen) => text(settled(options, chosen.as_ref(), check))
             .size(theme::SMALL)
             .style(style::muted)
             .boxed(),
     };
-    card(column![heading, whole, outcome].spacing(10))
+    card(column![heading, whole, checked, outcome].spacing(10))
 }
 
 /// A button per option of a permission request, each sending what `answer` makes of its
@@ -1119,16 +1130,55 @@ const CHECKING_PATHS: &str = "checking paths…";
 /// names.
 const CHECKING_COMMAND: &str = "checking command…";
 
+/// What a permission card says about the check of its command that came to `outcome`.
+fn check_line(outcome: &CheckOutcome) -> String {
+    match outcome {
+        CheckOutcome::Judged { verdict, reason } => {
+            let verdict = match verdict {
+                CommandVerdict::Writes => "writes",
+                CommandVerdict::NoWrites => "does not write",
+                CommandVerdict::Unsure => "unsure",
+            };
+            format!("checker · {verdict} · {}", reason.as_str())
+        }
+        CheckOutcome::TimedOut => "checker · no answer within 30 seconds".into(),
+        CheckOutcome::Unreadable => "checker · unreadable answer".into(),
+        CheckOutcome::Failed => "checker · failed".into(),
+        CheckOutcome::NotSent => {
+            "not checked · the command contains characters the checker is not given".into()
+        }
+    }
+}
+
 /// How a permission request was settled: `answered` and the name of the option chosen
-/// (its id when the request does not name it), or `cancelled`.
-fn settled(options: &[PermissionOption], chosen: Option<&PermissionOptionId>) -> String {
+/// (its id when the request does not name it), or `cancelled`. One whose `check` found that its
+/// command writes says that the checker rejected it, unless the user allowed it all the same.
+fn settled(
+    options: &[PermissionOption],
+    chosen: Option<&PermissionOptionId>,
+    check: Option<&CheckOutcome>,
+) -> String {
+    let option = chosen.and_then(|chosen| options.iter().find(|option| &option.id == chosen));
+    let writes = matches!(
+        check,
+        Some(CheckOutcome::Judged {
+            verdict: CommandVerdict::Writes,
+            ..
+        })
+    );
+    let allowed = option.is_some_and(|option| {
+        matches!(
+            option.kind,
+            PermissionKind::AllowOnce | PermissionKind::AllowAlways
+        )
+    });
+    if writes && !allowed {
+        return "rejected by the command checker".into();
+    }
     let Some(chosen) = chosen else {
         return "cancelled".into();
     };
-    let name = options
-        .iter()
-        .find(|option| &option.id == chosen)
-        .map_or_else(|| chosen.to_string(), |option| option.name.clone());
+    let name = option.map_or_else(|| chosen.to_string(), |option| option.name.clone());
     format!("answered · {name}")
 }
 
@@ -1660,14 +1710,14 @@ mod tests {
         }];
 
         assert_eq!(
-            settled(&options, Some(&PermissionOptionId::new("allow"))),
+            settled(&options, Some(&PermissionOptionId::new("allow")), None),
             "answered · Allow once"
         );
         assert_eq!(
-            settled(&options, Some(&PermissionOptionId::new("gone"))),
+            settled(&options, Some(&PermissionOptionId::new("gone")), None),
             "answered · gone"
         );
-        assert_eq!(settled(&options, None), "cancelled");
+        assert_eq!(settled(&options, None, None), "cancelled");
     }
 
     #[test]

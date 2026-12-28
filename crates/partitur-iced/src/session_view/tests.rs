@@ -21,13 +21,13 @@ use iced_test::runtime;
 use iced_test::runtime::user_interface::{self, UserInterface};
 use partitur_core::testing::{Call, MemoryGit, MemoryStore, RecordingBackend, single_claude};
 use partitur_core::{
-    AgentUpdate, App, BackendEvent, BackendId, BackendInfo, BackendSessionId, ChildOutcome,
-    ChildState, ChildWait, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId,
-    Decision, Entry, Folder, GateDecision, GlobalSettings, OrchestratorTool, PermissionId,
-    PermissionKind, PermissionOption, PermissionOptionId, PlannedTask, Prepared, PromptContent,
-    ProposalId, ProposedChild, RESUME_PROMPT, RepositoryId, Scope, SentAttachment, SessionId,
-    Status, StopReason, SuperpowersV7Event, TitleProposal, ToolCallId, ToolContent, ToolKind,
-    ToolStatus, TranscriptRecord, TurnOrigin,
+    AgentUpdate, App, BackendEvent, BackendId, BackendInfo, BackendSessionId, CheckOutcome,
+    CheckReason, ChildOutcome, ChildState, ChildWait, CommandVerdict, ConfigCategory, ConfigChoice,
+    ConfigId, ConfigOption, ConfigValueId, Decision, Entry, Folder, GateDecision, GlobalSettings,
+    OrchestratorTool, PermissionId, PermissionKind, PermissionOption, PermissionOptionId,
+    PlannedTask, Prepared, PromptContent, ProposalId, ProposedChild, RESUME_PROMPT, RepositoryId,
+    Scope, SentAttachment, SessionId, Status, StopReason, SuperpowersV7Event, TitleProposal,
+    ToolCallId, ToolContent, ToolKind, ToolStatus, TranscriptRecord, TurnOrigin,
 };
 use tempfile::TempDir;
 
@@ -6074,4 +6074,165 @@ fn a_file_that_is_a_picture_by_name_alone_is_refused_at_sending() {
     assert_eq!(composer_of(state).prompt.text(), "look");
     assert_eq!(composer_of(state).attachments, [fake]);
     assert!(!composer_of(state).sending);
+}
+
+/// The request to run `git commit -am wip`, which offers to allow it once and to reject it.
+fn commit_request() -> TranscriptRecord {
+    let option = |id: &str, name: &str, kind| PermissionOption {
+        id: PermissionOptionId::new(id),
+        name: name.into(),
+        kind,
+    };
+    TranscriptRecord::PermissionRequested {
+        id: PermissionId(1),
+        tool_call_id: ToolCallId::new("t-9"),
+        title: "git commit -am wip".into(),
+        kind: ToolKind::Execute,
+        options: vec![
+            option("allow", "Allow once", PermissionKind::AllowOnce),
+            option("reject", "Reject", PermissionKind::RejectOnce),
+        ],
+        name: None,
+        locations: Vec::new(),
+        partitur_tool: false,
+        command: Some("git commit -am wip".into()),
+    }
+}
+
+/// The record that the check of [`commit_request`] came to `outcome`.
+fn commit_checked(outcome: CheckOutcome) -> TranscriptRecord {
+    TranscriptRecord::CommandChecked {
+        id: PermissionId(1),
+        outcome,
+    }
+}
+
+/// The record that [`commit_request`] was answered with `option`, or cancelled.
+fn commit_answered(option: Option<&str>) -> TranscriptRecord {
+    TranscriptRecord::PermissionAnswered {
+        id: PermissionId(1),
+        option: option.map(PermissionOptionId::new),
+    }
+}
+
+/// The outcome of a check judged `verdict` for `reason`.
+fn judged(verdict: CommandVerdict, reason: &str) -> CheckOutcome {
+    CheckOutcome::Judged {
+        verdict,
+        reason: CheckReason::from(reason.to_owned()),
+    }
+}
+
+#[test]
+fn a_command_card_shows_what_the_checker_answered() {
+    let cases = [
+        (
+            judged(CommandVerdict::Writes, "it records a commit"),
+            "checker · writes · it records a commit",
+        ),
+        (
+            judged(CommandVerdict::NoWrites, "it only reads"),
+            "checker · does not write · it only reads",
+        ),
+        (
+            judged(CommandVerdict::Unsure, "a script"),
+            "checker · unsure · a script",
+        ),
+        (
+            CheckOutcome::TimedOut,
+            "checker · no answer within 30 seconds",
+        ),
+        (CheckOutcome::Unreadable, "checker · unreadable answer"),
+        (CheckOutcome::Failed, "checker · failed"),
+        (
+            CheckOutcome::NotSent,
+            "not checked · the command contains characters the checker is not given",
+        ),
+    ];
+    for mode in [iced::theme::Mode::Light, iced::theme::Mode::Dark] {
+        for (outcome, line) in &cases {
+            let mut fixture = fixture([commit_request(), commit_checked(outcome.clone())]);
+            fixture.state.mode = mode;
+            let mut ui = simulator(view(&fixture.state));
+            assert_eq!(shown(&mut ui, line), 1, "{mode:?} {line}");
+            ui.find("Allow once").unwrap();
+            drop(ui);
+
+            // The line stays once the request is settled.
+            let session = fixture.session.clone();
+            feed(&mut fixture.state, &session, commit_answered(Some("allow")));
+            let mut ui = simulator(view(&fixture.state));
+            assert_eq!(shown(&mut ui, line), 1, "{mode:?} {line}");
+            ui.find("answered · Allow once").unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_card_without_a_check_has_no_line_about_one() {
+    let fixture = fixture([commit_request()]);
+    let mut ui = simulator(view(&fixture.state));
+    let mut lines = 0;
+    let _ = ui.find(|candidate: iced_test::selector::Candidate<'_>| {
+        if let iced_test::selector::Candidate::Text { content, .. } = candidate
+            && content.contains("check")
+        {
+            lines += 1;
+        }
+        None::<()>
+    });
+    assert_eq!(lines, 0);
+}
+
+#[test]
+fn a_long_reason_wraps_and_is_shown_whole() {
+    let height = |reason: &str| {
+        let fixture = fixture([
+            commit_request(),
+            commit_checked(judged(CommandVerdict::Unsure, reason)),
+        ]);
+        let mut ui =
+            crate::test_support::sized_simulator(Size::new(400.0, 800.0), view(&fixture.state));
+        ui.find(format!("checker · unsure · {reason}").as_str())
+            .unwrap()
+            .bounds()
+            .height
+    };
+    let long = "word ".repeat(40);
+    let long = long.trim_end();
+    assert_eq!(long.len(), 199);
+
+    assert!(height(long) > 3.0 * height("word"));
+}
+
+#[test]
+fn a_card_says_who_rejected_the_command() {
+    let writes = || commit_checked(judged(CommandVerdict::Writes, "it records a commit"));
+    let unsure = || commit_checked(judged(CommandVerdict::Unsure, "a script"));
+    for (records, outcome) in [
+        (
+            vec![writes(), commit_answered(Some("reject"))],
+            "rejected by the command checker",
+        ),
+        // Without an option that rejects, the checker's rejection cancels the request.
+        (
+            vec![writes(), commit_answered(None)],
+            "rejected by the command checker",
+        ),
+        // The rejection could not be sent, and the user allowed it.
+        (
+            vec![writes(), commit_answered(Some("allow"))],
+            "answered · Allow once",
+        ),
+        (
+            vec![unsure(), commit_answered(Some("reject"))],
+            "answered · Reject",
+        ),
+        (vec![commit_answered(Some("reject"))], "answered · Reject"),
+        (vec![commit_answered(None)], "cancelled"),
+    ] {
+        let fixture = fixture(std::iter::once(commit_request()).chain(records.clone()));
+        let mut ui = simulator(view(&fixture.state));
+        assert_eq!(shown(&mut ui, outcome), 1, "{records:?}");
+    }
 }

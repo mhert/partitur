@@ -47,14 +47,15 @@ use partitur_core::testing::{
     repo_info, single_claude,
 };
 use partitur_core::{
-    App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, ChildChoice,
-    CommitInfo, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId, Created, Diff,
-    DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, HitRank, HostEvent,
-    HostFacts, HostPart, Hunk, LineKind, MatchTier, ModuleEvent, OrchestratorTool, PartiturTool,
-    PermissionId, PermissionKind, PermissionOption, PermissionOptionId, PlannedTask, ProjectId,
-    ProposalId, ProposedChild, Question, QuestionOption, RepositoryId, ReviewScope, Scope,
-    SearchEvent, SearchHit, SentAttachment, SessionId, StopReason, Store, SuperpowersV7Event,
-    ToolCallId, ToolKind, ToolStatus, TranscriptRecord, TypedCode, Widget, WidgetSlot,
+    App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, CheckOutcome,
+    CheckReason, ChildChoice, CommandVerdict, CommitInfo, ConfigCategory, ConfigChoice, ConfigId,
+    ConfigOption, ConfigValueId, Created, Diff, DiffLine, ExecutionMode, FileDiff, FileStatus,
+    Folder, GlobalSettings, HitRank, HostEvent, HostFacts, HostPart, Hunk, LineKind, MatchTier,
+    ModuleEvent, OrchestratorTool, PartiturTool, PermissionId, PermissionKind, PermissionOption,
+    PermissionOptionId, PlannedTask, ProjectId, ProposalId, ProposedChild, Question,
+    QuestionOption, RepositoryId, ReviewScope, Scope, SearchEvent, SearchHit, SentAttachment,
+    SessionId, StopReason, Store, SuperpowersV7Event, ToolCallId, ToolKind, ToolStatus,
+    TranscriptRecord, TypedCode, Widget, WidgetSlot,
 };
 use partitur_widget_host::testing::{RecordingWidgetHost, WidgetCall};
 use partitur_widget_host::{LatestFrame, ViewId, WidgetHostEvent};
@@ -1093,6 +1094,63 @@ fn picker_options() -> Vec<ConfigOption> {
 /// [`picker_options`] as the update a running agent reports.
 fn pickers() -> TranscriptRecord {
     TranscriptRecord::ConfigOptions(picker_options())
+}
+
+/// The session of [`child_session`] after two commands the command checker judged: one it
+/// rejected, with a long reason, and one it was unsure about, which waits for the user.
+///
+/// Only an orchestrator's commands are checked, but the cards are the same in every session.
+fn checked_commands() -> (State, TempDir) {
+    let (mut state, folder) = child_session();
+    let session = state.app.session_view().unwrap().id.clone();
+    let option = |id: &str, name: &str, kind| PermissionOption {
+        id: PermissionOptionId::new(id),
+        name: name.into(),
+        kind,
+    };
+    let request = |id: u64, title: &str| TranscriptRecord::PermissionRequested {
+        id: PermissionId(id),
+        tool_call_id: ToolCallId::new(format!("t-{id}")),
+        title: title.into(),
+        kind: ToolKind::Execute,
+        options: vec![
+            option("allow", "Allow once", PermissionKind::AllowOnce),
+            option("reject", "Reject", PermissionKind::RejectOnce),
+        ],
+        name: None,
+        locations: Vec::new(),
+        partitur_tool: false,
+        command: None,
+    };
+    let checked = |id: u64, verdict, reason: &str| TranscriptRecord::CommandChecked {
+        id: PermissionId(id),
+        outcome: CheckOutcome::Judged {
+            verdict,
+            reason: CheckReason::from(reason.to_owned()),
+        },
+    };
+    for record in [
+        request(11, "git -C backend commit -am wip"),
+        checked(
+            11,
+            CommandVerdict::Writes,
+            "The command git -C backend commit -am wip records a commit in the protected backend \
+             repository, which the free folders do not cover, so the whole command writes.",
+        ),
+        TranscriptRecord::PermissionAnswered {
+            id: PermissionId(11),
+            option: Some(PermissionOptionId::new("reject")),
+        },
+        request(12, "backend/scripts/sync.sh --all"),
+        checked(
+            12,
+            CommandVerdict::Unsure,
+            "The command runs a script whose effect on the repositories cannot be known.",
+        ),
+    ] {
+        report(&mut state, &session, record);
+    }
+    (state, folder)
 }
 
 /// What the agent of [`child_session`]'s child reported in its turn, the child working in
@@ -2434,6 +2492,9 @@ fn every_screen() {
     // The Env tab of the same child: it has instruction files, a brief and a usage.
     let _task = update(&mut session, Message::SelectTab(Tab::Env));
     render(&mut session, "env");
+
+    let (mut checked, _folder) = checked_commands();
+    render(&mut checked, "session-checked-commands");
 
     let (mut sent, _folder) = sent_image();
     render(&mut sent, "session-image");

@@ -355,10 +355,18 @@ is no orchestrator.
      `denied: an orchestrator session may inspect but never change; delegate "<title>" (execute) to a child session (<reason>)`,
      the reason being the model's), `no_writes` (not writing) or `unsure`. An unreadable
      answer, an error, a timeout or no model at all means you are asked.
-  A command that contains `<command` or `</command`, or a control character other
-  than a tab or a line feed, is never sent to the model: it is asked. Only a backend that runs Claude Code can check commands; with
-  any other, the checker fails with `only Claude Code can check commands` and commands are
-  asked.
+
+  The card of a checked command keeps a line with what came of the check: the verdict and the
+  model's reason (`checker · does not write · <reason>`), or why there is none
+  (`checker · no answer within 30 seconds`, `checker · unreadable answer`, `checker · failed`).
+  The line stays once the request is settled and after a restart. A command the checker
+  rejected says `rejected by the command checker`. A command the allowlist passed, or one you
+  answered before the verdict, has no such line.
+
+  A command that contains `<command` or `</command`, or a control character other than a tab or a line feed,
+  is never sent to the model: it is asked, and its card says so. Only a backend that runs
+  Claude Code can check commands; with any other, the checker fails with
+  `only Claude Code can check commands` and commands are asked.
 
   While the model checks, the request waits unanswered, as a path check does. Its card says
   `checking command…` and its allow buttons cannot be pressed; turning on auto-allow meanwhile

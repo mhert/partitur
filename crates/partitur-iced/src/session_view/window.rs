@@ -43,6 +43,9 @@ const OPEN_PERMISSION: f32 = 110.0;
 /// The estimated extent of a permission request that was answered.
 const SETTLED_PERMISSION: f32 = 70.0;
 
+/// What the line about the check of a command adds to the estimated extent of its request.
+const CHECK_LINE: f32 = 26.0;
+
 /// The estimated extent of a proposal of children.
 const PROPOSAL: f32 = 320.0;
 
@@ -99,12 +102,14 @@ impl Visible {
 }
 
 /// What the estimate of a row was made from: how many entries the row draws, how long the
-/// text of the first one is and whether a permission in it waits for an answer.
+/// text of the first one is, whether a permission in it waits for an answer and whether the card
+/// of that permission has a line about the check of its command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Basis {
     entries: usize,
     text: usize,
     open: bool,
+    checked: bool,
 }
 
 impl Basis {
@@ -114,6 +119,7 @@ impl Basis {
             entries: run.len(),
             text: run.first().and_then(text).map_or(0, str::len),
             open,
+            checked: run.first().is_some_and(checked),
         }
     }
 }
@@ -300,12 +306,24 @@ fn entry_estimate(entry: &Entry, open: bool, width: f32) -> f32 {
         return text_estimate(text, width) + preview_row(entry);
     }
     match entry {
-        Entry::Permission { .. } if open => OPEN_PERMISSION,
-        Entry::Permission { .. } => SETTLED_PERMISSION,
+        Entry::Permission { check, .. } => {
+            let card = if open {
+                OPEN_PERMISSION
+            } else {
+                SETTLED_PERMISSION
+            };
+            card + if check.is_some() { CHECK_LINE } else { 0.0 }
+        }
         Entry::Proposal { .. } => PROPOSAL,
         Entry::Question { .. } => QUESTION,
         _ => EVENT_ROW,
     }
+}
+
+/// Whether `entry` is a permission request whose card tells what the check of its command came
+/// to.
+fn checked(entry: &Entry) -> bool {
+    matches!(entry, Entry::Permission { check: Some(_), .. })
 }
 
 /// The height a user prompt's row of previews adds: the previews' height and the gap above
@@ -543,6 +561,31 @@ mod tests {
         assert_ne!(Basis::of(&answer, false), Basis::of(&answer, true));
         assert_ne!(Basis::of(&answer, false), Basis::of(&notice, false));
         assert_ne!(Basis::of(&answer, false), Basis::of(&[], false));
+    }
+
+    #[test]
+    fn a_checked_command_is_estimated_a_line_taller() {
+        let request = |check| {
+            [Entry::Permission {
+                id: partitur_core::PermissionId(1),
+                tool_call_id: ToolCallId::new("t-1"),
+                title: "cargo test".into(),
+                kind: ToolKind::Execute,
+                options: Vec::new(),
+                answer: None,
+                check,
+            }]
+        };
+        let plain = request(None);
+        let judged = request(Some(partitur_core::CheckOutcome::TimedOut));
+        for open in [true, false] {
+            assert_close(
+                estimate(&judged, open, 760.0),
+                estimate(&plain, open, 760.0) + CHECK_LINE,
+            );
+            // The line comes while the request waits, so a kept estimate must not outlive it.
+            assert_ne!(Basis::of(&plain, open), Basis::of(&judged, open));
+        }
     }
 
     #[test]
