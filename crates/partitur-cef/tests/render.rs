@@ -519,26 +519,28 @@ fn widget_posts_and_paints(
     host.resize(view, 200, 100, 2.0)
         .map_err(|e| e.to_string())?;
 
-    wait_for(
+    // In either order: the page paints its red once, and that frame may come before the message.
+    let (mut initialized, mut painted) = (false, false);
+    gather(
         events,
-        view,
-        "the ui/initialize message",
-        message_containing("\"method\":\"ui/initialize\""),
+        "the ui/initialize message and a red 400x200 frame",
+        |event| {
+            initialized |= is_message(event, view, "\"method\":\"ui/initialize\"");
+            painted |= matches!(
+                event,
+                Seen::Frame {
+                    view: of,
+                    picture: Shot {
+                        width: 400,
+                        height: 200,
+                        ..
+                    },
+                } if *of == view
+            ) && is_red_at(event, 5, 5);
+            initialized && painted
+        },
+        Duration::ZERO,
     )?;
-    let frame = wait_for(events, view, "a red 400x200 frame", |event| {
-        matches!(
-            event,
-            Seen::Frame {
-                picture: Shot {
-                    width: 400,
-                    height: 200,
-                    ..
-                },
-                ..
-            }
-        ) && is_red_at(event, 5, 5)
-    })?;
-    drop(frame);
 
     host.post(
         view,
