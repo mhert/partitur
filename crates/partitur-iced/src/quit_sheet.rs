@@ -150,7 +150,7 @@ mod tests {
 
     use super::*;
     use crate::app::{Tab, update, view};
-    use crate::chrome::WindowAction;
+    use crate::chrome::{Platform, WindowAction, chrome};
     use crate::test_support::{OnHost, end_turn, plain, session_on_host, simulator};
 
     const ONE: &str = "1 session on host is still running. Quitting ends its agent.";
@@ -190,6 +190,8 @@ mod tests {
     #[test]
     fn closing_asks_while_a_remote_session_runs() {
         let mut on = running();
+        // On macOS the system draws the window's buttons.
+        on.state.chrome = chrome(Platform::Other);
         assert_eq!(click(&on.state, "window-close"), [close()]);
         assert!(!shows(&on.state, "Quit Partitur?"));
 

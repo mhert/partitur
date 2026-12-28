@@ -78,7 +78,7 @@ impl Awake {
     }
 
     /// Asks logind on the bus at `address`.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn on(address: String) -> Self {
         Self::with(Some(address))
     }

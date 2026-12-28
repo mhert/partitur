@@ -293,6 +293,20 @@ fn images(fixture: &Fixture, session: &SessionId) -> Vec<KeptImage> {
         .collect()
 }
 
+/// The picture the tests show, absolute on every platform.
+const SHOT: &str = if cfg!(windows) {
+    "C:/work/shot.png"
+} else {
+    "/work/shot.png"
+};
+
+/// A picture that is not there.
+const GONE: &str = if cfg!(windows) {
+    "C:/work/gone.png"
+} else {
+    "/work/gone.png"
+};
+
 fn kept(path: &str, copy: &str) -> KeptImage {
     KeptImage {
         path: path.into(),
@@ -308,17 +322,14 @@ fn an_image_is_answered_once_it_is_kept() {
         ..
     } = family();
     select(&mut fixture.app, &fixture.store, parent.clone());
-    fixture.files.add_file("/work/shot.png", "pixels");
+    fixture.files.add_file(SHOT, "pixels");
     let dir = fixture.app.attachment_dir(&parent).unwrap();
 
-    let reply = show_image(&mut fixture, &parent, "/work/shot.png");
+    let reply = show_image(&mut fixture, &parent, SHOT);
 
     assert_eq!(reply.answers(), []);
     assert_eq!(fixture.app.take_shown(), None);
-    assert_eq!(
-        copies_asked(&fixture),
-        [(at("/work/shot.png"), dir.clone())]
-    );
+    assert_eq!(copies_asked(&fixture), [(at(SHOT), dir.clone())]);
 
     answer_files(&mut fixture);
 
@@ -328,10 +339,7 @@ fn an_image_is_answered_once_it_is_kept() {
         Some(ToShow::Image(dir.join("1-shot.png")))
     );
     assert_eq!(fixture.app.take_shown(), None);
-    assert_eq!(
-        images(&fixture, &parent),
-        [kept("/work/shot.png", "1-shot.png")]
-    );
+    assert_eq!(images(&fixture, &parent), [kept(SHOT, "1-shot.png")]);
 }
 
 #[test]
@@ -356,9 +364,9 @@ fn an_image_of_another_session_is_kept() {
     } = family();
     select(&mut fixture.app, &fixture.store, child.clone());
     select(&mut fixture.app, &fixture.store, parent);
-    fixture.files.add_file("/work/shot.png", "pixels");
+    fixture.files.add_file(SHOT, "pixels");
 
-    let reply = show_image(&mut fixture, &child, "/work/shot.png");
+    let reply = show_image(&mut fixture, &child, SHOT);
     answer_files(&mut fixture);
 
     assert_eq!(
@@ -368,10 +376,7 @@ fn an_image_of_another_session_is_kept() {
         )]
     );
     assert_eq!(fixture.app.take_shown(), None);
-    assert_eq!(
-        images(&fixture, &child),
-        [kept("/work/shot.png", "1-shot.png")]
-    );
+    assert_eq!(images(&fixture, &child), [kept(SHOT, "1-shot.png")]);
 }
 
 #[test]
@@ -383,12 +388,12 @@ fn an_image_that_cannot_be_kept_is_refused_and_not_recorded() {
     } = family();
     select(&mut fixture.app, &fixture.store, parent.clone());
 
-    let reply = show_image(&mut fixture, &parent, "/work/gone.png");
+    let reply = show_image(&mut fixture, &parent, GONE);
     answer_files(&mut fixture);
 
     assert_eq!(
         reply.answers(),
-        [Err("cannot show /work/gone.png: no such file".to_owned())]
+        [Err(format!("cannot show {GONE}: no such file"))]
     );
     assert_eq!(fixture.app.take_shown(), None);
     assert_eq!(images(&fixture, &parent), []);
@@ -414,7 +419,7 @@ fn a_blank_path_is_refused_without_asking() {
 fn an_image_from_an_unknown_session_is_refused() {
     let Family { mut fixture, .. } = family();
 
-    let reply = show_image(&mut fixture, &SessionId::new(), "/work/shot.png");
+    let reply = show_image(&mut fixture, &SessionId::new(), SHOT);
 
     assert!(matches!(reply.answers().as_slice(), [Err(_)]));
     assert_eq!(copies_asked(&fixture), []);
@@ -428,11 +433,11 @@ fn two_images_in_flight_each_get_their_answer() {
         ..
     } = family();
     select(&mut fixture.app, &fixture.store, parent.clone());
-    fixture.files.add_file("/work/shot.png", "pixels");
+    fixture.files.add_file(SHOT, "pixels");
 
-    let first = show_image(&mut fixture, &parent, "/work/shot.png");
-    let gone = show_image(&mut fixture, &parent, "/work/gone.png");
-    let second = show_image(&mut fixture, &parent, "/work/shot.png");
+    let first = show_image(&mut fixture, &parent, SHOT);
+    let gone = show_image(&mut fixture, &parent, GONE);
+    let second = show_image(&mut fixture, &parent, SHOT);
     answer_files(&mut fixture);
 
     assert_eq!(first.answers(), [Ok("shown to the user".to_owned())]);
@@ -440,10 +445,7 @@ fn two_images_in_flight_each_get_their_answer() {
     assert_eq!(second.answers(), [Ok("shown to the user".to_owned())]);
     assert_eq!(
         images(&fixture, &parent),
-        [
-            kept("/work/shot.png", "1-shot.png"),
-            kept("/work/shot.png", "2-shot.png")
-        ]
+        [kept(SHOT, "1-shot.png"), kept(SHOT, "2-shot.png")]
     );
 }
 
@@ -455,8 +457,8 @@ fn a_session_deleted_meanwhile_is_told_so() {
         ..
     } = family();
     let session = attached_session(&mut fixture, &project, Scope::Project);
-    fixture.files.add_file("/work/shot.png", "pixels");
-    let reply = show_image(&mut fixture, &session, "/work/shot.png");
+    fixture.files.add_file(SHOT, "pixels");
+    let reply = show_image(&mut fixture, &session, SHOT);
 
     fixture.app.delete(session.clone(), &[]).unwrap();
     let deleted = (project, session);
@@ -579,9 +581,9 @@ fn opening_the_session_shows_the_newest_once() {
     } = family();
     select(&mut fixture.app, &fixture.store, child.clone());
     select(&mut fixture.app, &fixture.store, parent.clone());
-    fixture.files.add_file("/work/shot.png", "pixels");
+    fixture.files.add_file(SHOT, "pixels");
     draw(&mut fixture, &child, "<svg/>");
-    show_image(&mut fixture, &child, "/work/shot.png");
+    show_image(&mut fixture, &child, SHOT);
     answer_files(&mut fixture);
     let dir = fixture.app.attachment_dir(&child).unwrap();
 
@@ -672,8 +674,8 @@ fn an_image_finished_after_the_session_was_opened_is_shown_once() {
         ..
     } = family();
     select(&mut fixture.app, &fixture.store, parent);
-    fixture.files.add_file("/work/shot.png", "pixels");
-    let reply = show_image(&mut fixture, &child, "/work/shot.png");
+    fixture.files.add_file(SHOT, "pixels");
+    let reply = show_image(&mut fixture, &child, SHOT);
 
     select(&mut fixture.app, &fixture.store, child.clone());
     assert_eq!(fixture.app.take_shown(), None);

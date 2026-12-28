@@ -3452,14 +3452,17 @@ mod tests {
     #[test]
     fn a_shown_image_opens_the_viewer_once_it_is_kept() {
         let mut fixture = orchestrated();
-        fixture.files.add_file("/work/shot.png", "pixels");
+        let shot = if cfg!(windows) {
+            "C:/work/shot.png"
+        } else {
+            "/work/shot.png"
+        };
+        fixture.files.add_file(shot, "pixels");
         let session = fixture.orchestrator.clone();
         let dir = fixture.state.app.attachment_dir(&session).unwrap();
         let call = ToolCall {
             session,
-            tool: PartiturTool::ShowImage {
-                path: "/work/shot.png".into(),
-            },
+            tool: PartiturTool::ShowImage { path: shot.into() },
             reply: RecordingReply::new(),
         };
 

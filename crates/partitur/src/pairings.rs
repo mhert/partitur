@@ -752,7 +752,7 @@ mod tests {
     fn a_damaged_identity_is_an_error_and_stays() {
         let dir = tempfile::tempdir().unwrap();
         let key = own_identity(dir.path()).unwrap().key_der().to_vec();
-        let path = dir.path().join("remote/identity.json");
+        let path = dir.path().join("remote").join("identity.json");
         damage(&path);
         let left = fs::read(&path).unwrap();
 
@@ -773,7 +773,7 @@ mod tests {
     fn an_identity_whose_parts_do_not_fit_is_damaged() {
         let dir = tempfile::tempdir().unwrap();
         let (one, other) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-        let path = dir.path().join("serve/identity.json");
+        let path = dir.path().join("serve").join("identity.json");
         fs::create_dir(dir.path().join("serve")).unwrap();
         let certificate = BASE64.encode(one.certificate().as_der());
         let unreadable = "it is not what Partitur writes there";
@@ -1021,7 +1021,7 @@ mod tests {
     fn a_damaged_offer_is_not_told() {
         let dir = tempfile::tempdir().unwrap();
         let files = host_files(&dir);
-        let path = dir.path().join("serve/code.json");
+        let path = dir.path().join("serve").join("code.json");
         files.set_offer(&offer(&code())).unwrap();
         let mistyped = "7K3QF-9M2XA-BCDEF-GHJKM-NPQRS";
         let whole = "7K3QF-9M2XA-BCDEF-GHJKM-NPQRS-0";
@@ -1125,7 +1125,7 @@ mod tests {
         files.set_offer(&offer(&old)).unwrap();
         files.remember(&name("client"), &certificate()).unwrap();
         let before = contents(&dir.path().join("serve"));
-        let path = dir.path().join("serve/pairings.lock");
+        let path = dir.path().join("serve").join("pairings.lock");
         let hanging = File::options().write(true).open(&path).unwrap();
         hanging.lock().unwrap();
         let start = Instant::now();
