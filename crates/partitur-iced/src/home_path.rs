@@ -1,32 +1,41 @@
 //! Folder paths as the interface writes them: with the user's home directory on the path's
 //! machine, which the app knows ([`App::home_on`](partitur_core::App::home_on)), shortened to
-//! `~`, the way a shell prompt shows them. The `~` is followed by the platform's separator,
-//! so a Windows path reads `~\AppData\Local` rather than mixing `/` and `\`.
+//! `~`, the way a shell prompt shows them. The `~` is followed by the separator of the path's
+//! machine, so a Windows path reads `~\AppData\Local` rather than mixing `/` and `\`. A host is a
+//! Linux machine, whose paths have a `/`.
 
 use std::path::{Display, MAIN_SEPARATOR, Path};
 
-use partitur_core::MachinePath;
+use partitur_core::{Machine, MachinePath};
 
 /// `path` as text, with the leading `home` directory replaced by `~`; a path outside
 /// `home` or on another machine than it, or any path while the home directory is unknown, is
 /// written in full.
 pub fn abbreviated(path: &MachinePath, home: Option<&MachinePath>) -> String {
     let rest = home.and_then(|home| path.strip_prefix(home));
-    shortened(rest.as_ref().map(MachinePath::display), &path.display())
+    let separator = match path.machine() {
+        Machine::Local => MAIN_SEPARATOR,
+        Machine::Host(_) => '/',
+    };
+    shortened(
+        rest.as_ref().map(MachinePath::display),
+        separator,
+        &path.display(),
+    )
 }
 
 /// `path` as [`abbreviated`] writes it, for a file that is always this computer's, such as
 /// Partitur's configuration.
 pub(crate) fn abbreviated_file(path: &Path, home: Option<&Path>) -> String {
     let rest = home.and_then(|home| path.strip_prefix(home).ok());
-    shortened(rest.map(Path::display), &path.display())
+    shortened(rest.map(Path::display), MAIN_SEPARATOR, &path.display())
 }
 
-/// `~` and the `rest` that follows the home directory, or the `whole` path without one.
-fn shortened(rest: Option<Display<'_>>, whole: &Display<'_>) -> String {
+/// `~`, the `separator` and the `rest` that follows the home directory, or the `whole` path without one.
+fn shortened(rest: Option<Display<'_>>, separator: char, whole: &Display<'_>) -> String {
     match rest.map(|rest| rest.to_string()) {
         Some(rest) if rest.is_empty() => "~".to_owned(),
-        Some(rest) => format!("~{MAIN_SEPARATOR}{rest}"),
+        Some(rest) => format!("~{separator}{rest}"),
         None => whole.to_string(),
     }
 }
@@ -50,13 +59,6 @@ mod tests {
         simulator(view(state)).find(text.to_owned()).is_ok()
     }
 
-    /// The path of `parts` below the home folder, as it is written.
-    fn below_home(parts: &[&str]) -> String {
-        let mut path = std::path::PathBuf::from("~");
-        path.extend(parts);
-        path.display().to_string()
-    }
-
     #[test]
     fn the_tree_shortens_a_path_by_the_home_of_its_machine() {
         let mut on = on_host();
@@ -75,15 +77,15 @@ mod tests {
         }
         on.state.tab = Tab::Projects;
 
-        assert!(shows(&on.state, &below_home(&["shop"])));
-        assert!(shows(&on.state, &below_home(&["api"])));
+        assert!(shows(&on.state, &format!("~{MAIN_SEPARATOR}shop")));
+        assert!(shows(&on.state, "~/api"));
         assert!(shows(&on.state, "/home/me/web"));
     }
 
     #[test]
     fn the_sheets_and_the_split_shorten_a_hosts_paths_by_its_home() {
         let (mut on, session) = session_on_host(Folder::Worktree);
-        let worktree = |name: &str| below_home(&["partitur", "api-wt", "feat", name]);
+        let worktree = |name: &str| format!("~/partitur/api-wt/feat/{name}");
 
         let delete = Message::Projects(ProjectsMessage::Delete(session.clone()));
         let _task = update(&mut on.state, delete);
@@ -160,7 +162,10 @@ mod tests {
             abbreviated_file(&config, Some(home)),
             format!("~{MAIN_SEPARATOR}config.toml")
         );
-        assert_eq!(abbreviated_file(&config, None), "/home/me/config.toml");
+        assert_eq!(
+            abbreviated_file(&config, None),
+            config.display().to_string()
+        );
         assert_eq!(
             abbreviated_file(Path::new("/etc/config.toml"), Some(home)),
             "/etc/config.toml"

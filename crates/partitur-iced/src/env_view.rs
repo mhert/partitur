@@ -773,9 +773,8 @@ mod tests {
         let (mut on, _) = session_on_host(Folder::MainCheckout);
         on.state.tab = Tab::Env;
 
-        let folder = std::path::Path::new("~").join("partitur").join("api");
         let mut ui = simulator(view(&on.state));
-        ui.find(format!("{} on host", folder.display())).unwrap();
+        ui.find("~/partitur/api on host").unwrap();
     }
 
     #[test]

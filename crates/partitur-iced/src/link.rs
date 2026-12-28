@@ -541,10 +541,9 @@ mod tests {
         assert_eq!(open_clicked(&mut on.state, "~/x.md", &bases).units(), 0);
 
         let opened = answer_files(&mut on.state, &on.files);
-        let there = Path::new("/home/host").join("x.md");
-        let expected = format!("cannot open {} with partitur-no-such", there.display());
+        let expected = "cannot open /home/host/x.md with partitur-no-such";
         assert!(
-            matches!(&opened[..], [Message::Error(error)] if error.starts_with(&expected)),
+            matches!(&opened[..], [Message::Error(error)] if error.starts_with(expected)),
             "{opened:?}"
         );
     }

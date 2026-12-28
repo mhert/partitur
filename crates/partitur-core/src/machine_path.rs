@@ -12,13 +12,16 @@
 //! core can do no input or output with it. [`MachinePath::display`] gives the text to show, which
 //! is not for opening anything.
 //!
+//! Only Linux is a host, so the text of a host's path is written with `/`, also on Windows, whose
+//! own rules would join its parts with `\\`, which no host reads as a separator.
+//!
 //! Files that are always this computer's, such as the data folder, attachments and the
 //! configuration, stay plain paths. So does a path an agent or the user wrote, until it is joined
 //! onto the folder it is meant in.
 
 use std::ffi::OsStr;
 use std::fmt;
-use std::path::{Component, Display, Path, PathBuf};
+use std::path::{Component, Display, MAIN_SEPARATOR, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -73,17 +76,18 @@ impl WrongMachine {
 /// ```
 /// use partitur_core::{HostId, Machine, MachinePath};
 ///
-/// let folder = MachinePath::local("/work/shop");
+/// let host = Machine::Host(HostId::try_from("host")?);
+/// let folder = MachinePath::new(host.clone(), "/work/shop");
 /// let file = folder.join("src/main.rs");
 ///
 /// assert_eq!(file.display().to_string(), "/work/shop/src/main.rs");
 /// assert!(file.starts_with(&folder));
-/// assert!(file.on(&Machine::Local).is_ok());
+/// assert!(file.on(&host).is_ok());
 ///
-/// let refused = file.on(&Machine::Host(HostId::try_from("host")?)).unwrap_err();
+/// let refused = file.on(&Machine::Local).unwrap_err();
 /// assert_eq!(
 ///     refused.to_string(),
-///     "/work/shop/src/main.rs is on this computer, not on host"
+///     "/work/shop/src/main.rs is on host, not on this computer"
 /// );
 /// # Ok::<(), partitur_core::InvalidHostId>(())
 /// ```
@@ -140,10 +144,8 @@ pub struct MachinePath {
 impl MachinePath {
     /// `path` on `machine`.
     pub fn new(machine: Machine, path: impl Into<PathBuf>) -> Self {
-        Self {
-            machine,
-            path: path.into(),
-        }
+        let path = written_there(path.into(), &machine, MAIN_SEPARATOR);
+        Self { machine, path }
     }
 
     /// `path` on this computer.
@@ -229,8 +231,8 @@ impl MachinePath {
     /// Another `path` on this one's machine.
     pub(crate) fn beside(&self, path: impl Into<PathBuf>) -> Self {
         Self {
+            path: written_there(path.into(), &self.machine, MAIN_SEPARATOR),
             machine: self.machine.clone(),
-            path: path.into(),
         }
     }
 }
@@ -277,9 +279,19 @@ pub fn typed_folder(
         }
     }
     absolute.then(|| MachinePath {
+        path: written_there(path, machine, MAIN_SEPARATOR),
         machine: machine.clone(),
-        path,
     })
+}
+
+/// `path` as `machine` writes it, where this computer puts `separator` between the parts of a
+/// path: a host's path gets a `/` for each. A path that is not UTF-8 stays as it is, as does one
+/// of this computer.
+fn written_there(path: PathBuf, machine: &Machine, separator: char) -> PathBuf {
+    match (machine, path.to_str()) {
+        (Machine::Host(_), Some(text)) => PathBuf::from(text.replace(separator, "/")),
+        _ => path,
+    }
 }
 
 /// How a [`MachinePath`] is kept and sent, for `#[serde(with = "stored")]`: as its plain text,
@@ -463,6 +475,19 @@ mod tests {
         assert_eq!(typed("/a/b/../c"), Some(at_host("host", "/a/c")));
         assert_eq!(typed("/.."), Some(at_host("host", "/")));
         assert_eq!(shown(typed("/a/./b/")), "/a/b");
+    }
+
+    #[test]
+    fn a_hosts_path_is_written_with_slashes_on_every_computer() {
+        let shown = |path: MachinePath| path.display().to_string();
+        assert_eq!(shown(at_host("host", "/w").join("a").join("b")), "/w/a/b");
+
+        let windows = |machine: &Machine| written_there(r"/w\a\b".into(), machine, '\\');
+        assert_eq!(windows(&the_host()).to_str(), Some("/w/a/b"));
+        assert_eq!(windows(&Machine::Local).to_str(), Some(r"/w\a\b"));
+        // Where `/` separates, a backslash is a letter of a name.
+        let linux = written_there(r"/w/a\b".into(), &the_host(), '/');
+        assert_eq!(linux.to_str(), Some(r"/w/a\b"));
     }
 
     #[test]
