@@ -1,5 +1,6 @@
 #!/usr/bin/env sh
-# Bundles the pinned Claude Code ACP adapter with Partitur's widget patch.
+# Bundles the pinned Claude Code ACP adapter with Partitur's patch, which adds the
+# widgets and the reasons for rejected calls.
 #
 # Usage: adapter-bundle.sh <out-dir> [--with-node <node-dist-url-or-dir> [--node-sha256 <hex>]]
 #

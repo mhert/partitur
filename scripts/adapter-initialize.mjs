@@ -2,8 +2,8 @@
 // It starts the adapter's entry under the same Node.js that runs this file, the way Partitur
 // starts it, sends the ACP `initialize` request and passes only when the answer names the agent
 // `@agentclientprotocol/claude-agent-acp` (`result.info.name`, by which Partitur recognises
-// Claude) and announces the widgets (`result._meta.partitur.widgets` is 1), which only the
-// patched adapter does. The request needs neither Claude Code nor a login, so the check runs on
+// Claude) and announces the widgets and the rejections (`widgets` and `rejections` in
+// `result._meta.partitur` are both 1), which only the patched adapter does. The request needs neither Claude Code nor a login, so the check runs on
 // any machine. It gives the adapter 60 s, prints the answer and the outcome, ends the adapter,
 // and exits with status 1 on a failure.
 import { spawn } from "node:child_process";
@@ -53,13 +53,15 @@ createInterface({ input: adapter.stdout }).once("line", (line) => {
     return;
   }
   const name = answer?.result?.info?.name;
-  const widgets = answer?.result?._meta?.partitur?.widgets;
+  const { widgets, rejections } = answer?.result?._meta?.partitur ?? {};
   if (name !== ADAPTER_NAME) {
     finish(1, `adapter check: the answer names the agent ${JSON.stringify(name)}, not ${ADAPTER_NAME}`);
-  } else if (widgets === 1) {
-    finish(0, `adapter check ok: ${entry} announces the widgets (Node.js ${process.version})`);
-  } else {
+  } else if (widgets !== 1) {
     finish(1, `adapter check: the answer announces no widgets (_meta.partitur.widgets is ${widgets})`);
+  } else if (rejections !== 1) {
+    finish(1, `adapter check: the answer announces no rejections (_meta.partitur.rejections is ${rejections})`);
+  } else {
+    finish(0, `adapter check ok: ${entry} announces the widgets and the rejections (Node.js ${process.version})`);
   }
 });
 

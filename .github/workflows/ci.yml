@@ -207,7 +207,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y desktop-file-utils && desktop-file-validate packaging/linux/mhert.partitur.desktop
 
   adapter-bundle:
-    # The widget patch is a diff against the pinned adapter's published `dist/`, so a bump of the
+    # The patch is a diff against the pinned adapter's published `dist/`, so a bump of the
     # pin that the patch no longer fits fails here rather than in a release.
     name: packaging (adapter bundle)
     runs-on: ubuntu-24.04

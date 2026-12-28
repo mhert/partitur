@@ -98,7 +98,7 @@ if ! "$adapter/node/bin/node" "$(dirname "$0")/adapter-initialize.mjs" "$adapter
   echo "smoke: the adapter in $adapter failed its initialize check" >&2
   exit 1
 fi
-echo "smoke ok: the adapter announces the widgets"
+echo "smoke ok: the adapter announces the widgets and the rejections"
 
 work="$(mktemp -d)"
 log="$work/smoke.log"

@@ -1,4 +1,4 @@
-// Behaviour tests of the widget patch, run by scripts/adapter-bundle.test.sh against a bundled
+// Behaviour tests of Partitur's patch, run by scripts/adapter-bundle.test.sh against a bundled
 // adapter: `node adapter-bundle.test.mjs <package-dir>`. They import the patched modules' helpers
 // and drive them with a stand-in for the session's Claude Code query, so no login is needed.
 // Each check prints an `ok` or `FAIL` line; the exit status is 1 when any check failed.
@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 const pkg = process.argv[2];
 const agent = await import(pathToFileURL(join(pkg, "dist/v2/agent.js")).href);
+const permissions = await import(pathToFileURL(join(pkg, "dist/v2/permissions.js")).href);
 const renderer = await import(pathToFileURL(join(pkg, "dist/tool-calls/renderer.js")).href);
 
 let failed = false;
@@ -130,5 +131,61 @@ check("a result without tool_use_result has none",
   renderer.partiturCallToolResult(mcp, {}, undefined), undefined);
 check("a tool that is not MCP has none",
   renderer.partiturCallToolResult({ id: "t2", name: "Read", input: {} }, {}, content), undefined);
+
+// `_meta.partitur.rejection` of the answer to a permission request.
+const reason = "Rejected by a rule";
+const carrying = (rejection) => ({ _meta: { partitur: { rejection } } });
+check("a rejection is read", permissions.partiturRejection(carrying(reason)), reason);
+check("no _meta is no rejection", permissions.partiturRejection({}), undefined);
+check("an empty text is no rejection", permissions.partiturRejection(carrying("")), undefined);
+check("a number is no rejection", permissions.partiturRejection(carrying(7)), undefined);
+const denial = { behavior: "deny", message: "refused", toolUseID: "t1", interrupt: false };
+check("a rejection replaces a denial's message alone",
+  permissions.partiturDenial(denial, carrying(reason)), { ...denial, message: reason });
+check("an allowed call stays allowed",
+  permissions.partiturDenial({ behavior: "allow", updatedInput: {} }, carrying(reason)),
+  { behavior: "allow", updatedInput: {} });
+check("a denial without a rejection stays as it is", permissions.partiturDenial(denial, {}), denial);
+
+/** What `canUseTool` answers for a command when the client gives `response`. */
+async function decided(response) {
+  let options;
+  const target = {
+    sessionId: "s1",
+    cwd: "/",
+    parentToolUseId: null,
+    output: {},
+    cancelling: () => false,
+    requestPermission: async (request) => {
+      options = request.options;
+      return response(request);
+    },
+  };
+  const host = {
+    airClient: false,
+    currentMode: () => "default",
+    availableModes: () => [],
+    prePlanMode: () => undefined,
+    target: async () => target,
+    requestShows: () => {},
+    toolCallSubject: (_, toolCall) => toolCall,
+    permissionAllowed: async (result) => result,
+  };
+  const result = await permissions.canUseTool(host)("Bash", { command: "touch a" },
+    { signal: new AbortController().signal, toolUseID: "t1", title: "Run touch a" });
+  return { offersReject: options.some(({ kind }) => kind === "reject_once"), behavior: result.behavior, message: result.message };
+}
+const cancelling = () => ({ outcome: { outcome: "cancelled" } });
+const rejecting = ({ options }) => ({
+  outcome: { outcome: "selected", optionId: options.find(({ kind }) => kind === "reject_once").optionId },
+});
+for (const [name, answer] of [["cancelled", cancelling], ["rejecting", rejecting]]) {
+  check(`a ${name} answer with a rejection denies with its text`,
+    await decided((request) => ({ ...answer(request), ...carrying(reason) })),
+    { offersReject: true, behavior: "deny", message: reason });
+  check(`a ${name} answer without one is the user's refusal`,
+    await decided(answer),
+    { offersReject: true, behavior: "deny", message: "User refused permission to run tool" });
+}
 
 process.exit(failed ? 1 : 0);

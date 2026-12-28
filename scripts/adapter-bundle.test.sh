@@ -2,12 +2,10 @@
 # Tests for scripts/adapter-bundle.sh. Bundles the pinned adapter into a temp dir, then
 # checks that it was installed from the committed lockfile, that a lockfile which does not pin
 # ADAPTER_PACKAGE fails the bundle, that the SDK's per-platform binaries were left out, that the
-# widget patch was
-# applied, and that the patched adapter announces the widget capability in its `initialize`
-# answer and that the patched helpers behave (scripts/adapter-bundle.test.mjs), that the smoke
-# scripts' check (scripts/adapter-initialize.mjs) passes the bundle and fails one whose adapter
-# names itself otherwise, and that
-# --with-node checks a downloaded Node.js against its SHA-256 and keeps only its executable.
+# patch was applied, that the patched adapter announces the widgets and the rejections in its
+# `initialize` answer and that the patched helpers behave (scripts/adapter-bundle.test.mjs), that
+# the smoke scripts' check (scripts/adapter-initialize.mjs) passes the bundle and fails one whose
+# adapter names itself otherwise or announces no rejections, and that --with-node checks a downloaded Node.js against its SHA-256 and keeps only its executable.
 # Needs node, npm, patch, curl and jq; no Claude Code login.
 set -eu
 
@@ -67,6 +65,7 @@ check "tool results carry the call result" "$(has 'callToolResult' "$pkg/dist/to
 initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"capabilities":{},"info":{"name":"adapter-bundle-test","version":"0"}}}'
 answer="$(printf '%s\n' "$initialize" | timeout 60 node "$pkg/dist/index.js" 2>/dev/null | head -n 1)"
 check "initialize announces the widgets" "$(printf '%s' "$answer" | jq -r '.result._meta.partitur.widgets')" "1"
+check "initialize announces the rejections" "$(printf '%s' "$answer" | jq -r '.result._meta.partitur.rejections')" "1"
 # The adapter announces a capability of its own beside ours, which the patch must keep.
 check "initialize keeps the adapter's own _meta" "$(printf '%s' "$answer" | jq -r '.result._meta.sessionRead != null')" "true"
 
@@ -85,6 +84,17 @@ if grep -q "not @agentclientprotocol/claude-agent-acp" "$renamed/stderr"; then s
 rm -rf "$renamed"
 check "the smoke check fails an adapter of another name" "$status" "1"
 check "the failed check names the expected agent" "$said" "yes"
+
+# An adapter with the widgets alone, as an older patch leaves it, fails the check too.
+older="$(mktemp -d)"
+cp -R "$out/node_modules" "$older/"
+sed 's/, rejections: PARTITUR_REJECTIONS_VERSION//' "$pkg/dist/v2/agent.js" \
+  > "$older/node_modules/@agentclientprotocol/claude-agent-acp/dist/v2/agent.js"
+if node "$root/scripts/adapter-initialize.mjs" "$older" >/dev/null 2>"$older/stderr"; then status=0; else status=1; fi
+if grep -q "announces no rejections" "$older/stderr"; then said=yes; else said=no; fi
+rm -rf "$older"
+check "the smoke check fails an adapter without the rejections" "$status" "1"
+check "the failed check names the missing rejections" "$said" "yes"
 
 # The patched helpers' behaviour, against a stand-in for the session's Claude Code query.
 if node "$root/scripts/adapter-bundle.test.mjs" "$pkg"; then :; else fail=1; fi

@@ -112,7 +112,7 @@ if (Get-Command claude -ErrorAction SilentlyContinue) {
 if ($LASTEXITCODE -ne 0) {
     Fail "the adapter in $adapter failed its initialize check"
 }
-Write-Output 'smoke ok: the adapter announces the widgets'
+Write-Output 'smoke ok: the adapter announces the widgets and the rejections'
 
 if ($VersionOnly) {
     exit 0

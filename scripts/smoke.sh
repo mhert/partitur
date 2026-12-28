@@ -73,7 +73,7 @@ if [ "$status" -ne 0 ]; then
   echo "smoke: the adapter in $adapter failed its initialize check" >&2
   exit 1
 fi
-echo "smoke ok: the adapter announces the widgets"
+echo "smoke ok: the adapter announces the widgets and the rejections"
 
 # Debug logging so a failed start says where it stopped.
 export RUST_LOG=partitur=debug

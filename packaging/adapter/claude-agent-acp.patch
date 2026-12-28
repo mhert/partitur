@@ -50,10 +50,16 @@
              sessionUpdate: "tool_call_update",
 --- a/dist/v2/agent.js
 +++ b/dist/v2/agent.js
-@@ -71,6 +71,12 @@
+@@ -71,6 +71,18 @@
  import { SubscriptionGuard } from "./subscription-guard.js";
  /** The sessions per `session/list` page. */
  const SESSION_LIST_PAGE_SIZE = 1000;
++/**
++ * Partitur: the version of the reason a permission answer can carry in
++ * `_meta.partitur.rejection` (see `partiturRejection`), announced in
++ * `initialize`'s `_meta.partitur.rejections`.
++ */
++const PARTITUR_REJECTIONS_VERSION = 1;
 +/** Partitur: the version of the widget requests, announced in `initialize`'s `_meta.partitur.widgets`. */
 +const PARTITUR_WIDGETS_VERSION = 1;
 +/** Partitur: lists the tools of the session's MCP servers that declare a `ui://` widget. */
@@ -63,7 +69,7 @@
  /** The ACP v2 surface, for one connection. */
  export function v2AgentApp(logger, onAgent) {
      let agent;
-@@ -113,6 +119,9 @@
+@@ -113,6 +125,9 @@
          .onRequest(v2.methods.agent.session.prompt, ({ params, signal }) => agent.prompt(params, signal))
          .onRequest(v2.methods.agent.terminal.cancel, ({ params }) => agent.cancelItem(params.sessionId, { terminalId: params.terminalId }))
          .onRequest(v2.methods.agent.toolCall.cancel, ({ params }) => agent.cancelItem(params.sessionId, { toolCallId: params.toolCallId }))
@@ -73,16 +79,16 @@
          // `session/cancel` of a session that is not active is ignored. A
          // subagent's session advertises `cancel`: it stops the subagent's run.
          .onNotification(v2.methods.agent.session.cancel, ({ params }) => agent.cancel(params.sessionId)));
-@@ -348,7 +357,7 @@
+@@ -348,7 +363,7 @@
          const { authMethods, auth, _meta } = this.auth.initialize(request.capabilities);
          const airMeta = airInitializeMeta(this.air, ...this.sessionIndex.capabilities());
          return {
 -            _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
-+            _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY, partitur: { widgets: PARTITUR_WIDGETS_VERSION } },
++            _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY, partitur: { widgets: PARTITUR_WIDGETS_VERSION, rejections: PARTITUR_REJECTIONS_VERSION } },
              protocolVersion: v2.PROTOCOL_VERSION,
              info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
              capabilities: {
-@@ -1417,6 +1426,94 @@
+@@ -1417,6 +1432,94 @@
      const normalize = (directories) => [...new Set(directories.map((directory) => path.resolve(directory)))].sort().join("\n");
      return normalize(left) === normalize(right);
  }
@@ -177,3 +183,46 @@
  function listOffset(cursor) {
      if (cursor == null)
          return 0;
+--- a/dist/v2/permissions.js
++++ b/dist/v2/permissions.js
+@@ -21,6 +21,22 @@
+         return inner(toolName, toolInput, options);
+     };
+ }
++/**
++ * Partitur: why the client itself rejected the call, from the answer's
++ * `_meta.partitur.rejection`; `undefined` when it does not say.
++ */
++export function partiturRejection(response) {
++    const text = response._meta?.partitur?.rejection;
++    return typeof text === "string" && text !== "" ? text : undefined;
++}
++/**
++ * Partitur: `result` with the client's reason as the message Claude reads, when
++ * it is a denial and the answer `response` gives a reason.
++ */
++export function partiturDenial(result, response) {
++    const message = partiturRejection(response);
++    return result.behavior === "deny" && message !== undefined ? { ...result, message } : result;
++}
+ export function canUseTool(host) {
+     return async (toolName, toolInput, askOptions) => {
+         const removalDenial = bypassRemovalDenial(host.currentMode(), askOptions);
+@@ -95,14 +111,14 @@
+         if (response.outcome.outcome === "cancelled") {
+             if (target.cancelling())
+                 throw new Error("Tool use aborted");
+-            return {
++            return partiturDenial({
+                 behavior: "deny",
+                 message: "User refused permission to run tool",
+                 toolUseID,
+                 decisionClassification: "user_reject",
+-            };
++            }, response);
+         }
+-        const decoded = decodeClaudePermissionResponse(response, toolName, toolInput, toolUseID, options, durableChangeSet);
++        const decoded = partiturDenial(decodeClaudePermissionResponse(response, toolName, toolInput, toolUseID, options, durableChangeSet), response);
+         if (toolName === "ExitPlanMode" && decoded.behavior === "deny" && decoded.interrupt === true) {
+             host.exitPlanInterrupting(toolUseID);
+         }

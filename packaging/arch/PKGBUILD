@@ -52,7 +52,7 @@ build() {
   # So it is told to compile its own, as it does on a machine without that library.
   export AWS_LC_SYS_USE_SYSTEM=0
   CEF_PATH="$srcdir/cef" cargo build --release --locked -p partitur -p partitur-widget-engine
-  # The pinned adapter with the widget patch. It runs on the system's nodejs, so no Node.js is
+  # The pinned adapter with the patch. It runs on the system's nodejs, so no Node.js is
   # bundled with it.
   sh scripts/adapter-bundle.sh "$srcdir/adapter"
   sh scripts/cef-runtime.sh "$srcdir/cef" "$srcdir/cef-runtime"
