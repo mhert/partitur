@@ -666,6 +666,7 @@ fn a_command_of_a_remote_orchestrator_is_checked_on_its_host() {
     let session = attached_session(&mut fixture, &remote, Scope::Project);
     select(&mut fixture.app, &fixture.store, session.clone());
     fixture.app.submit_prompt("Plan it").unwrap();
+    crate::app::test_support::answer_files(&mut fixture);
     let calls = fixture.backend.calls().len();
 
     send(
@@ -687,6 +688,7 @@ fn a_command_of_a_remote_orchestrator_is_checked_on_its_host() {
             command: Some("make".into()),
         },
     );
+    crate::app::test_support::answer_files(&mut fixture);
 
     assert_eq!(fixture.backend.calls().len(), calls + 1);
     assert_eq!(last_backend(&fixture), backend_id("remote"));

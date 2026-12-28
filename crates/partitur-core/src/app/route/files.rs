@@ -86,7 +86,7 @@ impl App {
     /// one found again or one new, now in the [`tree`](Self::tree). The answer to the read of
     /// a session's files is kept for its prompts and its Env tab, and the prompts that waited
     /// for it go out. The paths an orchestrator's permission request names decide it once
-    /// resolved. A `show_image` call is answered, and its picture recorded and shown, once the
+    /// resolved, and its command is handed to a checker once the free folders are known. A `show_image` call is answered, and its picture recorded and shown, once the
     /// copy is kept. An answer to no request still waiting is dropped.
     ///
     /// # Errors
@@ -95,7 +95,7 @@ impl App {
     /// it is not a readable directory (a path that cannot be resolved is
     /// [`FilesError::NotADirectory`]); the folder is no longer being opened then. Returns
     /// [`AppError::Backend`] when a prompt that waited for a session's files, or the answer to
-    /// a permission request decided on its resolved paths, cannot be queued.
+    /// a permission request decided on its resolved paths or its command, cannot be queued.
     ///
     /// [`FilesError::NotADirectory`]: crate::files::FilesError::NotADirectory
     pub fn apply_files_event(&mut self, event: FilesEvent) -> Result<Option<ProjectId>, AppError> {
@@ -110,6 +110,9 @@ impl App {
             }
             FilesOwner::Paths => {
                 self.paths_resolved(request, answers)?;
+            }
+            FilesOwner::CheckFolders => {
+                self.check_folders_read(request, answers)?;
             }
             FilesOwner::Cleanup => {
                 self.cleanup_resolved(request, answers);

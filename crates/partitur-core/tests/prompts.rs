@@ -684,7 +684,7 @@ fn tools_md(run: &Run, sessions: &Sessions) -> String {
 /// `checker.md`: the prompt a command checker judges `git -C api status` with, a command the
 /// built-in table does not pass. The facts are the ones the app hands the checker of the
 /// sample's orchestrator: its folder, the root; the protected folders, the root and both
-/// repositories, since neither child works in a worktree; and the two workflow folders. The
+/// repositories, since neither child works in a worktree; and the free folders. The
 /// prompt comes from the function that builds it, since the app joins these paths, which reads
 /// otherwise on Windows. A checker reads nothing else, which is checked here since the file
 /// says so.
@@ -696,12 +696,12 @@ fn checker_md() -> String {
     assert!(!passes(command, &AllowedCommands::default()));
     let folder = at(ROOT);
     let protected = ["", "/api", "/web"].map(|below| at(format!("{ROOT}{below}")));
-    let workflow = ["docs/superpowers", ".superpowers"].map(|name| at(format!("{ROOT}/{name}")));
+    let free = ["docs", ".superpowers", "_bmad-output"].map(|name| at(format!("{ROOT}/{name}")));
     let facts = CheckFacts {
         command,
         folder: &folder,
         protected: &protected,
-        workflow: &workflow,
+        free: &free,
     };
     let said = "A command checker gets no system text, no tool guide and no tool. This prompt is all it reads.\n";
     [

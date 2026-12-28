@@ -3235,8 +3235,7 @@ impl App {
             match command_step(&call, &allowed, model) {
                 CommandStep::Passes => {}
                 CommandStep::Check { command, model } => {
-                    return self
-                        .check_command(session, permission, call, options, &command, &model);
+                    return self.check_command(session, permission, call, options, command, &model);
                 }
                 CommandStep::Ask => return self.ask_of_user(session, permission, call, options),
             }

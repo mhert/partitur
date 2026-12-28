@@ -164,16 +164,11 @@ impl PathCheck {
     }
 
     /// The queries whose answers [`check`](Self::check) decides on: one
-    /// [`FilesQuery::Resolve`] of the [`paths`](Self::paths), then a [`FilesQuery::Read`] of
-    /// each workflow module's configuration file in the working folder, in [`ModuleId::ALL`]
-    /// order, so the folders are those its configuration names when the call is made.
+    /// [`FilesQuery::Resolve`] of the [`paths`](Self::paths), then the [`config_queries`] of the
+    /// working folder, so the folders are those its configuration names when the call is made.
     pub(crate) fn queries(&self) -> Vec<FilesQuery> {
         let mut queries = vec![FilesQuery::Resolve(self.paths())];
-        queries.extend(
-            self.config_files()
-                .into_iter()
-                .map(|(_, path)| FilesQuery::Read(path)),
-        );
+        queries.extend(config_queries(&self.cwd));
         queries
     }
 
@@ -186,13 +181,7 @@ impl PathCheck {
             Some(Ok(FilesAnswer::Resolved(resolved))) => resolved,
             _ => Vec::new(),
         };
-        let mut context = SessionContext::default();
-        for ((module, _), answer) in self.config_files().into_iter().zip(answers) {
-            if let Ok(FilesAnswer::Read(Some(text))) = answer {
-                context.workflow_config.push((module, text));
-            }
-        }
-        self.check(&resolved, &context)
+        self.check(&resolved, &config_context(answers))
     }
 
     /// Every path whose facts [`check`](Self::check) may look at, each once, as written: the
@@ -250,14 +239,36 @@ impl PathCheck {
             ),
         }
     }
+}
 
-    /// Each workflow module's configuration file in the working folder, with its module.
-    fn config_files(&self) -> Vec<(ModuleId, MachinePath)> {
-        ModuleId::ALL
-            .into_iter()
-            .filter_map(|module| Some((module, self.cwd.join(module.config_file()?))))
-            .collect()
+/// Each workflow module that has a configuration file, with that file's path relative to a
+/// working folder, in [`ModuleId::ALL`] order.
+fn config_files() -> impl Iterator<Item = (ModuleId, &'static str)> {
+    ModuleId::ALL
+        .into_iter()
+        .filter_map(|module| Some((module, module.config_file()?)))
+}
+
+/// The queries that read each workflow module's configuration file in the working folder `cwd`,
+/// in [`ModuleId::ALL`] order. [`config_context`] takes their answers.
+pub(crate) fn config_queries(cwd: &MachinePath) -> Vec<FilesQuery> {
+    config_files()
+        .map(|(_, file)| FilesQuery::Read(cwd.join(file)))
+        .collect()
+}
+
+/// What the `answers` to [`config_queries`] tell [`free_folders`]: the configuration of each
+/// workflow module. A file that could not be read counts as absent, as when it is missing.
+pub(crate) fn config_context(
+    answers: impl IntoIterator<Item = Result<FilesAnswer, FilesError>>,
+) -> SessionContext {
+    let mut context = SessionContext::default();
+    for ((module, _), answer) in config_files().zip(answers) {
+        if let Ok(FilesAnswer::Read(Some(text))) = answer {
+            context.workflow_config.push((module, text));
+        }
     }
+    context
 }
 
 /// The facts a resolution found, looked up by the path exactly as it was asked about.

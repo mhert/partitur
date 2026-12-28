@@ -4981,6 +4981,7 @@ fn the_check_tick_runs_only_while_a_check_is_pending() {
     let crate::test_support::Orchestrated {
         mut state,
         orchestrator,
+        files,
         ..
     } = crate::test_support::orchestrated_checking_commands();
     let idle = crate::app::subscription(&state);
@@ -5004,6 +5005,7 @@ fn the_check_tick_runs_only_while_a_check_is_pending() {
             command: Some("cargo test".into()),
         },
     );
+    settle_files(&mut state, &files);
     assert!(state.app.checks_pending());
     let checking = crate::app::subscription(&state);
     assert_eq!(

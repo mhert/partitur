@@ -20,6 +20,9 @@ pub(super) enum FilesOwner {
     Context,
     /// The resolution of the paths a permission request names.
     Paths,
+    /// The read of the configuration files that name the free folders the checker of an
+    /// orchestrator's command is told.
+    CheckFolders,
     /// The resolution of the worktrees a cleanup sheet lists.
     Cleanup,
     /// The question whether a folder exists.

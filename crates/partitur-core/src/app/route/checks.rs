@@ -6,13 +6,16 @@
 //! of the machine the orchestrator runs on, where its checker runs too. When no backend configured
 //! there has that name, or the project's `backends` setting does not allow it, the check is
 //! unavailable: the request is asked of the user, and the orchestrator is told so once until the
-//! error changes, a check goes ahead or it is closed. A command that could break out of the
-//! checker's prompt is asked of the user without a check. Any other command waits, as a request
-//! whose paths are resolved does: nothing grants it until the verdict, but it may be rejected or
-//! cancelled, and a turn's end settles it as any other request. The checker is told the command,
-//! the orchestrator's folder, the folders that must not change (that folder, the project's
-//! repositories and the worktrees of the orchestrator's children) and the workflow folders under
-//! the orchestrator's folder (`docs/superpowers` and `.superpowers`).
+//! error changes, a check goes ahead or it is closed. Any other command waits, as a request whose
+//! paths are resolved does: nothing grants it until the verdict, but it may be rejected or
+//! cancelled, and a turn's end settles it as any other request.
+//!
+//! It waits first for the files port to read the configuration files that name the free folders,
+//! the ones an edit is allowed in too ([`free_folders`]); one that cannot be read counts as
+//! absent. Then the checker is told the command, the orchestrator's folder, the folders that must
+//! not change (that folder, the project's repositories and the worktrees of the orchestrator's
+//! children) and the free folders. A command that could break out of the checker's prompt is asked
+//! of the user without a check.
 //!
 //! A verdict that the command writes rejects the request and tells the user why in the
 //! orchestrator's transcript. A verdict that it does not write decides it as any request of the
@@ -30,14 +33,16 @@
 
 use crate::app::checkers::{
     CheckRequest, CheckerEffect, disallowed_backend_error, no_backend_error, protected_folders,
-    unavailable_notice, workflow_folders,
+    unavailable_notice,
 };
-use crate::app::permissions::{PermissionCall, rejecting_option};
-use crate::app::{App, AppError};
+use crate::app::permissions::{PendingCheck, PermissionCall, rejecting_option};
+use crate::app::{App, AppError, FilesAnswers};
 use crate::backend::{BackendEvent, PermissionOption, PromptContent, SessionSetup};
 use crate::command_check::{CheckFacts, CheckModel, CheckOutcome, CommandVerdict, check_prompt};
+use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, ProjectId, SessionId};
-use crate::orchestrator::{PathDecision, command_denial_notice};
+use crate::machine_path::MachinePath;
+use crate::orchestrator::{PathDecision, command_denial_notice, config_context, free_folders};
 use crate::proposal_settings::configured_backend;
 use crate::record::TranscriptRecord;
 use crate::session::Status;
@@ -51,8 +56,10 @@ impl App {
         self.checkers.pending()
     }
 
-    /// Checks the command `command` of `session`'s request `permission` for `call`, offering
-    /// `options`, with `model`, as [the module](self) describes.
+    /// Starts the check of the command `command` of `session`'s request `permission` for `call`,
+    /// offering `options`, with `model`, as [the module](self) describes: the request waits, and
+    /// the free folders are read, which [`check_folders_read`](Self::check_folders_read) goes on
+    /// with.
     ///
     /// # Errors
     ///
@@ -64,7 +71,7 @@ impl App {
         permission: PermissionId,
         call: PermissionCall,
         options: Vec<PermissionOption>,
-        command: &str,
+        command: String,
         model: &CheckModel,
     ) -> Result<(), AppError> {
         let found = self.session(session)?;
@@ -85,31 +92,64 @@ impl App {
                 return self.ask_of_user(session, permission, call, options);
             }
         };
-        let found = self.session(session)?;
-        let cwd = found.cwd.clone();
-        let protected = protected_folders(
-            &cwd,
-            &self.project(&found.project)?.repositories,
-            &self.sessions.child_worktrees(session),
-        );
-        let workflow = workflow_folders(&cwd);
-        let facts = CheckFacts {
+        let check = PendingCheck {
             command,
-            folder: &cwd,
-            protected: &protected,
-            workflow: &workflow,
-        };
-        let Some(prompt) = check_prompt(&facts) else {
-            return self.ask_of_user(session, permission, call, options);
-        };
-        self.permissions
-            .check_command(session, permission, call, options);
-        let request = CheckRequest {
-            orchestrator: session.clone(),
-            permission,
             backend,
             model: model.model.clone(),
-            cwd,
+            cwd: self.session(session)?.cwd.clone(),
+        };
+        let ask = self.permissions.check_command(
+            session,
+            permission,
+            call,
+            options,
+            check,
+            &mut self.ids,
+        );
+        self.perform_files([ask]);
+        Ok(())
+    }
+
+    /// Queues the check that waited for `request` at its orchestrator's checker, now that the
+    /// `answers` tell which folders are free. A command that cannot be put into the prompt is
+    /// asked of the user. Answers no check waits for change nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] or [`AppError::UnknownProject`] when the session or
+    /// its project is gone, and the first error of performing the checkers' effects.
+    pub(in crate::app) fn check_folders_read(
+        &mut self,
+        request: FilesRequestId,
+        answers: FilesAnswers,
+    ) -> Result<(), AppError> {
+        let Some((session, permission, check)) = self.permissions.folders_read(request) else {
+            return Ok(());
+        };
+        let protected = protected_folders(
+            &check.cwd,
+            &self.project(&self.session(&session)?.project)?.repositories,
+            &self.sessions.child_worktrees(&session),
+        );
+        let free: Vec<MachinePath> = free_folders(&config_context(answers))
+            .iter()
+            .map(|folder| check.cwd.join(folder))
+            .collect();
+        let facts = CheckFacts {
+            command: &check.command,
+            folder: &check.cwd,
+            protected: &protected,
+            free: &free,
+        };
+        let Some(prompt) = check_prompt(&facts) else {
+            return self.command_checked(&session, permission, &CheckOutcome::NotSent);
+        };
+        let request = CheckRequest {
+            orchestrator: session,
+            permission,
+            backend: check.backend,
+            model: check.model,
+            cwd: check.cwd,
             prompt,
         };
         let now = self.clock.now();

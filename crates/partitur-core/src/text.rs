@@ -57,13 +57,13 @@ mod tests {
         let filled = fill!(
             "check/command.md",
             protected = "/p\n",
-            workflow = "",
+            free = "",
             folder = "{x}",
             command = "ls"
         );
-        assert!(filled.contains("Protected folders:\n/p\n\nWorkflow folders"));
-        assert!(filled.contains("do not count):\n\nThe command runs in: {x}\n"));
-        assert!(filled.ends_with("\"reason\": \"<one short sentence>\"}"));
+        assert!(filled.contains("Protected folders:\n/p\n\nFree folders"));
+        assert!(filled.contains("a protected folder:\n\nThe command runs in: {x}\n"));
+        assert!(filled.ends_with("\"no_writes\" | \"unsure\"}"));
     }
 
     #[test]

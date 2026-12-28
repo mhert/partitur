@@ -325,8 +325,11 @@ is no orchestrator.
   asks about. Third-party MCP tools, which report the kind `other`, are not denied either.
 - An orchestrator's commands (execute requests) are denied only when they write inside its
   working folder, its repositories or its children's worktrees, outside the free folders
-  above; effects elsewhere (reading a GitHub issue, moving a Jira ticket) are fine. A command
-  that does not write is asked like a read, or granted when its auto-allow is on. Partitur
+  above: when they create, change, move or delete files there or change a repository, as a
+  commit, a checkout or a new branch does. Tests and builds count too, since they leave files
+  behind. Effects elsewhere (moving a Jira ticket, closing a GitHub issue, a file in `/tmp`) are
+  fine, and so are `git status` and `git fetch`, which update only git's own caches and
+  remote-tracking refs. A command that does not write is asked like a read, or granted when its auto-allow is on. Partitur
   decides in this order:
   1. Commands that pass an allowlist are not writing, with no model involved. The command is
      split into simple commands at `|`, `&&`, `||` and `;`, and each must be allowed. The
@@ -346,13 +349,14 @@ is no orchestrator.
      substitution, subshells, here-docs, `eval`, `xargs`, `env` or `sudo` prefixes, variable
      assignments, and output redirections other than to `/dev/null`.
   3. What the allowlist does not allow goes to the model of
-     [`command_check_model`](configuration.md#settings), in a hidden checker session. It
-     answers `writes` (the request is denied with the notice
+     [`command_check_model`](configuration.md#settings), in a hidden checker session, a
+     command of several lines as well. The model is told the protected and the free folders,
+     read as for an edit. It answers `writes` (the request is denied with the notice
      `denied: an orchestrator session may inspect but never change; delegate "<title>" (execute) to a child session (<reason>)`,
      the reason being the model's), `no_writes` (not writing) or `unsure`. An unreadable
      answer, an error, a timeout or no model at all means you are asked.
-  A command that contains `<command` or `</command`, or a control character, is never sent
-  to the model: it is asked. Only a backend that runs Claude Code can check commands; with
+  A command that contains `<command` or `</command`, or a control character other
+  than a tab or a line feed, is never sent to the model: it is asked. Only a backend that runs Claude Code can check commands; with
   any other, the checker fails with `only Claude Code can check commands` and commands are
   asked.
 

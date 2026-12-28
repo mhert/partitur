@@ -8,8 +8,9 @@
 //! from [`Ids`] and returns it with the check's queries as a [`FilesAsk`], and
 //! [`Permissions::resolved`] finds the request again by that id. Until then nothing grants
 //! it: only a rejection or a cancel may answer it. An orchestrator's command a checker judges
-//! waits the same way ([`Permissions::check_command`]) until [`Permissions::checked`] takes it
-//! for the verdict.
+//! waits the same way: [`Permissions::check_command`] returns the [`FilesAsk`] that reads which
+//! folders are free, [`Permissions::folders_read`] hands the check out once that is answered,
+//! and the request goes on waiting until [`Permissions::checked`] takes it for the outcome.
 //!
 //! What happens to a new request is a rule without state: [`own_tool`] finds the option that
 //! allows a Partitur tool at once, [`path_check`] tells whose paths wait for the files port,
@@ -37,9 +38,9 @@ use super::sessions::Sessions;
 use crate::backend::{AgentUpdate, PermissionKind, PermissionOption, ToolKind};
 use crate::command_check::{AllowedCommands, CheckModel, passes};
 use crate::files::FilesRequestId;
-use crate::ids::{PermissionId, PermissionOptionId, SessionId};
+use crate::ids::{BackendId, PermissionId, PermissionOptionId, SessionId};
 use crate::machine_path::MachinePath;
-use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
+use crate::orchestrator::{PathCheck, PathDecision, config_queries, denial_notice, restrained};
 use crate::record::TranscriptRecord;
 use crate::session::{Session, Status};
 use crate::transcript::Transcript;
@@ -122,6 +123,28 @@ pub(super) struct Resolved {
     pub(super) check: PathCheck,
 }
 
+/// The check of an orchestrator's command that waits for the free folders to be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PendingCheck {
+    /// The command to judge.
+    pub(super) command: String,
+    /// The backend the checker runs on.
+    pub(super) backend: BackendId,
+    /// The model that judges it.
+    pub(super) model: String,
+    /// The orchestrator's working folder.
+    pub(super) cwd: MachinePath,
+}
+
+/// A request whose command a checker judges.
+#[derive(Debug)]
+struct Checking {
+    /// The tool call the permission is asked for.
+    call: PermissionCall,
+    /// The check and the request to the files port it waits for, until that is answered.
+    pending: Option<(FilesRequestId, PendingCheck)>,
+}
+
 /// A request that waits for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Asked<'a> {
@@ -153,9 +176,9 @@ pub(super) struct Permissions {
     /// The requests of `waiting` that only the user may grant: an orchestrator's command the
     /// allowlist did not pass. Turning auto-allow on leaves them waiting.
     user_only: HashSet<(SessionId, PermissionId)>,
-    /// The requests of `waiting` whose command a checker judges, with the tool call each is
-    /// asked for; none of them is granted until the verdict.
-    checking: HashMap<(SessionId, PermissionId), PermissionCall>,
+    /// The requests of `waiting` whose command a checker judges, the read of the free folders
+    /// before it included; none of them is granted until the verdict.
+    checking: HashMap<(SessionId, PermissionId), Checking>,
 }
 
 impl Permissions {
@@ -247,17 +270,45 @@ impl Permissions {
     }
 
     /// Keeps the request `permission` of `session` for `call`, offering `options`, waiting
-    /// for a checker's verdict on its command.
+    /// for a checker's verdict on its command, and returns the request that reads the
+    /// configuration files naming the free folders `check` needs first, under an id drawn for
+    /// [`FilesOwner::CheckFolders`].
     pub(super) fn check_command(
         &mut self,
         session: &SessionId,
         permission: PermissionId,
         call: PermissionCall,
         options: Vec<PermissionOption>,
-    ) {
+        check: PendingCheck,
+        ids: &mut Ids,
+    ) -> FilesAsk {
+        let request = ids.files(FilesOwner::CheckFolders);
+        let queries = config_queries(&check.cwd);
         let key = (session.clone(), permission);
         self.waiting.insert(key.clone(), options);
-        self.checking.insert(key, call);
+        self.checking.insert(
+            key,
+            Checking {
+                call,
+                pending: Some((request, check)),
+            },
+        );
+        FilesAsk { request, queries }
+    }
+
+    /// Hands out the check that waited for the files `request`, with its session and request,
+    /// which goes on waiting for the verdict; `None` when none waits for it any more: it was
+    /// answered, lapsed or its session forgotten.
+    pub(super) fn folders_read(
+        &mut self,
+        request: FilesRequestId,
+    ) -> Option<(SessionId, PermissionId, PendingCheck)> {
+        self.checking
+            .iter_mut()
+            .find_map(|((session, permission), checking)| {
+                let (_, check) = checking.pending.take_if(|(asked, _)| *asked == request)?;
+                Some((session.clone(), *permission, check))
+            })
     }
 
     /// Takes the request `permission` of `session` that waited for a checker's verdict off
@@ -270,7 +321,7 @@ impl Permissions {
         permission: PermissionId,
     ) -> Option<(PermissionCall, Vec<PermissionOption>)> {
         let key = (session.clone(), permission);
-        let call = self.checking.remove(&key)?;
+        let Checking { call, .. } = self.checking.remove(&key)?;
         let options = self.waiting.remove(&key)?;
         Some((call, options))
     }

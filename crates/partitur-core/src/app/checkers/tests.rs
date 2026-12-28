@@ -789,10 +789,6 @@ fn the_folders_are_the_orchestrators_its_repositories_and_its_childrens_worktree
         ),
         [at("/p"), at("/p/api"), at("/p/web"), at("/wt/a"),]
     );
-    assert_eq!(
-        workflow_folders(&at("/p")),
-        [at("/p/docs/superpowers"), at("/p/.superpowers"),]
-    );
 }
 
 #[test]

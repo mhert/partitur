@@ -1036,15 +1036,45 @@ fn a_request_only_the_user_may_grant_waits_but_is_not_grantable() {
     assert!(permissions.grantable_of(&other).is_empty());
 }
 
+/// The check of `command` in `/p`.
+fn pending_check(command: &str) -> PendingCheck {
+    PendingCheck {
+        command: command.into(),
+        backend: BackendId::try_from("claude").unwrap(),
+        model: "haiku".into(),
+        cwd: at("/p"),
+    }
+}
+
+/// Keeps `session`'s request `permission` waiting for the verdict on `command`.
+fn check_waiting(
+    permissions: &mut Permissions,
+    ids: &mut Ids,
+    session: &SessionId,
+    permission: PermissionId,
+    command: &str,
+) -> FilesAsk {
+    permissions.check_command(
+        session,
+        permission,
+        command_call(Some(command)),
+        options(),
+        pending_check(command),
+        ids,
+    )
+}
+
 #[test]
 fn a_command_being_checked_waits_and_may_only_be_rejected_or_cancelled() {
     let mut permissions = Permissions::default();
+    let mut ids = Ids::new();
     let session = SessionId::new();
-    permissions.check_command(
+    check_waiting(
+        &mut permissions,
+        &mut ids,
         &session,
         PermissionId(1),
-        command_call(Some("cargo test")),
-        options(),
+        "cargo test",
     );
 
     let (allow, reject) = (
@@ -1062,16 +1092,12 @@ fn a_command_being_checked_waits_and_may_only_be_rejected_or_cancelled() {
 #[test]
 fn a_checked_command_is_given_once_with_its_call_and_options() {
     let mut permissions = Permissions::default();
+    let mut ids = Ids::new();
     let (session, other) = (SessionId::new(), SessionId::new());
     for id in [&session, &other] {
-        permissions.check_command(id, PermissionId(2), command_call(Some("make")), options());
+        check_waiting(&mut permissions, &mut ids, id, PermissionId(2), "make");
     }
-    permissions.check_command(
-        &session,
-        PermissionId(1),
-        command_call(Some("ls")),
-        options(),
-    );
+    check_waiting(&mut permissions, &mut ids, &session, PermissionId(1), "ls");
     assert_eq!(
         permissions.checking_of(&session),
         [PermissionId(1), PermissionId(2)]
@@ -1090,20 +1116,11 @@ fn a_checked_command_is_given_once_with_its_call_and_options() {
 #[test]
 fn an_answered_or_forgotten_command_is_not_checked_any_more() {
     let mut permissions = Permissions::default();
+    let mut ids = Ids::new();
     let (session, other) = (SessionId::new(), SessionId::new());
-    permissions.check_command(
-        &session,
-        PermissionId(1),
-        command_call(Some("a")),
-        options(),
-    );
-    permissions.check_command(
-        &session,
-        PermissionId(2),
-        command_call(Some("b")),
-        options(),
-    );
-    permissions.check_command(&other, PermissionId(1), command_call(Some("c")), options());
+    check_waiting(&mut permissions, &mut ids, &session, PermissionId(1), "a");
+    check_waiting(&mut permissions, &mut ids, &session, PermissionId(2), "b");
+    check_waiting(&mut permissions, &mut ids, &other, PermissionId(1), "c");
 
     permissions.answered(&session, PermissionId(1));
     assert!(permissions.checked(&session, PermissionId(1)).is_none());
@@ -1123,4 +1140,33 @@ fn a_request_waiting_without_a_check_is_not_checked() {
 
     assert!(permissions.checked(&session, PermissionId(1)).is_none());
     assert!(permissions.any_of(&session));
+}
+
+#[test]
+fn a_check_waits_for_the_free_folders_and_is_handed_out_once() {
+    let mut permissions = Permissions::default();
+    let mut ids = Ids::new();
+    let (session, other) = (SessionId::new(), SessionId::new());
+    let first = check_waiting(&mut permissions, &mut ids, &session, PermissionId(1), "a");
+    let second = check_waiting(&mut permissions, &mut ids, &other, PermissionId(1), "b");
+
+    assert_eq!(
+        first.queries,
+        [FilesQuery::Read(at("/p/_bmad/config.toml"))]
+    );
+    assert_eq!(
+        ids.files_owner(first.request),
+        Some(FilesOwner::CheckFolders)
+    );
+    assert_eq!(
+        permissions.folders_read(second.request),
+        Some((other.clone(), PermissionId(1), pending_check("b")))
+    );
+    assert_eq!(permissions.folders_read(second.request), None);
+    // Both go on waiting for their verdicts.
+    assert_eq!(permissions.checking_of(&other), [PermissionId(1)]);
+    assert_eq!(permissions.checking_of(&session), [PermissionId(1)]);
+
+    permissions.answered(&session, PermissionId(1));
+    assert_eq!(permissions.folders_read(first.request), None);
 }

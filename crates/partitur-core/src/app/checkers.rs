@@ -94,12 +94,6 @@ pub(super) fn protected_folders(
         .collect()
 }
 
-/// The workflow folders under an orchestrator's folder `cwd`, where the workflows' own files
-/// may change.
-pub(super) fn workflow_folders(cwd: &MachinePath) -> [MachinePath; 2] {
-    [cwd.join("docs/superpowers"), cwd.join(".superpowers")]
-}
-
 /// The error of a checker whose agent does not offer `model` on `backend`.
 fn model_not_offered(model: &str, backend: &BackendId) -> String {
     format!("the model \"{model}\" is not offered by {backend}")
