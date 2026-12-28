@@ -14,66 +14,125 @@ work in parallel and report back. It speaks the Agent Client Protocol: Claude Co
 Copilot, opencode, Gemini CLI and Antigravity CLI are supported.
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tree-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/tree-light.png">
+  <img alt="The session tree: two projects with their orchestrators and sessions, each with its status, context usage and last activity" src="docs/images/tree-light.png" width="100%">
+</picture>
+
+## What it does
+
+### One plan, many repositories
+
+- **Split a change.** An orchestrator proposes one child session per repository. Edit, approve
+  or reject the split before anything runs, and give each child its own backend, model, effort,
+  review setting and branch.
+- **Follow the children.** A bar sums up how many are done, running or waiting, and the flow
+  rail names the child at work on each task of the plan. A child's questions and gates go to the
+  orchestrator, which decides them or asks you; permission requests always stay yours.
+- **Change course midway.** The orchestrator can propose another backend, model, effort or
+  review setting for a running child. Nothing changes until you approve the card.
+- **Hand work off.** A plain session can propose a new session for work that should run on its
+  own, and every session can list and read the other sessions of its project.
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/split-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/split-light.png">
   <img alt="An orchestrator's proposed split: one child session per repository, waiting for approval" src="docs/images/split-light.png" width="100%">
 </picture>
 
-- **One plan, many repositories.** Edit, approve or reject every split before anything runs,
-  and give each child its own backend, model, effort and review setting. The flow rail names
-  the child at work on each task of the orchestrator's plan.
-- **Spec-driven, with you at the gates.** The design and the plan open in the Spec tab;
-  approve them, or request changes, before execution starts. The flow rail shows the
-  task at work and its test-driven phase, and `G` jumps to the session that has waited longest.
-  A BMAD run gets the same treatment: an orchestrator leads it and runs one child per
-  workflow, from the brief and PRD through sprint planning to each story's build, review and
-  the retrospective, and each document and verdict waits for you at its gate.
-- **Review the agent's commits.** Choose per session whether the agent asks for a review
-  after each unit of work or at the end. The Review tab shows the commits since the last
-  review with their messages and a diff coloured by language; approve them, or request
-  changes, and the agent goes on.
-- **New or existing branches.** Start a session in the main checkout or a worktree, on the
-  branch as it is, a new one, or one that already exists, including a worktree it already
-  has. Split cards offer the same. Cleanup leaves branches and worktrees that other sessions
-  share or that were there before, and says why.
-- **Every agent at a glance.** The main window is a session tree per project, not an editor:
-  live status and workflow step, `asks you` where a session waits for you, a dot where an
-  agent answered since you last looked, and `Ctrl F` to search every session by title or
-  conversation. The Env tab shows what shaped a session: instruction files, model, effort,
-  backend.
-- **Pick up where you left off.** Every session keeps its own prompt draft and attachments
-  across restarts, and `↑` in an empty prompt recalls earlier ones. Drop or paste files and screenshots onto
-  the window to attach them. Sessions that were cut off when Partitur closed resume with one
-  click, or all at once. `Escape` stops a turn, and `Alt ↑` and `Alt ↓` move between
-  sessions.
-- **Bring your Claude Code sessions.** `partitur import --claude` puts the sessions you ran in
-  Claude Code into the tree, in their projects, ready to resume.
-- **Let another computer do the work.** Pair Partitur with a Linux computer in your network, and
-  the agents of a project run there, with their linters and tests, while the sessions stay on
-  yours. See [Another computer's agents](docs/remote.md).
-- **Desktop notifications** when a session needs you, with a click that opens it.
-- **Update notice** when a newer release is out, with a link to its page.
-- **Safe by default.** Partitur denies the orchestrator's edit, delete, move and execute
-  requests, so it plans and inspects while the children change code. Only you close a gate.
-  Branches and worktrees are removed only when you tick their box.
-- **Native and fast.** Written in Rust with iced. Git and agent work run in the background, so
-  the window stays responsive, in light and dark.
-- **Built on ACP.** Claude Code, GitHub Copilot CLI, opencode, Gemini CLI and Antigravity CLI keep their own
-  setup, instruction files and accounts; several accounts can run side by side as backends.
-- **Widgets inline.** A tool whose MCP server ships an MCP App shows its widget right under the
-  tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer;
-  on an older macOS Partitur runs and widgets fall back to the tool's text.
-- **Agents can draw.** An agent can show you a diagram or a sketch as an SVG, or a whole HTML
-  page, in a viewer over the window that follows your light or dark theme, and it can show you
-  a picture file such as a screenshot. All of it stays in the transcript, so you can open it
-  again. HTML pages need the embedded Chromium; SVG works
-  everywhere.
+### Spec-driven, with you at the gates
+
+- **Superpowers.** The design and the plan open in the Spec tab; approve them, or request
+  changes, before execution starts. The flow rail shows the task at work and its test-driven
+  phase, and `G` jumps to the session that has waited longest.
+- **BMAD.** An orchestrator leads the run with one child per workflow, from the brief and PRD
+  through sprint planning to each story's build, review and the retrospective. Each document
+  and verdict waits at its gate.
+- **Questions as cards.** An agent that needs a choice shows its options as a card. Click one,
+  press its number or type your own answer.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/spec-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/images/spec-light.png">
   <img alt="The Spec tab: the flow rail above, the plan with its tasks, and the gate bar to approve it or request changes" src="docs/images/spec-light.png" width="100%">
 </picture>
+
+### Review what the agent commits
+
+- **Reviews.** Choose per session whether the agent asks for a review after each unit of work
+  or at the end. The Review tab shows the commits since the last review with their messages and
+  a diff coloured by language; approve them, or request changes, and the agent goes on.
+- **New or existing branches.** Start a session in the main checkout or a worktree, on the
+  branch as it is, a new one, or one that already exists, including a worktree it already has.
+  Cleanup leaves branches and worktrees that other sessions share or that were there before,
+  and says why.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/review-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/review-light.png">
+  <img alt="The Review tab: the commits an agent made since the last review, their diff, and the buttons to approve them or request changes" src="docs/images/review-light.png" width="100%">
+</picture>
+
+### Let another computer do the work
+
+- **Agents on a host.** Pair Partitur with a Linux computer in your network, and the agents of
+  a project run there, with their linters and tests, while the sessions and transcripts stay on
+  yours. Projects on a host sit in the same tree as your own.
+- **Paired with a code.** `partitur pair` on the host prints a code that works once; the Hosts
+  page of the settings takes it. From then on the two computers know each other by certificate.
+- **Runs as a service.** The Arch and Debian packages bring a systemd user service, and the host
+  stays awake for as long as a computer is connected.
+
+See [Another computer's agents](docs/remote.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/host-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/host-light.png">
+  <img alt="The sheet that opens a folder on another computer, with its folders and the git repositories among them" src="docs/images/host-light.png" width="100%">
+</picture>
+
+### Every agent at a glance
+
+- **A tree, not an editor.** The main window shows the sessions of each project with their live
+  status and workflow step, `asks you` where one waits for you, and a dot where an agent answered
+  since you last looked. Archive what is done and restore it later.
+- **Search.** `Ctrl F` finds a session by its title or by what was said in it, and forgives
+  small typos.
+- **What shaped a session.** The Env tab shows its instruction files, model, effort and backend.
+- **Desktop notifications** when a session needs you, with a click that opens it. Choose which
+  events notify, and for which project.
+- **Pick up where you left off.** Every session keeps its own prompt draft and attachments
+  across restarts, and `↑` in an empty prompt recalls earlier ones. Sessions that were cut off
+  when Partitur closed resume with one click, or all at once.
+- **Files in and out.** Drop or paste files and screenshots onto the window to attach them.
+  Paths and URLs in an answer are links, and files open in the editor you set, at the right
+  line. Copy an answer or a code block with one click.
+- **Agents can draw.** An agent can show you a diagram as an SVG, a whole HTML page or a picture
+  file such as a screenshot, in a viewer over the window. All of it stays in the transcript, so
+  you can open it again. HTML pages need the embedded Chromium; the others work everywhere.
+- **Widgets inline.** A tool whose MCP server ships an MCP App shows its widget right under the
+  tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer;
+  on an older macOS Partitur runs and widgets fall back to the tool's text.
+
+### Your agents, your rules
+
+- **Built on ACP.** Claude Code, GitHub Copilot CLI, opencode, Gemini CLI and Antigravity CLI
+  keep their own setup, instruction files and accounts; several accounts can run side by side as
+  backends.
+- **Orchestrators don't touch your code.** Partitur denies an orchestrator's edits outside its
+  planning folders, such as `docs/`. On Claude Code it can run commands that write nothing in the
+  repositories; a model you choose can judge the ones Partitur does not know, and without one you
+  are asked. On the other supported agents an orchestrator gets no shell.
+- **Only you clean up.** Branches and worktrees are removed only when you tick their box.
+- **Settings in the window.** `Ctrl ,` opens them for the app, a project or a repository:
+  backends, hosts, worktree paths, openers and notifications. A project can restrict the
+  backends and models its agents may propose. It is all plain TOML, and edits by hand keep their
+  comments.
+- **Bring your Claude Code sessions.** `partitur import --claude` puts the sessions you ran in
+  Claude Code into the tree, in their projects, ready to resume.
+- **Native and fast.** Written in Rust with iced, in light and dark. Git and agent work run in
+  the background, so the window stays responsive, and a notice tells you when a newer release is
+  out.
 
 ## Install
 
@@ -203,7 +262,8 @@ on stderr (default `partitur=info`).
 
 ## Quick start
 
-1. Click `open project folder` and pick one repository, or a folder holding several.
+1. Click `open project folder` and pick one repository, or a folder holding several. With a
+   host set up, pick the computer first.
 2. Click `+ new session` (or press `N` on the Projects tab) and pick a repository, or the
    orchestrator.
 3. Write a prompt. Review what comes back: an orchestrator's proposed split, or a design or
@@ -211,10 +271,11 @@ on stderr (default `partitur=info`).
 
 ## Documentation
 
-- [Configuration](docs/configuration.md): backends, accounts, worktree paths and other settings.
+- [Configuration](docs/configuration.md): backends, accounts, hosts, worktree paths and other
+  settings.
 - [Keyboard](docs/keyboard.md): every shortcut.
 - [Sessions](docs/sessions.md): starting, new and existing branches and worktrees, drafts,
-  widgets and drawings, reviews, notifications, archiving, deleting and importing from
+  widgets and drawings, questions, reviews, notifications, archiving, deleting and importing from
   Claude Code.
 - [Orchestration](docs/orchestration.md): how an orchestrator splits, steers and collects work.
 - [Another computer's agents](docs/remote.md): pairing with a host, working on it and running one.
