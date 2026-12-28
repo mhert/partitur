@@ -637,12 +637,12 @@ fn an_edit_in_a_childs_worktree_is_still_denied() {
             request_at(kind, &[disk.path("api/src/main.rs")])
         });
 
-        // The request offers nothing to reject with, so the denial cancels it.
+        // The request offers nothing to reject with, so the denial names no option.
         assert!(
             matches!(
                 call,
                 Call::RespondPermission {
-                    answer: PermissionAnswer::Cancelled,
+                    answer: PermissionAnswer::Rejected { option: None, .. },
                     ..
                 }
             ),
@@ -761,12 +761,12 @@ fn an_orchestrators_edit_outside_the_free_folders_is_still_denied() {
     for auto_allow in [false, true] {
         let (_, call) = ask_to_edit(auto_allow, "api/src/main.rs");
 
-        // The request offers nothing to reject with, so the denial cancels it.
+        // The request offers nothing to reject with, so the denial names no option.
         assert!(
             matches!(
                 call,
                 Call::RespondPermission {
-                    answer: PermissionAnswer::Cancelled,
+                    answer: PermissionAnswer::Rejected { option: None, .. },
                     ..
                 }
             ),

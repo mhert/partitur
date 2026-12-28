@@ -9,6 +9,7 @@ use crate::Role;
 use crate::app::generated::{Generated, final_message};
 use crate::app::{App, AppError};
 use crate::backend::{AgentUpdate, ChildState, ChildWait, SessionFailure};
+use crate::rejection::Rejection;
 use crate::testing::at;
 use crate::transcript::Transcript;
 
@@ -2982,6 +2983,28 @@ fn a_turn_the_agent_starts_while_a_late_request_waits_takes_the_request() {
     );
     assert_eq!(deferred(&fixture.app, &child), 0);
     assert_eq!(prompts(&fixture.backend, &child).len(), 2);
+}
+
+#[test]
+fn a_late_request_partitur_rejects_settles_as_one_the_user_answers() {
+    let Family {
+        mut fixture, child, ..
+    } = family();
+    finish(&mut fixture, &child, "done");
+    send(&mut fixture, &child, asking(1, "Edit api.rs"));
+    orchestrate(&mut fixture, &child);
+    assert_eq!(deferred(&fixture.app, &child), 1);
+
+    fixture
+        .app
+        .reject_permission(child.clone(), PermissionId(1), None, Rejection::by_rule())
+        .unwrap();
+
+    assert_eq!(responses_to(&fixture, &child), 1);
+    assert!(!fixture.app.standing().waits(&child).permission);
+    assert_eq!(deferred(&fixture.app, &child), 0);
+    assert_eq!(prompts(&fixture.backend, &child).len(), 2);
+    assert_eq!(status(&fixture.app, &child), Status::Running);
 }
 
 /// Opens a review of `session` over its commits, as its agent does while it is in a turn.

@@ -21,13 +21,13 @@
 //! decided, an unavailable checker as a failed check. A command the allowlist passed, or one no
 //! model judges, has no such record.
 //!
-//! A verdict that the command writes rejects the request and tells the user why in the
-//! orchestrator's transcript. A verdict that it does not write decides it as any request of the
-//! orchestrator: allowed with auto-allow, else asked. An unsure verdict, and a check that came
-//! to no verdict, asks it of the user, and auto-allow turned on later leaves it waiting. A
-//! verdict on a request that no longer waits
-//! for one (the user answered it, it lapsed, or the orchestrator was deleted) changes nothing.
-//! The checker's own permission requests are rejected. A checker that is unavailable tells the
+//! A verdict that the command writes rejects the request and tells the agent that the checker
+//! rejected it and why; the user reads the same in the recorded check. A verdict that it does not
+//! write decides it as any request of the orchestrator: allowed with auto-allow, else asked. An
+//! unsure verdict, and a check that came to no verdict, asks it of the user, and auto-allow turned
+//! on later leaves it waiting. A verdict on a request that no longer waits for one (the user
+//! answered it, it lapsed, or the orchestrator was deleted) changes nothing. The checker's own
+//! permission requests are rejected without a text. A checker that is unavailable tells the
 //! orchestrator so while it exists. A request settled without its verdict is withdrawn from its
 //! checker's queue. Closing a project closes its orchestrators' checkers and asks the user
 //! about the requests that waited for their verdicts. A create, model switch or prompt the
@@ -46,9 +46,10 @@ use crate::command_check::{CheckFacts, CheckModel, CheckOutcome, CommandVerdict,
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, ProjectId, SessionId};
 use crate::machine_path::MachinePath;
-use crate::orchestrator::{PathDecision, command_denial_notice, config_context, free_folders};
+use crate::orchestrator::{PathDecision, config_context, free_folders};
 use crate::proposal_settings::configured_backend;
 use crate::record::TranscriptRecord;
+use crate::rejection::Rejection;
 use crate::session::Status;
 use crate::tool_call::ToolRole;
 
@@ -366,9 +367,8 @@ impl App {
             } => {
                 let option = rejecting_option(&options);
                 self.permissions.held(orchestrator, permission, options);
-                self.answer_permission(orchestrator.clone(), permission, option)?;
-                let notice = command_denial_notice(&call.title, reason.as_str());
-                self.apply_update(orchestrator, &TranscriptRecord::Notice(notice))
+                let rejection = Rejection::by_checker(reason);
+                self.reject_permission(orchestrator.clone(), permission, option, rejection)
             }
             CheckOutcome::Judged {
                 verdict: CommandVerdict::NoWrites,

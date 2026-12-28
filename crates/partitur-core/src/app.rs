@@ -281,6 +281,7 @@ use crate::project::Project;
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
+use crate::rejection::{PermissionAnswer, Rejection};
 use crate::review::{OpenReview, ReviewDecision, ReviewState};
 use crate::session::{
     NEW_SESSION_TITLE, RESUMED_NOTICE, ReportedWorkspace, Scope, Session, SessionChoices,
@@ -1826,7 +1827,7 @@ impl App {
             return self.settle_turn(&id, outcome, drain);
         }
         for (permission, _) in self.permissions.of(&id) {
-            self.settle_permission(id.clone(), permission, None)?;
+            self.settle_permission(id.clone(), permission, PermissionAnswer::Cancelled)?;
         }
         self.backend.cancel(id)?;
         Ok(())
@@ -1856,22 +1857,45 @@ impl App {
         permission: PermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<(), AppError> {
-        if let Some(session) = self.settle_permission(session, permission, option)? {
+        if let Some(session) = self.settle_permission(session, permission, option.into())? {
             self.deliver_next(&session)?;
         }
         Ok(())
     }
 
-    /// Answers a permission request as [`answer_permission`](Self::answer_permission) does,
-    /// but sends no deferred prompt; returns the session when the answer returned it to the
+    /// Answers a permission request as [`answer_permission`](Self::answer_permission) does when
+    /// Partitur itself rejects the call, with its rejecting `option` if it offers one, and gives
+    /// the agent the `rejection` to read. The transcript records the answer as it records the
+    /// user's.
+    ///
+    /// # Errors
+    ///
+    /// As [`answer_permission`](Self::answer_permission).
+    pub(in crate::app) fn reject_permission(
+        &mut self,
+        session: SessionId,
+        permission: PermissionId,
+        option: Option<PermissionOptionId>,
+        rejection: Rejection,
+    ) -> Result<(), AppError> {
+        let answer = PermissionAnswer::Rejected { option, rejection };
+        if let Some(session) = self.settle_permission(session, permission, answer)? {
+            self.deliver_next(&session)?;
+        }
+        Ok(())
+    }
+
+    /// Settles a permission request with `answer`, as [`answer_permission`](Self::answer_permission)
+    /// and [`reject_permission`](Self::reject_permission) do, but sends no deferred prompt; returns the session when the answer returned it to the
     /// status it had outside a turn and its latest turn did not end as cancelled, so its next
     /// deferred prompt may go out.
     fn settle_permission(
         &mut self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<Option<SessionId>, AppError> {
+        let option = answer.option().cloned();
         if !self
             .permissions
             .may_answer(&session, permission, option.as_ref())
@@ -1879,7 +1903,7 @@ impl App {
             return Ok(None);
         }
         self.backend
-            .respond_permission(session.clone(), permission, option.clone().into())?;
+            .respond_permission(session.clone(), permission, answer)?;
         self.permissions.answered(&session, permission);
         self.checkers.withdraw(&session, permission);
         let answered = TranscriptRecord::PermissionAnswered {
@@ -3248,8 +3272,8 @@ impl App {
     /// may do is known as `decision`, as [`verdict`] decides: an `orchestrator`'s read inside
     /// its children's worktrees is allowed, and its edit, delete or move is denied
     /// unless it edits only in its free folders; otherwise it is allowed when the session
-    /// grants without asking, and waits for the user when not. A denial is answered before its
-    /// notice is recorded.
+    /// grants without asking, and waits for the user when not. A denial tells the agent that a
+    /// rule rejected the call, and is answered before its notice is recorded.
     fn permission_decided(
         &mut self,
         session: &SessionId,
@@ -3267,7 +3291,8 @@ impl App {
             }
             Verdict::Deny { option, notice } => {
                 self.permissions.held(session, permission, options);
-                self.answer_permission(session.clone(), permission, option)?;
+                let rejection = Rejection::by_rule();
+                self.reject_permission(session.clone(), permission, option, rejection)?;
                 self.apply_update(session, &TranscriptRecord::Notice(notice))
             }
             Verdict::Ask => {
@@ -3317,7 +3342,11 @@ impl App {
             RequestsAtEnd::CancelWithAgent => {
                 for (permission, _) in self.permissions.of(session) {
                     // A cancel the backend refuses lapses below with the requests it leaves.
-                    let _ = self.settle_permission(session.clone(), permission, None);
+                    let _ = self.settle_permission(
+                        session.clone(),
+                        permission,
+                        PermissionAnswer::Cancelled,
+                    );
                 }
                 self.lapse_permissions(session)?;
             }

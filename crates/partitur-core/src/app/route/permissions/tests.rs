@@ -7,7 +7,7 @@
 )]
 
 use crate::machine_path::MachinePath;
-use crate::rejection::PermissionAnswer;
+use crate::rejection::{PermissionAnswer, Rejection};
 use crate::testing::at;
 use std::fs;
 
@@ -107,6 +107,18 @@ fn cancelled(session: &SessionId) -> Call {
     }
 }
 
+/// The denial by a rule of `session`'s first request, which offers nothing to reject with.
+fn denied(session: &SessionId) -> Call {
+    Call::RespondPermission {
+        session: session.clone(),
+        permission: PermissionId(1),
+        answer: PermissionAnswer::Rejected {
+            option: None,
+            rejection: Rejection::by_rule(),
+        },
+    }
+}
+
 fn last_entry(fixture: &Fixture, session: &SessionId) -> Option<Entry> {
     fixture
         .app
@@ -139,7 +151,7 @@ fn orchestrator_edit_outside_is_denied_after_resolution() {
 
     answer_files(fixture);
 
-    assert_eq!(responses(fixture), [cancelled(&parent)]);
+    assert_eq!(responses(fixture), [denied(&parent)]);
     assert_eq!(
         last_entry(fixture, &parent),
         Some(Entry::Notice(denial_notice("edit", "Change it")))
@@ -251,7 +263,7 @@ fn a_failed_resolution_denies_an_edit_and_asks_for_a_read() {
         request_at(ToolKind::Edit, &[cwd.join("docs/superpowers/x.md")]),
     );
     unavailable(fixture);
-    assert_eq!(responses(fixture), [cancelled(&parent)]);
+    assert_eq!(responses(fixture), [denied(&parent)]);
 
     let AgentUpdate::PermissionRequested { options, .. } = read_request() else {
         unreachable!("read_request is a permission request")

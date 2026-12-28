@@ -22,9 +22,8 @@ use crate::ids::{
     ToolCallId,
 };
 use crate::machine_path::MachinePath;
-use crate::orchestrator::command_denial_notice;
 use crate::record::TranscriptRecord;
-use crate::rejection::PermissionAnswer;
+use crate::rejection::{PermissionAnswer, Rejection};
 use crate::session::Status;
 use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::Call;
@@ -162,6 +161,22 @@ fn cancelled(session: &SessionId) -> Call {
     }
 }
 
+/// The rejection of `session`'s first request by the checker, for `reason`.
+fn rejected_by_checker(
+    session: &SessionId,
+    option: Option<PermissionOptionId>,
+    reason: &CheckReason,
+) -> Call {
+    Call::RespondPermission {
+        session: session.clone(),
+        permission: PermissionId(1),
+        answer: PermissionAnswer::Rejected {
+            option,
+            rejection: Rejection::by_checker(reason),
+        },
+    }
+}
+
 fn last_entry(fixture: &Fixture, session: &SessionId) -> Option<Entry> {
     fixture
         .app
@@ -256,20 +271,16 @@ fn a_writing_verdict_denies_with_the_models_reason() {
         r#"{"verdict":"writes","reason":"it builds into target"}"#,
     );
 
-    assert_eq!(responses(fixture, &parent), [cancelled(&parent)]);
+    let reason = CheckReason::from("it builds into target".to_owned());
     assert_eq!(
-        last_entry(fixture, &parent),
-        Some(Entry::Notice(command_denial_notice(
-            "Run cargo test",
-            "it builds into target"
-        )))
+        responses(fixture, &parent),
+        [rejected_by_checker(&parent, None, &reason)]
     );
-    assert_eq!(
+    // The card says so; no notice repeats it.
+    assert!(matches!(
         last_entry(fixture, &parent),
-        Some(Entry::Notice(
-            "denied: an orchestrator session may inspect but never change; delegate \"Run cargo test\" (execute) to a child session (it builds into target)".into()
-        ))
-    );
+        Some(Entry::Permission { .. })
+    ));
     assert_eq!(status(&fixture.app, &parent), Status::Running);
 }
 
@@ -294,11 +305,11 @@ fn a_writing_verdict_rejects_with_the_rejecting_option() {
 
     assert_eq!(
         responses(fixture, &parent),
-        [Call::RespondPermission {
-            session: parent.clone(),
-            permission: PermissionId(1),
-            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
-        }]
+        [rejected_by_checker(
+            &parent,
+            Some(PermissionOptionId::new("reject")),
+            &CheckReason::from("x".to_owned())
+        )]
     );
 }
 

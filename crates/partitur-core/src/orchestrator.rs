@@ -421,14 +421,6 @@ pub(crate) fn denial_notice(kind: &str, title: &str) -> String {
     )
 }
 
-/// The notice that tells the user an orchestrator's command `title` was denied by the model
-/// that judged it, for `reason`.
-pub(crate) fn command_denial_notice(title: &str, reason: &str) -> String {
-    format!(
-        "denied: an orchestrator session may inspect but never change; delegate \"{title}\" (execute) to a child session ({reason})"
-    )
-}
-
 /// The prompt that wakes an orchestrator after the user approved its proposal: one line per
 /// started child with its title, repository, session id, mode (`worktree`, `new branch`,
 /// `checked-out`, `existing branch` or `worktree on existing branch`), the branch it works on
@@ -783,10 +775,6 @@ mod tests {
         assert_eq!(
             denial_notice("execute", "Run cargo test"),
             "denied: an orchestrator session may inspect but never change; delegate \"Run cargo test\" (execute) to a child session"
-        );
-        assert_eq!(
-            command_denial_notice("Run cargo test", "it builds"),
-            "denied: an orchestrator session may inspect but never change; delegate \"Run cargo test\" (execute) to a child session (it builds)"
         );
     }
 

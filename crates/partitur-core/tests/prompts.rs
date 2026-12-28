@@ -35,11 +35,11 @@ use partitur_core::testing::{
 use partitur_core::tools::{ListedTool, listing};
 use partitur_core::{
     AgentUpdate, AllowedCommands, App, Approval, BackendEvent, BackendSessionId, BranchChoice,
-    CheckFacts, Created, Entry, GateDecision, GlobalSettings, ModuleEvent, OrchestratorTool,
-    PartiturTool, PeerTool, PlannedTask, ProjectId, PromptContent, ProposalId, ProposedChild,
-    ProposedSettings, Question, QuestionOption, RepositoryId, ReviewMode, Scope, SessionId,
-    SessionTool, SplitDraft, StopReason, Suggested, SuperpowersV7Event, TitleSource, ToolCall,
-    ToolNotes, ToolRole, check_prompt, passes, system_text, tool_guide,
+    CheckFacts, CheckReason, Created, Entry, GateDecision, GlobalSettings, ModuleEvent,
+    OrchestratorTool, PartiturTool, PeerTool, PlannedTask, ProjectId, PromptContent, ProposalId,
+    ProposedChild, ProposedSettings, Question, QuestionOption, Rejection, RepositoryId, ReviewMode,
+    Scope, SessionId, SessionTool, SplitDraft, StopReason, Suggested, SuperpowersV7Event,
+    TitleSource, ToolCall, ToolNotes, ToolRole, check_prompt, passes, system_text, tool_guide,
 };
 use serde_json::Value;
 
@@ -526,7 +526,8 @@ fn plain_md(run: &Run, sessions: &Sessions) -> String {
     .concat()
 }
 
-/// `orchestrator.md`: what the orchestrator read and every prompt it was sent, in order.
+/// `orchestrator.md`: what the orchestrator read, every prompt it was sent, in order, and what it
+/// reads when Partitur rejects a call.
 fn orchestrator_md(run: &Run, sessions: &Sessions) -> String {
     let headings = [
         "First prompt",
@@ -541,10 +542,22 @@ fn orchestrator_md(run: &Run, sessions: &Sessions) -> String {
     let own = prompts(run, &sessions.orchestrator);
     assert_eq!(own.len(), headings.len());
     let prompts: Vec<(&str, &String)> = headings.into_iter().zip(&own).collect();
+    let reason = CheckReason::from("git commit records a commit in api".to_owned());
+    let rejections = format!(
+        "\n## When Partitur rejects a call\n\n\
+         Claude Code reads one of these as the result of the call. Any other agent only learns that \
+         the call\nwas rejected. When the command checker judged that a command writes:\n\n\
+         ````text\n{}\n````\n\n\
+         When a rule rejected an edit, a deletion or a move:\n\n\
+         ````text\n{}\n````\n",
+        Rejection::by_checker(&reason).as_str(),
+        Rejection::by_rule().as_str(),
+    );
     [
         head("What an orchestrator receives", "orchestrator.md"),
         opening(run, ToolRole::Orchestrator, &sessions.orchestrator),
         sections(&prompts),
+        rejections,
     ]
     .concat()
 }

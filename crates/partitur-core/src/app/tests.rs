@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use crate::rejection::PermissionAnswer;
+use crate::rejection::{PermissionAnswer, Rejection};
 use crate::testing::at;
 use std::fs;
 
@@ -5978,7 +5978,10 @@ fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Rejected {
+                option: Some(PermissionOptionId::new("reject")),
+                rejection: Rejection::by_rule(),
+            },
         }
     );
     assert_eq!(
@@ -6059,7 +6062,10 @@ fn a_restrained_request_is_denied_even_with_auto_allow_on() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Rejected {
+                option: Some(PermissionOptionId::new("reject")),
+                rejection: Rejection::by_rule(),
+            },
         }
     );
     assert_eq!(
@@ -6110,7 +6116,10 @@ fn a_restrained_request_without_a_reject_option_is_cancelled() {
         Call::RespondPermission {
             session,
             permission: PermissionId(1),
-            answer: PermissionAnswer::Cancelled,
+            answer: PermissionAnswer::Rejected {
+                option: None,
+                rejection: Rejection::by_rule(),
+            },
         }
     );
 }
@@ -6211,7 +6220,10 @@ fn a_partitur_named_request_without_the_flag_is_restrained() {
         Call::RespondPermission {
             session,
             permission: PermissionId(1),
-            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Rejected {
+                option: Some(PermissionOptionId::new("reject")),
+                rejection: Rejection::by_rule(),
+            },
         }
     );
     assert_eq!(

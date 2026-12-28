@@ -192,3 +192,19 @@ settings approved by the user
 - Build the form · session child02 · claude · agent default · agent default · review none · applied
 </partitur-event>
 ````
+
+## When Partitur rejects a call
+
+Claude Code reads one of these as the result of the call. Any other agent only learns that the call
+was rejected. When the command checker judged that a command writes:
+
+````text
+Rejected by Partitur's command checker, not by the user: git commit records a commit in api
+An orchestrator may not change the repositories. Leave out the part that writes, or propose a child session for it.
+````
+
+When a rule rejected an edit, a deletion or a move:
+
+````text
+Rejected by a rule of Partitur, not by the user: an orchestrator may only edit files in its free folders, and never delete or move them with a tool. Propose a child session for this change.
+````

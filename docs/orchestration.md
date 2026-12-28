@@ -317,10 +317,13 @@ is no orchestrator.
   `checking paths…` and its allow buttons cannot be pressed, and turning on auto-allow
   meanwhile grants nothing, though denying it or `Stop` still answer it.
   When a path cannot be checked at all, the request is decided as one whose files lie
-  outside: an edit is denied and a read asked. The denial
-  applies only to tool calls that ask Partitur for permission, so calls your own Claude Code
-  allow-rules already permit (the settings under the Claude config folder in use) are not
-  denied. Likewise Partitur never sees Copilot's own allow-rules (`--allow-tool`, or an
+  outside: an edit is denied and a read asked. An orchestrator of Claude Code reads as the
+  call's result that a rule of Partitur rejected it, not you, and that a child session is the
+  place for the change ([the texts](prompts/orchestrator.md#when-partitur-rejects-a-call)). Any
+  other agent only learns that the call was rejected, and so does Claude Code when its adapter is
+  not the patched one Partitur's packages carry but, say, the one `npx` runs. The denial applies
+  only to tool calls that ask Partitur for permission, so calls your own Claude Code allow-rules
+  already permit (the settings under the Claude config folder in use) are not denied. Likewise Partitur never sees Copilot's own allow-rules (`--allow-tool`, or an
   `allow_always` answer Copilot keeps for a folder), so it cannot deny a call Copilot never
   asks about. Third-party MCP tools, which report the kind `other`, are not denied either.
 - An orchestrator's commands (execute requests) are denied only when they write inside its
@@ -329,8 +332,8 @@ is no orchestrator.
   commit, a checkout or a new branch does. Tests and builds count too, since they leave files
   behind. Effects elsewhere (moving a Jira ticket, closing a GitHub issue, a file in `/tmp`) are
   fine, and so are `git status` and `git fetch`, which update only git's own caches and
-  remote-tracking refs. A command that does not write is asked like a read, or granted when its auto-allow is on. Partitur
-  decides in this order:
+  remote-tracking refs. A command that does not write is asked like a read, or granted when its
+  auto-allow is on. Partitur decides in this order:
   1. Commands that pass an allowlist are not writing, with no model involved. The command is
      split into simple commands at `|`, `&&`, `||` and `;`, and each must be allowed. The
      built-in table knows read-only programs: listing and reading files (`ls`, `cat`, `head`,
@@ -351,10 +354,10 @@ is no orchestrator.
   3. What the allowlist does not allow goes to the model of
      [`command_check_model`](configuration.md#settings), in a hidden checker session, a
      command of several lines as well. The model is told the protected and the free folders,
-     read as for an edit. It answers `writes` (the request is denied with the notice
-     `denied: an orchestrator session may inspect but never change; delegate "<title>" (execute) to a child session (<reason>)`,
-     the reason being the model's), `no_writes` (not writing) or `unsure`. An unreadable
-     answer, an error, a timeout or no model at all means you are asked.
+     read as for an edit. It answers `writes` (the request is denied, and the agent reads
+     that the command checker rejected it and the model's reason, where it reads the reason of a
+     denied edit), `no_writes` (not writing) or `unsure`. An unreadable answer, an error, a
+     timeout or no model at all means you are asked.
 
   The card of a checked command keeps a line with what came of the check: the verdict and the
   model's reason (`checker · does not write · <reason>`), or why there is none
@@ -363,9 +366,9 @@ is no orchestrator.
   rejected says `rejected by the command checker`. A command the allowlist passed, or one you
   answered before the verdict, has no such line.
 
-  A command that contains `<command` or `</command`, or a control character other than a tab or a line feed,
-  is never sent to the model: it is asked, and its card says so. Only a backend that runs
-  Claude Code can check commands; with any other, the checker fails with
+  A command that contains `<command` or `</command`, or a control character other than a tab or
+  a line feed, is never sent to the model: it is asked, and its card says so. Only a backend that
+  runs Claude Code can check commands; with any other, the checker fails with
   `only Claude Code can check commands` and commands are asked.
 
   While the model checks, the request waits unanswered, as a path check does. Its card says

@@ -15,7 +15,7 @@ the place to read what your agents are told and to review a change of wording.
 
 A role's file follows the order in which the texts arrive: the system text, the tool guide, the
 names of the tools the role is offered, a first prompt, and then each prompt Partitur writes
-later.
+later. An orchestrator's file ends with what it reads when Partitur itself rejects a call.
 
 ## How to read them
 
@@ -79,6 +79,9 @@ differs is the channel that carries the system text and the tool guide.
 - Claude Code shows its model a tool server's instructions with every `<` written `&lt;`, so
   there the guide's tags read `&lt;partitur-tools>` and `&lt;partitur-workflow>`. The guide's
   sentences hold no `<` and arrive as they are.
+
+The reason for a call Partitur rejected goes beside the answer to the permission request, and only
+to Claude Code through the patched adapter. Any other agent learns the rejection alone.
 
 Everything else is a prompt and reaches every agent the same way: the blocks ahead of a first
 prompt, and the prompts Partitur writes itself. The tools are listed by Partitur's server, which

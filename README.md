@@ -154,11 +154,12 @@ configuration and data live in `%APPDATA%\mhert\partitur\`; uninstalling leaves 
 
 ### What it needs
 
-Every package carries the Claude Code ACP adapter, patched to show widgets, and the embedded
-Chromium (CEF) that draws them. The adapter runs on the Node.js the `.deb`, the AppImage, the
-macOS bundle and the Windows packages carry; the Arch package depends on the distribution's
-`nodejs` instead. The packages depend on `git`, and the `.deb` packages recommend Node.js, npm
-and `xdg-desktop-portal`, which apt installs by default. You need:
+Every package carries the Claude Code ACP adapter, patched to show widgets and to tell Claude why
+Partitur rejected a call, and the embedded Chromium (CEF) that draws the widgets. The adapter
+runs on the Node.js the `.deb`, the AppImage, the macOS bundle and the Windows packages carry; the
+Arch package depends on the distribution's `nodejs` instead. The packages depend on `git`, and the
+`.deb` packages recommend Node.js, npm and `xdg-desktop-portal`, which apt installs by default.
+You need:
 
 - Claude Code, installed and logged in, with `claude` on `PATH`: the bundled adapter runs it.
   Without one, Partitur runs the unpatched adapter through `npx`, which needs Node.js and
