@@ -9,23 +9,23 @@
 //!
 //! Once the agent answers the create, the checker looks for the model among the choices of the
 //! agent's model option. When the agent does not offer it, the checker is unavailable: that is
-//! reported once, every queued check is unsure, and the checker is closed. Otherwise it is
+//! reported once, every queued check has failed, and the checker is closed. Otherwise it is
 //! switched to the model, and the first queued check is prompted. A check that is prompted
 //! gathers the agent's text as its reply until the turn ends; a turn that ends normally is
-//! decided by [`read_answer`] on the reply, and a turn that ends otherwise or fails is unsure.
-//! Then the next queued check is prompted. Every permission request of the checker is rejected:
-//! it may do nothing.
+//! decided by [`read_answer`] on the reply, and a check whose turn ends otherwise or fails has
+//! failed. Then the next queued check is prompted. Every permission request of the checker is
+//! rejected: it may do nothing.
 //!
-//! A check that runs [`CHECK_TIMEOUT`] seconds or longer is cancelled and unsure. What the agent
-//! still says in the cancelled turn is ignored, and the next check is prompted once that turn
-//! ended. A checker whose cancelled turn does not end within another [`CHECK_TIMEOUT`] seconds is
+//! A check that runs [`CHECK_TIMEOUT`] seconds or longer is cancelled and timed out. What the
+//! agent still says in the cancelled turn is ignored, and the next check is prompted once that
+//! turn ended. A checker whose cancelled turn does not end within another [`CHECK_TIMEOUT`] seconds is
 //! taken as failed, and so is one whose agent does not answer its create within
 //! [`CHECK_TIMEOUT`] seconds. A reply stops taking text once it is longer than [`read_answer`]
 //! reads.
 //!
 //! A checker fails when its create fails, its connection closes, its agent refuses the model,
 //! or the backend refuses its create, its model switch or a prompt. Its failure is reported
-//! once, its running and queued checks are unsure, and it is dropped, closed first when its agent
+//! once, its running and queued checks have failed, and it is dropped, closed first when its agent
 //! may still run; the next check starts a new one. Closing an orchestrator closes its checker
 //! and forgets its checks: the orchestrator's requests are settled elsewhere.
 //!
@@ -50,7 +50,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::ids::Ids;
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, PermissionOption, StopReason};
-use crate::command_check::{CommandVerdict, read_answer};
+use crate::command_check::{CheckOutcome, read_answer};
 use crate::ids::{BackendId, ConfigId, ConfigValueId, PermissionId, RequestId, SessionId};
 use crate::machine_path::MachinePath;
 use crate::project::Repository;
@@ -59,7 +59,7 @@ use crate::proposal_settings::find_choice;
 #[cfg(test)]
 mod tests;
 
-/// How long, in seconds, a check may run before it is cancelled and unsure.
+/// How long, in seconds, a check may run before it is cancelled as timed out.
 pub(super) const CHECK_TIMEOUT: u64 = 30;
 
 /// The error of a check whose `backend` is not configured.
@@ -112,7 +112,7 @@ const STUCK: &str = "the checker did not stop a check that took too long";
 const NOT_STARTED: &str = "the checker did not start in time";
 
 /// The length, in bytes, past which a check's reply takes no more text: a reply longer than
-/// [`read_answer`] reads is unsure however it goes on.
+/// [`read_answer`] reads is unreadable however it goes on.
 const MAX_REPLY_KEPT: usize = 4096;
 
 /// One command to judge.
@@ -181,14 +181,14 @@ pub(super) enum CheckerEffect {
         /// The options it offers.
         options: Vec<PermissionOption>,
     },
-    /// The check of the orchestrator's request `permission` came to `verdict`.
+    /// The check of the orchestrator's request `permission` came to `outcome`.
     Decided {
         /// The orchestrator whose command was checked.
         orchestrator: SessionId,
         /// Its request.
         permission: PermissionId,
         /// What the check came to.
-        verdict: CommandVerdict,
+        outcome: CheckOutcome,
     },
     /// The orchestrator's checker is unavailable for `error`.
     Unavailable {
@@ -283,13 +283,13 @@ impl Checker {
         };
     }
 
-    /// Ends the running turn: a running check is decided by `verdict` of its reply and added to
+    /// Ends the running turn: a running check comes to `outcome` of its reply, added to
     /// `effects` for `orchestrator`; a cancelled one is over. The next check is prompted at
     /// `now`.
     fn turn_ended(
         &mut self,
         orchestrator: &SessionId,
-        verdict: impl FnOnce(&str) -> CommandVerdict,
+        outcome: impl FnOnce(&str) -> CheckOutcome,
         now: u64,
         effects: &mut Vec<CheckerEffect>,
     ) {
@@ -299,7 +299,7 @@ impl Checker {
             } => effects.push(CheckerEffect::Decided {
                 orchestrator: orchestrator.clone(),
                 permission,
-                verdict: verdict(&reply),
+                outcome: outcome(&reply),
             }),
             Turn::Cancelled { .. } => {}
             Turn::Idle => return,
@@ -465,7 +465,7 @@ impl Checkers {
                 checker.turn_ended(orchestrator, read_answer, now, &mut effects);
             }
             AgentUpdate::TurnEnded(_) | AgentUpdate::Failed(_) => {
-                checker.turn_ended(orchestrator, |_| CommandVerdict::Unsure, now, &mut effects);
+                checker.turn_ended(orchestrator, |_| CheckOutcome::Failed, now, &mut effects);
             }
             AgentUpdate::PermissionRequested { id, options, .. } => {
                 effects.push(CheckerEffect::Reject {
@@ -482,7 +482,7 @@ impl Checkers {
         effects
     }
 
-    /// Cancels every check that ran [`CHECK_TIMEOUT`] seconds by `now` as unsure, and fails
+    /// Cancels every check that ran [`CHECK_TIMEOUT`] seconds by `now` as timed out, and fails
     /// every checker whose agent did not answer its create or end its cancelled turn in time,
     /// as the module describes.
     pub(super) fn tick(&mut self, now: u64) -> Vec<CheckerEffect> {
@@ -505,7 +505,7 @@ impl Checkers {
                     effects.push(CheckerEffect::Decided {
                         orchestrator: orchestrator.clone(),
                         permission: *permission,
-                        verdict: CommandVerdict::Unsure,
+                        outcome: CheckOutcome::TimedOut,
                     });
                     checker.turn = Turn::Cancelled {
                         deadline: now.saturating_add(CHECK_TIMEOUT),
@@ -598,7 +598,7 @@ impl Checkers {
     }
 
     /// Drops `orchestrator`'s checker, which failed for `error`: the failure is reported, its
-    /// running and queued checks are unsure, and it is closed when its agent may still run
+    /// running and queued checks have failed, and it is closed when its agent may still run
     /// (`open`).
     fn fail(&mut self, orchestrator: &SessionId, error: String, open: bool) -> Vec<CheckerEffect> {
         let Some(checker) = self.by_orchestrator.remove(orchestrator) else {
@@ -613,7 +613,7 @@ impl Checkers {
             CheckerEffect::Decided {
                 orchestrator: orchestrator.clone(),
                 permission,
-                verdict: CommandVerdict::Unsure,
+                outcome: CheckOutcome::Failed,
             }
         }));
         if open {

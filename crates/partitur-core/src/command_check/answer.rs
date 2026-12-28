@@ -1,47 +1,56 @@
-//! Reading the command checker's reply into a verdict.
+//! Reading the command checker's reply into an outcome.
 //!
 //! The reply is output of a model that read untrusted text, so only one clean answer counts: a
 //! single JSON object, optionally inside one code fence, whose `verdict` is a known word. Anything
-//! else, including a reply that is too long, has text around the object or holds a second value,
-//! is [`CommandVerdict::Unsure`], and the user is then asked.
-use serde_json::{Deserializer, Value};
+//! else, including a reply that is too long, has text around the object, holds a second value or
+//! names a key twice, is [`CheckOutcome::Unreadable`], and the user is then asked. A `reason` that
+//! is missing or no text does not spoil the verdict.
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::outcome::{CheckOutcome, CheckReason, CommandVerdict};
 
 /// The longest reply, in bytes, that is read at all.
 const MAX_REPLY_BYTES: usize = 4096;
-/// The most characters of a reason that are kept.
-const MAX_REASON_CHARS: usize = 200;
-/// The reason shown when the checker gave none.
-const NO_REASON: &str = "no reason given";
 
-/// What the checker judged about one command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommandVerdict {
-    /// The command writes under a protected folder; the string says why.
-    Writes(String),
-    /// The command writes nothing under a protected folder.
-    NoWrites,
-    /// The checker was unsure, or its reply was not one clean known verdict.
-    Unsure,
+/// The object the checker answers with. Its derived reader refuses a repeated key.
+#[derive(Deserialize)]
+struct Answer {
+    /// The verdict's word.
+    verdict: String,
+    /// Why, normally a text.
+    reason: Option<Value>,
 }
 
-/// Reads the checker's `reply` into a verdict; anything but one clean known verdict is
-/// [`CommandVerdict::Unsure`].
+/// Reads the checker's `reply` into a judged verdict with its reason; anything but one clean known
+/// verdict is [`CheckOutcome::Unreadable`].
 #[must_use]
-pub fn read_answer(reply: &str) -> CommandVerdict {
-    let reply = reply.trim();
+pub fn read_answer(reply: &str) -> CheckOutcome {
+    judged(reply.trim()).unwrap_or(CheckOutcome::Unreadable)
+}
+
+/// The verdict `reply` holds, `None` when it is not one clean known verdict.
+fn judged(reply: &str) -> Option<CheckOutcome> {
     if reply.len() > MAX_REPLY_BYTES {
-        return CommandVerdict::Unsure;
+        return None;
     }
-    let body = unfenced(reply);
-    let mut values = Deserializer::from_str(body).into_iter::<Value>();
-    let (Some(Ok(value)), None) = (values.next(), values.next()) else {
-        return CommandVerdict::Unsure;
+    // The derived reader also takes an array of the fields.
+    let object = Some(unfenced(reply)).filter(|body| body.starts_with('{'))?;
+    let answer: Answer = serde_json::from_str(object).ok()?;
+    let verdict = match answer.verdict.as_str() {
+        "writes" => CommandVerdict::Writes,
+        "no_writes" => CommandVerdict::NoWrites,
+        "unsure" => CommandVerdict::Unsure,
+        _ => return None,
     };
-    match value.get("verdict").and_then(Value::as_str) {
-        Some("writes") => CommandVerdict::Writes(reason(&value)),
-        Some("no_writes") => CommandVerdict::NoWrites,
-        _ => CommandVerdict::Unsure,
-    }
+    let reason = match answer.reason {
+        Some(Value::String(text)) => text,
+        _ => String::new(),
+    };
+    Some(CheckOutcome::Judged {
+        verdict,
+        reason: CheckReason::from(reason),
+    })
 }
 
 /// `reply` without one surrounding code fence and its language tag, if it has one.
@@ -54,28 +63,4 @@ fn unfenced(reply: &str) -> &str {
                 .trim_start_matches(|c: char| c.is_ascii_alphabetic())
                 .trim()
         })
-}
-
-/// The `reason` of a `writes` answer, cut to its limit.
-fn reason(value: &Value) -> String {
-    value
-        .get("reason")
-        .and_then(Value::as_str)
-        .map(plain_line)
-        .filter(|reason| !reason.is_empty())
-        .map_or_else(
-            || NO_REASON.to_owned(),
-            |reason| reason.chars().take(MAX_REASON_CHARS).collect(),
-        )
-}
-
-/// `text` with every control character made a space, runs of whitespace made one space and
-/// both ends trimmed, so a reason is one plain line.
-fn plain_line(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }

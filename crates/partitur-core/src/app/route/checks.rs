@@ -1,6 +1,6 @@
 //! Routes the checks of an orchestrator's commands: builds the check of a command the allowlist
 //! did not pass, hands it and the checkers' events to [`Checkers`] with the time, performs the
-//! effects it returns on the backend, and decides the waiting request on the verdict.
+//! effects it returns on the backend, and decides the waiting request on the outcome.
 //!
 //! A command to check names the backend and model of the `command_check_model` setting, a backend
 //! of the machine the orchestrator runs on, where its checker runs too. When no backend configured
@@ -16,8 +16,9 @@
 //!
 //! A verdict that the command writes rejects the request and tells the user why in the
 //! orchestrator's transcript. A verdict that it does not write decides it as any request of the
-//! orchestrator: allowed with auto-allow, else asked. An unsure verdict asks it of the user,
-//! and auto-allow turned on later leaves it waiting. A verdict on a request that no longer waits
+//! orchestrator: allowed with auto-allow, else asked. An unsure verdict, and a check that came
+//! to no verdict, asks it of the user, and auto-allow turned on later leaves it waiting. A
+//! verdict on a request that no longer waits
 //! for one (the user answered it, it lapsed, or the orchestrator was deleted) changes nothing.
 //! The checker's own permission requests are rejected. A checker that is unavailable tells the
 //! orchestrator so while it exists. A request settled without its verdict is withdrawn from its
@@ -34,7 +35,7 @@ use crate::app::checkers::{
 use crate::app::permissions::{PermissionCall, rejecting_option};
 use crate::app::{App, AppError};
 use crate::backend::{BackendEvent, PermissionOption, PromptContent, SessionSetup};
-use crate::command_check::{CheckFacts, CheckModel, CommandVerdict, check_prompt};
+use crate::command_check::{CheckFacts, CheckModel, CheckOutcome, CommandVerdict, check_prompt};
 use crate::ids::{PermissionId, ProjectId, SessionId};
 use crate::orchestrator::{PathDecision, command_denial_notice};
 use crate::proposal_settings::configured_backend;
@@ -254,9 +255,9 @@ impl App {
                 CheckerEffect::Decided {
                     orchestrator,
                     permission,
-                    verdict,
+                    outcome,
                 } => {
-                    if let Err(error) = self.command_checked(orchestrator, *permission, verdict) {
+                    if let Err(error) = self.command_checked(orchestrator, *permission, outcome) {
                         first_error.get_or_insert(error);
                     }
                     Ok(())
@@ -281,8 +282,8 @@ impl App {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Decides `orchestrator`'s request `permission` on `verdict`, as [the module](self)
-    /// describes; a request that no longer waits for a verdict changes nothing.
+    /// Decides `orchestrator`'s request `permission` on `outcome`, as [the module](self)
+    /// describes; a request that no longer waits for one changes nothing.
     ///
     /// # Errors
     ///
@@ -291,24 +292,37 @@ impl App {
         &mut self,
         orchestrator: &SessionId,
         permission: PermissionId,
-        verdict: &CommandVerdict,
+        outcome: &CheckOutcome,
     ) -> Result<(), AppError> {
         let Some((call, options)) = self.permissions.checked(orchestrator, permission) else {
             return Ok(());
         };
-        match verdict {
-            CommandVerdict::Writes(reason) => {
+        match outcome {
+            CheckOutcome::Judged {
+                verdict: CommandVerdict::Writes,
+                reason,
+            } => {
                 let option = rejecting_option(&options);
                 self.permissions.held(orchestrator, permission, options);
                 self.answer_permission(orchestrator.clone(), permission, option)?;
-                let notice = command_denial_notice(&call.title, reason);
+                let notice = command_denial_notice(&call.title, reason.as_str());
                 self.apply_update(orchestrator, &TranscriptRecord::Notice(notice))
             }
-            CommandVerdict::NoWrites => {
+            CheckOutcome::Judged {
+                verdict: CommandVerdict::NoWrites,
+                ..
+            } => {
                 let decision = PathDecision::default();
                 self.permission_decided(orchestrator, permission, &call, options, true, decision)
             }
-            CommandVerdict::Unsure => self.ask_of_user(orchestrator, permission, call, options),
+            CheckOutcome::Judged {
+                verdict: CommandVerdict::Unsure,
+                ..
+            }
+            | CheckOutcome::TimedOut
+            | CheckOutcome::Unreadable
+            | CheckOutcome::Failed
+            | CheckOutcome::NotSent => self.ask_of_user(orchestrator, permission, call, options),
         }
     }
 }

@@ -7,16 +7,18 @@
 //! user, so a refusal costs a question while a wrong allowance could change code.
 mod answer;
 mod lex;
+mod outcome;
 mod pattern;
 mod prompt;
 mod table;
 #[cfg(test)]
 mod tests;
 
-pub use answer::{CommandVerdict, read_answer};
+pub use answer::read_answer;
 #[cfg(test)]
 pub(crate) use lex::pattern_words;
 pub(crate) use lex::simple_commands;
+pub use outcome::{CheckOutcome, CheckReason, CommandVerdict};
 pub use pattern::AllowedCommands;
 pub use prompt::{CheckFacts, check_prompt};
 pub(crate) use table::built_in;

@@ -578,40 +578,54 @@ fn a_bad_pattern_is_an_error() {
     );
 }
 
-#[test]
-fn known_verdicts_are_read() {
-    assert_eq!(
-        read_answer(r#"{"verdict":"writes","reason":"runs the tests"}"#),
-        CommandVerdict::Writes("runs the tests".to_owned())
-    );
-    assert_eq!(
-        read_answer(r#"{"verdict":"no_writes","reason":"x"}"#),
-        CommandVerdict::NoWrites
-    );
-    assert_eq!(
-        read_answer("```json\n{\"verdict\":\"unsure\"}\n```"),
-        CommandVerdict::Unsure
-    );
-    assert_eq!(
-        read_answer("  {\"verdict\":\"no_writes\"}\n"),
-        CommandVerdict::NoWrites
-    );
-    assert_eq!(
-        read_answer(r#"{"verdict":"writes"}"#),
-        CommandVerdict::Writes("no reason given".to_owned())
-    );
-    assert_eq!(
-        read_answer(r#"{"verdict":"writes","reason":""}"#),
-        CommandVerdict::Writes("no reason given".to_owned())
-    );
-    assert_eq!(
-        read_answer(r#"{"verdict":"writes","reason":3}"#),
-        CommandVerdict::Writes("no reason given".to_owned())
-    );
+/// The outcome of a check judged `verdict` for `reason`.
+fn judged(verdict: CommandVerdict, reason: &str) -> CheckOutcome {
+    CheckOutcome::Judged {
+        verdict,
+        reason: CheckReason::from(reason.to_owned()),
+    }
 }
 
 #[test]
-fn answers_that_are_not_one_known_verdict_are_unsure() {
+fn known_verdicts_are_read_with_their_reason() {
+    for (word, verdict) in [
+        ("writes", CommandVerdict::Writes),
+        ("no_writes", CommandVerdict::NoWrites),
+        ("unsure", CommandVerdict::Unsure),
+    ] {
+        for reply in [
+            format!(r#"{{"verdict":"{word}","reason":"runs the tests"}}"#),
+            format!(r#"{{"reason":"runs the tests","verdict":"{word}"}}"#),
+            format!("```json\n{{\"verdict\":\"{word}\",\"reason\":\"runs the tests\"}}\n```"),
+            format!("  {{\"verdict\":\"{word}\",\"reason\":\"runs the tests\"}}\n"),
+        ] {
+            assert_eq!(
+                read_answer(&reply),
+                judged(verdict, "runs the tests"),
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_verdict_without_a_reason_still_counts() {
+    for reply in [
+        r#"{"verdict":"writes"}"#,
+        r#"{"verdict":"writes","reason":""}"#,
+        r#"{"verdict":"writes","reason":3}"#,
+        r#"{"verdict":"writes","reason":null}"#,
+    ] {
+        assert_eq!(
+            read_answer(reply),
+            judged(CommandVerdict::Writes, "no reason given"),
+            "{reply}"
+        );
+    }
+}
+
+#[test]
+fn answers_that_are_not_one_known_verdict_are_unreadable() {
     let long = format!(
         "{{\"verdict\":\"no_writes\",\"reason\":\"{}\"}}",
         "x".repeat(5000)
@@ -622,14 +636,17 @@ fn answers_that_are_not_one_known_verdict_are_unsure() {
         "Sure! {\"verdict\":\"no_writes\"}",
         "{\"verdict\":\"no_writes\"}{\"verdict\":\"no_writes\"}",
         "{\"verdict\":\"no_writes\"} {\"verdict\":\"writes\"}",
+        "{\"verdict\":\"writes\",\"verdict\":\"no_writes\"}",
+        "{\"verdict\":\"no_writes\",\"reason\":\"a\",\"reason\":\"b\"}",
         "{\"verdict\":\"maybe\"}",
         "{\"verdict\":3}",
         "{\"reason\":\"x\"}",
         "[1]",
+        "[\"no_writes\",\"x\"]",
         "```{\"verdict\":\"no_writes\"}",
         long.as_str(),
     ] {
-        assert_eq!(read_answer(reply), CommandVerdict::Unsure, "{reply}");
+        assert_eq!(read_answer(reply), CheckOutcome::Unreadable, "{reply}");
     }
 }
 
@@ -639,24 +656,34 @@ fn a_reply_at_the_size_limit_is_still_read() {
     let tail = "\"}";
     let fill = "x".repeat(4096 - head.len() - tail.len());
     let reply = format!("{head}{fill}{tail}");
+    let read = judged(CommandVerdict::NoWrites, &fill);
     assert_eq!(reply.len(), 4096);
-    assert_eq!(read_answer(&reply), CommandVerdict::NoWrites);
-    assert_eq!(read_answer(&format!("{reply} ")), CommandVerdict::NoWrites);
-    assert_eq!(read_answer(&format!("{reply}xx")), CommandVerdict::Unsure);
+    assert_eq!(read_answer(&reply), read);
+    assert_eq!(read_answer(&format!("{reply} ")), read);
+    assert_eq!(read_answer(&format!("{reply}xx")), CheckOutcome::Unreadable);
 }
 
 #[test]
-fn a_long_reason_is_cut() {
-    let reply = format!(
-        "{{\"verdict\":\"writes\",\"reason\":\"{}\"}}",
-        "ä".repeat(300)
-    );
-    assert_eq!(read_answer(&reply), CommandVerdict::Writes("ä".repeat(200)));
-    let exact = format!(
-        "{{\"verdict\":\"writes\",\"reason\":\"{}\"}}",
-        "b".repeat(200)
-    );
-    assert_eq!(read_answer(&exact), CommandVerdict::Writes("b".repeat(200)));
+fn a_reason_is_one_plain_line_of_at_most_200_characters() {
+    let line = |text: &str| CheckReason::from(text.to_owned()).as_str().to_owned();
+    assert_eq!(line("a\n\tb  c"), "a b c");
+    assert_eq!(line("a\nb\r\nc"), "a b c");
+    assert_eq!(line("\u{1b}[31mred\u{1b}[0m"), "[31mred [0m");
+    assert_eq!(line(""), "no reason given");
+    assert_eq!(line(" \n"), "no reason given");
+    assert_eq!(line("  a   b  "), "a b");
+    assert_eq!(line(&format!("{}x", " ".repeat(300))), "x");
+    assert_eq!(line(&"ä".repeat(300)), "ä".repeat(200));
+    assert_eq!(line(&"b".repeat(200)), "b".repeat(200));
+    // A cut after a word leaves no blank behind.
+    assert_eq!(line(&format!("{} b", "a".repeat(199))), "a".repeat(199));
+}
+
+#[test]
+fn a_saved_reason_is_read_as_one_plain_line() {
+    let read: CheckReason = serde_json::from_str(r#""a\nb""#).unwrap();
+    assert_eq!(read.as_str(), "a b");
+    assert_eq!(serde_json::to_string(&read).unwrap(), r#""a b""#);
 }
 
 #[test]
@@ -738,18 +765,4 @@ fn text_that_could_break_out_of_the_prompt_is_not_asked() {
         }),
         None
     );
-}
-
-#[test]
-fn a_reason_is_made_one_plain_line() {
-    let read = |reason: &str| {
-        read_answer(&serde_json::json!({"verdict": "writes", "reason": reason}).to_string())
-    };
-    let writes = |text: &str| CommandVerdict::Writes(text.to_owned());
-    assert_eq!(read("a\nb\r\nc"), writes("a b c"));
-    assert_eq!(read("\u{1b}[31mred\u{1b}[0m"), writes("[31mred [0m"));
-    assert_eq!(read("   "), writes("no reason given"));
-    assert_eq!(read("\n\t "), writes("no reason given"));
-    assert_eq!(read("  a   b  "), writes("a b"));
-    assert_eq!(read(&format!("{}x", " ".repeat(300))), writes("x"));
 }

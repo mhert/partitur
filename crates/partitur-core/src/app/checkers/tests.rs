@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::backend::{ConfigChoice, ConfigOption, PermissionKind, SessionFailure};
+use crate::command_check::{CheckReason, CommandVerdict};
 use crate::ids::{BackendSessionId, PermissionOptionId, ToolCallId};
 use crate::testing::at;
 
@@ -92,13 +93,26 @@ fn prompt(session: &SessionId, permission: u64) -> CheckerEffect {
     }
 }
 
-/// The verdict `verdict` on `orchestrator`'s request `permission`.
-fn decided(orchestrator: &SessionId, permission: u64, verdict: CommandVerdict) -> CheckerEffect {
+/// The outcome `outcome` of the check of `orchestrator`'s request `permission`.
+fn decided(orchestrator: &SessionId, permission: u64, outcome: CheckOutcome) -> CheckerEffect {
     CheckerEffect::Decided {
         orchestrator: orchestrator.clone(),
         permission: PermissionId(permission),
-        verdict,
+        outcome,
     }
+}
+
+/// The outcome of a check judged `verdict` for `reason`.
+fn judged(verdict: CommandVerdict, reason: &str) -> CheckOutcome {
+    CheckOutcome::Judged {
+        verdict,
+        reason: CheckReason::from(reason.to_owned()),
+    }
+}
+
+/// The outcome of a check answered with [`NO_WRITES`].
+fn passed() -> CheckOutcome {
+    judged(CommandVerdict::NoWrites, "no reason given")
 }
 
 /// Checkers with `orchestrator`'s checker started at 0 for request 1 and ready at 0 on
@@ -206,13 +220,13 @@ fn the_reply_decides_the_check() {
 
     assert_eq!(
         effects,
-        [decided(&parent, 1, CommandVerdict::Writes("x".into()))]
+        [decided(&parent, 1, judged(CommandVerdict::Writes, "x"))]
     );
     assert!(!checkers.pending());
 }
 
 #[test]
-fn a_turn_that_ends_otherwise_or_fails_is_unsure() {
+fn a_check_whose_turn_ends_otherwise_or_fails_has_failed() {
     for end in [
         AgentUpdate::TurnEnded(StopReason::MaxTokens),
         AgentUpdate::TurnEnded(StopReason::Refusal),
@@ -229,7 +243,7 @@ fn a_turn_that_ends_otherwise_or_fails_is_unsure() {
 
         let effects = checkers.event(update(&session, end), 0);
 
-        assert_eq!(effects, [decided(&parent, 1, CommandVerdict::Unsure)]);
+        assert_eq!(effects, [decided(&parent, 1, CheckOutcome::Failed)]);
     }
 }
 
@@ -270,16 +284,13 @@ fn checks_wait_their_turn() {
 
     assert_eq!(
         effects,
-        [
-            decided(&parent, 1, CommandVerdict::NoWrites),
-            prompt(&session, 2),
-        ]
+        [decided(&parent, 1, passed()), prompt(&session, 2),]
     );
     // The second check's time runs from its prompt.
     assert!(checkers.tick(10 + CHECK_TIMEOUT - 1).is_empty());
     assert_eq!(
         answer(&mut checkers, &session, NO_WRITES, 11),
-        [decided(&parent, 2, CommandVerdict::NoWrites)]
+        [decided(&parent, 2, passed())]
     );
 }
 
@@ -378,12 +389,12 @@ fn other_updates_change_nothing() {
     assert!(checkers.event(loaded, 0).is_empty());
     assert_eq!(
         answer(&mut checkers, &session, NO_WRITES, 0),
-        [decided(&parent, 1, CommandVerdict::NoWrites)]
+        [decided(&parent, 1, passed())]
     );
 }
 
 #[test]
-fn a_slow_check_is_unsure() {
+fn a_slow_check_times_out() {
     let mut checkers = Checkers::default();
     let mut ids = Ids::new();
     let parent = orchestrator();
@@ -398,7 +409,7 @@ fn a_slow_check_is_unsure() {
             CheckerEffect::Cancel {
                 session: session.clone(),
             },
-            decided(&parent, 1, CommandVerdict::Unsure),
+            decided(&parent, 1, CheckOutcome::TimedOut),
         ]
     );
     assert!(checkers.tick(CHECK_TIMEOUT).is_empty());
@@ -432,7 +443,11 @@ fn the_next_check_follows_the_end_of_the_cancelled_turn_and_ignores_its_reply() 
     assert!(checkers.tick(40 + CHECK_TIMEOUT - 1).is_empty());
     assert_eq!(
         answer(&mut checkers, &session, r#"{"verdict":"unsure"}"#, 41),
-        [decided(&parent, 2, CommandVerdict::Unsure)]
+        [decided(
+            &parent,
+            2,
+            judged(CommandVerdict::Unsure, "no reason given")
+        )]
     );
 }
 
@@ -455,7 +470,7 @@ fn a_cancelled_turn_that_never_ends_fails_the_checker() {
                 orchestrator: parent.clone(),
                 error: STUCK.into(),
             },
-            decided(&parent, 2, CommandVerdict::Unsure),
+            decided(&parent, 2, CheckOutcome::Failed),
             CheckerEffect::Close {
                 session: session.clone(),
             },
@@ -482,8 +497,8 @@ fn an_unknown_model_makes_the_check_unavailable_once() {
                 orchestrator: parent.clone(),
                 error: "the model \"sonnet\" is not offered by claude".into(),
             },
-            decided(&parent, 1, CommandVerdict::Unsure),
-            decided(&parent, 2, CommandVerdict::Unsure),
+            decided(&parent, 1, CheckOutcome::Failed),
+            decided(&parent, 2, CheckOutcome::Failed),
             CheckerEffect::Close {
                 session: session.clone(),
             },
@@ -568,8 +583,8 @@ fn a_failed_checker_is_started_again_for_the_next_check() {
                 orchestrator: parent.clone(),
                 error: "only Claude Code can check commands".into(),
             },
-            decided(&parent, 1, CommandVerdict::Unsure),
-            decided(&parent, 2, CommandVerdict::Unsure),
+            decided(&parent, 1, CheckOutcome::Failed),
+            decided(&parent, 2, CheckOutcome::Failed),
         ];
         if open {
             expected.push(CheckerEffect::Close {
@@ -600,7 +615,7 @@ fn a_refused_create_model_switch_or_prompt_fails_the_checker() {
                 orchestrator: parent.clone(),
                 error: "backend unavailable: down".into(),
             },
-            decided(&parent, 1, CommandVerdict::Unsure),
+            decided(&parent, 1, CheckOutcome::Failed),
         ]
     );
     assert!(checkers.refused(&start[0], "again".into()).is_empty());
@@ -620,7 +635,7 @@ fn a_refused_create_model_switch_or_prompt_fails_the_checker() {
                     orchestrator: parent.clone(),
                     error: "down".into(),
                 },
-                decided(&parent, 1, CommandVerdict::Unsure),
+                decided(&parent, 1, CheckOutcome::Failed),
                 CheckerEffect::Close { session },
             ]
         );
@@ -687,17 +702,11 @@ fn another_model_replaces_the_checker() {
     assert_eq!(effects[1], prompt(&new, 1));
     assert_eq!(
         answer(&mut checkers, &new, NO_WRITES, 0),
-        [
-            decided(&parent, 1, CommandVerdict::NoWrites),
-            prompt(&new, 2)
-        ]
+        [decided(&parent, 1, passed()), prompt(&new, 2)]
     );
     assert_eq!(
         answer(&mut checkers, &new, NO_WRITES, 0),
-        [
-            decided(&parent, 2, CommandVerdict::NoWrites),
-            prompt(&new, 3)
-        ]
+        [decided(&parent, 2, passed()), prompt(&new, 3)]
     );
 }
 
@@ -742,7 +751,7 @@ fn each_orchestrator_has_its_own_checker() {
     assert_ne!(one, two);
     assert_eq!(
         answer(&mut checkers, &one, NO_WRITES, 0),
-        [decided(&first, 1, CommandVerdict::NoWrites)]
+        [decided(&first, 1, passed())]
     );
     assert_eq!(
         checkers.close(&second),
@@ -804,8 +813,8 @@ fn a_checker_that_never_starts_is_given_up() {
                 orchestrator: parent.clone(),
                 error: "the checker did not start in time".into(),
             },
-            decided(&parent, 1, CommandVerdict::Unsure),
-            decided(&parent, 2, CommandVerdict::Unsure),
+            decided(&parent, 1, CheckOutcome::Failed),
+            decided(&parent, 2, CheckOutcome::Failed),
             CheckerEffect::Close {
                 session: session.clone(),
             },
@@ -861,7 +870,7 @@ fn a_reply_takes_no_text_once_it_is_too_long_to_read() {
             update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn)),
             0
         ),
-        [decided(&parent, 1, CommandVerdict::Unsure)]
+        [decided(&parent, 1, CheckOutcome::Unreadable)]
     );
 }
 
@@ -909,14 +918,11 @@ fn a_withdrawn_queued_check_is_never_prompted() {
 
     assert_eq!(
         answer(&mut checkers, &session, NO_WRITES, 1),
-        [
-            decided(&parent, 1, CommandVerdict::NoWrites),
-            prompt(&session, 3)
-        ]
+        [decided(&parent, 1, passed()), prompt(&session, 3)]
     );
     assert_eq!(
         answer(&mut checkers, &session, NO_WRITES, 2),
-        [decided(&parent, 3, CommandVerdict::NoWrites)]
+        [decided(&parent, 3, passed())]
     );
     assert!(!checkers.pending());
 }
