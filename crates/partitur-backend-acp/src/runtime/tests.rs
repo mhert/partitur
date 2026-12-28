@@ -717,7 +717,7 @@ fn the_default_config_runs_the_pinned_claude_adapter_through_npx() {
     assert_eq!(config.command, PathBuf::from("npx"));
     assert_eq!(
         config.args,
-        ["--yes", "@agentclientprotocol/claude-agent-acp@0.108.0"]
+        ["--yes", "@agentclientprotocol/claude-agent-acp@0.120.1"]
     );
     assert_eq!(ADAPTER_COMMAND, "claude-agent-acp");
     assert!(config.env.is_empty());

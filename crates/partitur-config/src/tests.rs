@@ -871,7 +871,7 @@ fn the_npx_fallback_applies_per_default_command_entry() {
         acp.args,
         [
             "--yes",
-            "@agentclientprotocol/claude-agent-acp@0.108.0",
+            "@agentclientprotocol/claude-agent-acp@0.120.1",
             "-v"
         ]
     );
@@ -1180,7 +1180,7 @@ fn the_windows_lookup_prefers_the_cmd_shim_over_the_sh_script() {
         acp.args,
         [
             "--yes",
-            "@agentclientprotocol/claude-agent-acp@0.108.0",
+            "@agentclientprotocol/claude-agent-acp@0.120.1",
             "-v"
         ]
     );

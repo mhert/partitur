@@ -67,6 +67,8 @@ check "tool results carry the call result" "$(has 'callToolResult' "$pkg/dist/to
 initialize='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2,"capabilities":{},"info":{"name":"adapter-bundle-test","version":"0"}}}'
 answer="$(printf '%s\n' "$initialize" | timeout 60 node "$pkg/dist/index.js" 2>/dev/null | head -n 1)"
 check "initialize announces the widgets" "$(printf '%s' "$answer" | jq -r '.result._meta.partitur.widgets')" "1"
+# The adapter announces a capability of its own beside ours, which the patch must keep.
+check "initialize keeps the adapter's own _meta" "$(printf '%s' "$answer" | jq -r '.result._meta.sessionRead != null')" "true"
 
 check "initialize names the Claude adapter" "$(printf '%s' "$answer" | jq -r '.result.info.name')" "@agentclientprotocol/claude-agent-acp"
 

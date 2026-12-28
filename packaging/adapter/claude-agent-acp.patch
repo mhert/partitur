@@ -1,7 +1,7 @@
 --- a/dist/tool-calls/renderer.js
 +++ b/dist/tool-calls/renderer.js
 @@ -7,6 +7,32 @@
- import { resolveSkillPath } from "./reporters/interaction.js";
+ import { mcpToolName, resolveSkillPath } from "./reporters/interaction.js";
  import { shellDescription } from "./reporters/bash.js";
  import { grepPath } from "./reporters/search.js";
 +/**
@@ -33,7 +33,7 @@
  /** The id suffix of the call that clears the plan file of an approved plan for AIR. */
  const PLAN_FILE_CLEAR_SUFFIX = ":plan-file-clear";
  /**
-@@ -354,10 +380,12 @@
+@@ -356,12 +382,14 @@
          delete fields.planFilePath;
          const planFileReleased = fields.planFileReleased === true;
          delete fields.planFileReleased;
@@ -41,15 +41,17 @@
          updates.push({
              _meta: {
                  claudeCode: { toolName: toolUse.name, ...(options.nonExecution ?? {}) },
-                 ...(resultMeta?.terminal_exit ? { terminal_exit: resultMeta.terminal_exit } : {}),
+                 ...(resultMeta?.terminal_exit && !options.running
+                     ? { terminal_exit: resultMeta.terminal_exit }
+                     : {}),
 +                ...(callToolResult ? { partitur: { callToolResult } } : {}),
              },
              toolCallId: toolUse.id,
              sessionUpdate: "tool_call_update",
 --- a/dist/v2/agent.js
 +++ b/dist/v2/agent.js
-@@ -55,6 +55,12 @@
- import { restrictedChild } from "./tasks.js";
+@@ -71,6 +71,12 @@
+ import { SubscriptionGuard } from "./subscription-guard.js";
  /** The sessions per `session/list` page. */
  const SESSION_LIST_PAGE_SIZE = 1000;
 +/** Partitur: the version of the widget requests, announced in `initialize`'s `_meta.partitur.widgets`. */
@@ -61,8 +63,8 @@
  /** The ACP v2 surface, for one connection. */
  export function v2AgentApp(logger, onAgent) {
      let agent;
-@@ -86,6 +92,9 @@
-         .onRequest(v2.methods.agent.session.prompt, ({ params }) => agent.prompt(params))
+@@ -113,6 +119,9 @@
+         .onRequest(v2.methods.agent.session.prompt, ({ params, signal }) => agent.prompt(params, signal))
          .onRequest(v2.methods.agent.terminal.cancel, ({ params }) => agent.cancelItem(params.sessionId, { terminalId: params.terminalId }))
          .onRequest(v2.methods.agent.toolCall.cancel, ({ params }) => agent.cancelItem(params.sessionId, { toolCallId: params.toolCallId }))
 +        // Partitur: the MCP Apps widgets of the session's MCP servers.
@@ -71,16 +73,16 @@
          // `session/cancel` of a session that is not active is ignored. A
          // subagent's session advertises `cancel`: it stops the subagent's run.
          .onNotification(v2.methods.agent.session.cancel, ({ params }) => agent.cancel(params.sessionId)));
-@@ -248,7 +257,7 @@
+@@ -348,7 +357,7 @@
          const { authMethods, auth, _meta } = this.auth.initialize(request.capabilities);
-         const airMeta = airInitializeMeta(this.air);
+         const airMeta = airInitializeMeta(this.air, ...this.sessionIndex.capabilities());
          return {
--            ...(airMeta ? { _meta: airMeta } : {}),
-+            _meta: { ...(airMeta ?? {}), partitur: { widgets: PARTITUR_WIDGETS_VERSION } },
+-            _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
++            _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY, partitur: { widgets: PARTITUR_WIDGETS_VERSION } },
              protocolVersion: v2.PROTOCOL_VERSION,
              info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
              capabilities: {
-@@ -1074,6 +1083,94 @@
+@@ -1417,6 +1426,94 @@
      const normalize = (directories) => [...new Set(directories.map((directory) => path.resolve(directory)))].sort().join("\n");
      return normalize(left) === normalize(right);
  }
