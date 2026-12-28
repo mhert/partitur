@@ -20,6 +20,7 @@ use crate::ids::{
 use crate::machine_path::{MachinePath, WrongMachine};
 use crate::proposal_settings::Suggested;
 use crate::question::Question;
+use crate::rejection::PermissionAnswer;
 use crate::session::{BranchMode, TitleSource};
 use crate::system_text::system_text;
 use crate::tool_call::{PartiturTool, ToolRole};
@@ -764,7 +765,8 @@ pub trait Backend: Send {
         value: &ConfigValueId,
     ) -> Result<(), BackendError>;
 
-    /// Answers a permission request; `None` cancels it.
+    /// Answers a permission request. A [`PermissionAnswer::Rejected`] tells the agent why, if it
+    /// can take such a text; any other agent gets the answer without it.
     ///
     /// # Errors
     ///
@@ -773,7 +775,7 @@ pub trait Backend: Send {
         &self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), BackendError>;
 }
 
@@ -900,7 +902,7 @@ mod tests {
             &self,
             _: SessionId,
             _: PermissionId,
-            _: Option<PermissionOptionId>,
+            _: PermissionAnswer,
         ) -> Result<(), BackendError> {
             self.log("respond_permission");
             Ok(())
@@ -969,7 +971,7 @@ mod tests {
                 )
                 .unwrap();
             backend
-                .respond_permission(session, PermissionId(3), None)
+                .respond_permission(session, PermissionId(3), PermissionAnswer::Cancelled)
                 .unwrap();
         })
         .join()

@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::rejection::PermissionAnswer;
 use crate::testing::at;
 use std::fs;
 
@@ -2013,7 +2014,7 @@ fn closing_a_project_cancels_its_running_sessions() {
             Call::RespondPermission {
                 session: waiting.clone(),
                 permission: PermissionId(1),
-                option: None,
+                answer: PermissionAnswer::Cancelled,
             },
             cancel(&waiting),
         ]
@@ -3015,7 +3016,7 @@ fn a_permission_request_sets_waiting_and_an_answer_sets_running() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: Some(allow.clone()),
+            answer: PermissionAnswer::Chosen(allow.clone()),
         }
     );
     assert_eq!(status(&fixture.app), Status::WaitingForYou);
@@ -3029,7 +3030,7 @@ fn a_permission_request_sets_waiting_and_an_answer_sets_running() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(2),
-            option: None,
+            answer: PermissionAnswer::Cancelled,
         }
     );
     assert_eq!(status(&fixture.app), Status::Running);
@@ -3207,7 +3208,7 @@ fn auto_allow_answers_with_allow_once_without_waiting() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("once")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("once")),
         }
     );
     assert_eq!(status(&fixture.app), Status::Running);
@@ -3232,7 +3233,7 @@ fn auto_allow_answers_with_allow_once_without_waiting() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(2),
-            option: Some(PermissionOptionId::new("always")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("always")),
         }
     );
     assert_eq!(answered_updates(&fixture.store, &session).len(), 2);
@@ -3377,7 +3378,7 @@ fn a_permission_still_waiting_when_the_turn_ends_stays_open() {
         [Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("allow")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
         }]
     );
     assert_eq!(status(&fixture.app), Status::Idle);
@@ -3406,7 +3407,7 @@ fn a_permission_waiting_at_a_cancelled_turn_end_is_cancelled_with_the_agent() {
     let cancel = |id| Call::RespondPermission {
         session: session.clone(),
         permission: PermissionId(id),
-        option: None,
+        answer: PermissionAnswer::Cancelled,
     };
     assert_eq!(fixture.backend.calls()[calls..], [cancel(1), cancel(2)]);
     assert_eq!(status(&fixture.app), Status::Idle);
@@ -4085,7 +4086,7 @@ fn closing_a_project_drops_its_waiting_permissions_but_keeps_the_others() {
         Call::RespondPermission {
             session: kept_session,
             permission: PermissionId(1),
-            option: None,
+            answer: PermissionAnswer::Cancelled,
         }
     );
     assert_eq!(status(&fixture.app), Status::Idle);
@@ -4109,7 +4110,7 @@ fn cancel_answers_waiting_permissions_before_cancelling_the_turn() {
     let cancelled = |id| Call::RespondPermission {
         session: session.clone(),
         permission: PermissionId(id),
-        option: None,
+        answer: PermissionAnswer::Cancelled,
     };
     assert_eq!(
         fixture.backend.calls()[before..],
@@ -4980,7 +4981,7 @@ fn enabling_auto_allow_answers_requests_already_waiting() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("once")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("once")),
         }
     );
     assert_eq!(status(&fixture.app), Status::Running);
@@ -5008,7 +5009,7 @@ fn enabling_auto_allow_answers_requests_already_waiting() {
         [Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(3),
-            option: Some(PermissionOptionId::new("always")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("always")),
         }]
     );
     assert_eq!(status(&fixture.app), Status::WaitingForYou);
@@ -5977,7 +5978,7 @@ fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
         }
     );
     assert_eq!(
@@ -6058,7 +6059,7 @@ fn a_restrained_request_is_denied_even_with_auto_allow_on() {
         Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
         }
     );
     assert_eq!(
@@ -6077,7 +6078,7 @@ fn a_restrained_request_is_denied_even_with_auto_allow_on() {
         Call::RespondPermission {
             session,
             permission: PermissionId(2),
-            option: Some(PermissionOptionId::new("allow-once")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow-once")),
         }
     );
     assert_eq!(status(&fixture.app), Status::Running);
@@ -6109,7 +6110,7 @@ fn a_restrained_request_without_a_reject_option_is_cancelled() {
         Call::RespondPermission {
             session,
             permission: PermissionId(1),
-            option: None,
+            answer: PermissionAnswer::Cancelled,
         }
     );
 }
@@ -6144,7 +6145,7 @@ fn partitur_tool_calls_are_allowed_without_asking() {
         Call::RespondPermission {
             session,
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("allow")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
         }
     );
     assert_eq!(status(&fixture.app), Status::Running);
@@ -6210,7 +6211,7 @@ fn a_partitur_named_request_without_the_flag_is_restrained() {
         Call::RespondPermission {
             session,
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
         }
     );
     assert_eq!(
@@ -6538,7 +6539,7 @@ fn archiving_a_session_that_waits_for_a_permission_answers_it_first() {
             Call::RespondPermission {
                 session: session.clone(),
                 permission: PermissionId(1),
-                option: None,
+                answer: PermissionAnswer::Cancelled,
             },
             Call::Cancel { session },
         ]

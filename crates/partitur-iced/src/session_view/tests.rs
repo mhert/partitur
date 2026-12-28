@@ -24,10 +24,11 @@ use partitur_core::{
     AgentUpdate, App, BackendEvent, BackendId, BackendInfo, BackendSessionId, CheckOutcome,
     CheckReason, ChildOutcome, ChildState, ChildWait, CommandVerdict, ConfigCategory, ConfigChoice,
     ConfigId, ConfigOption, ConfigValueId, Decision, Entry, Folder, GateDecision, GlobalSettings,
-    OrchestratorTool, PermissionId, PermissionKind, PermissionOption, PermissionOptionId,
-    PlannedTask, Prepared, PromptContent, ProposalId, ProposedChild, RESUME_PROMPT, RepositoryId,
-    Scope, SentAttachment, SessionId, Status, StopReason, SuperpowersV7Event, TitleProposal,
-    ToolCallId, ToolContent, ToolKind, ToolStatus, TranscriptRecord, TurnOrigin,
+    OrchestratorTool, PermissionAnswer, PermissionId, PermissionKind, PermissionOption,
+    PermissionOptionId, PlannedTask, Prepared, PromptContent, ProposalId, ProposedChild,
+    RESUME_PROMPT, RepositoryId, Scope, SentAttachment, SessionId, Status, StopReason,
+    SuperpowersV7Event, TitleProposal, ToolCallId, ToolContent, ToolKind, ToolStatus,
+    TranscriptRecord, TurnOrigin,
 };
 use tempfile::TempDir;
 
@@ -2743,7 +2744,7 @@ fn answering_a_permission_sends_the_option_to_the_app() {
         Some(&Call::RespondPermission {
             session: fixture.session.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("allow")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
         })
     );
     let mut ui = simulator(view(&fixture.state));
@@ -3072,7 +3073,10 @@ fn stop_is_shown_while_a_permission_waits() {
         calls.as_slice(),
         [
             ..,
-            Call::RespondPermission { option: None, .. },
+            Call::RespondPermission {
+                answer: PermissionAnswer::Cancelled,
+                ..
+            },
             Call::Cancel { .. }
         ]
     ));
@@ -4449,7 +4453,7 @@ fn a_childs_permission_request_is_answered_in_its_orchestrators_session() {
         Some(&Call::RespondPermission {
             session: child.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("allow")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
         })
     );
     assert_eq!(fixture.state.error, None);
@@ -4897,7 +4901,7 @@ fn a_permission_whose_paths_are_being_checked_cannot_be_allowed_yet() {
             Some(&Call::RespondPermission {
                 session: orchestrator.clone(),
                 permission: PermissionId(1),
-                option: Some(PermissionOptionId::new("allow")),
+                answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
             })
         );
     }
@@ -4962,10 +4966,10 @@ fn a_command_being_checked_cannot_be_allowed_yet() {
                 .iter()
                 .filter(|call| matches!(
                     call,
-                    Call::RespondPermission { session, permission, option }
+                    Call::RespondPermission { session, permission, answer }
                         if session == &orchestrator
                             && *permission == PermissionId(1)
-                            && option == &Some(PermissionOptionId::new("reject"))
+                            && answer == &PermissionAnswer::Chosen(PermissionOptionId::new("reject"))
                 ))
                 .count(),
             1,

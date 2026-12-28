@@ -6,8 +6,8 @@ use futures::channel::mpsc::UnboundedReceiver;
 use futures::{FutureExt, StreamExt};
 use partitur_core::testing::{Call, GitCall, at, at_host};
 use partitur_core::{
-    AgentUpdate, FilesAnswer, GitAnswer, HostFacts, PartiturTool, PeerTool, PictureBytes,
-    ProjectId, SessionFailure, ToolRole,
+    AgentUpdate, FilesAnswer, GitAnswer, HostFacts, PartiturTool, PeerTool, PermissionAnswer,
+    PermissionOptionId, PictureBytes, ProjectId, Rejection, SessionFailure, ToolRole,
 };
 use quinn::crypto::rustls::HandshakeData;
 use quinn::{Connection, ConnectionError, Endpoint};
@@ -777,13 +777,17 @@ async fn every_command_reaches_the_hosts_backend() {
     assert_eq!(next(&mut window.backend).await, loaded);
 
     let (option, value) = (ConfigId::new("model"), ConfigValueId::new("fast"));
-    let (permission, choice) = (PermissionId(5), Some(PermissionOptionId::new("allow")));
+    let permission = PermissionId(5);
+    let answer = PermissionAnswer::Rejected {
+        option: Some(PermissionOptionId::new("reject")),
+        rejection: Rejection::by_rule(),
+    };
     let remote = &*window.remote;
     remote.prompt(session.clone(), go()).unwrap();
     remote.cancel(session.clone()).unwrap();
     remote.set_config(session.clone(), &option, &value).unwrap();
     remote
-        .respond_permission(session.clone(), permission, choice.clone())
+        .respond_permission(session.clone(), permission, answer.clone())
         .unwrap();
     remote.close_session(session.clone()).unwrap();
     // It is not open any more, so nothing is sent.
@@ -817,7 +821,7 @@ async fn every_command_reaches_the_hosts_backend() {
             Call::RespondPermission {
                 session: session.clone(),
                 permission,
-                option: choice,
+                answer,
             },
             Call::CloseSession {
                 session: session.clone(),
@@ -1507,7 +1511,7 @@ fn assert_all_refused(window: &mut Window, session: &SessionId) {
         remote.prompt(session(), go()),
         remote.cancel(session()),
         remote.set_config(session(), &ConfigId::new("a"), &ConfigValueId::new("b")),
-        remote.respond_permission(session(), PermissionId(1), None),
+        remote.respond_permission(session(), PermissionId(1), PermissionAnswer::Cancelled),
         remote.close_session(session()),
     ];
     for refused in commands {

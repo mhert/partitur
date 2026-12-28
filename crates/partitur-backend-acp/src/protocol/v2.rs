@@ -45,7 +45,7 @@ use agent_client_protocol::v2::schema::{
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
-use partitur_core::{PermissionOptionId, SessionSetup, ToolEndpoint, ToolRole};
+use partitur_core::{PermissionAnswer, Rejection, SessionSetup, ToolEndpoint, ToolRole};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentKind, dropped, for_agent, initialize_meta, restart_args, start_args};
@@ -61,18 +61,28 @@ use crate::runtime::{
     AcpConfig, Reporter, lock, remove_session_folder, session_folder, write_session_folder,
 };
 
+/// The `_meta` that carries the text of `rejection` beside the answer to a permission request, as
+/// `partitur.rejection`. Partitur's patched adapter gives it to the agent as the reason.
+fn rejection_meta(rejection: &Rejection) -> schema::Meta {
+    let carried = serde_json::json!({ "rejection": rejection.as_str() });
+    schema::Meta::from_iter([("partitur".to_owned(), carried)])
+}
+
 impl Answer for Responder<RequestPermissionResponse> {
-    fn answer(
-        self,
-        option: Option<PermissionOptionId>,
-    ) -> Result<(), agent_client_protocol::Error> {
-        let outcome = match option {
+    fn answer(self, answer: PermissionAnswer) -> Result<(), agent_client_protocol::Error> {
+        let outcome = match answer.option() {
             Some(option) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
                 option.as_str().to_owned(),
             )),
             None => RequestPermissionOutcome::Cancelled(CancelledPermissionOutcome::new()),
         };
-        self.respond(RequestPermissionResponse::new(outcome))
+        let response = RequestPermissionResponse::new(outcome);
+        self.respond(match &answer {
+            PermissionAnswer::Rejected { rejection, .. } => {
+                response.meta(rejection_meta(rejection))
+            }
+            PermissionAnswer::Chosen(_) | PermissionAnswer::Cancelled => response,
+        })
     }
 }
 

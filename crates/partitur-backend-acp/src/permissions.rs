@@ -12,14 +12,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use partitur_core::{PermissionId, PermissionOptionId};
+use partitur_core::{PermissionAnswer, PermissionId};
 use thiserror::Error;
 
-/// Sends the user's decision on one permission request back to the agent.
+/// Sends the answer to one permission request back to the agent.
 pub(crate) trait Answer {
-    /// Answers with the chosen option, or cancels the request with `None`.
-    fn answer(self, option: Option<PermissionOptionId>)
-    -> Result<(), agent_client_protocol::Error>;
+    /// Sends `answer`, with the text of a rejection where the protocol has a place for it.
+    fn answer(self, answer: PermissionAnswer) -> Result<(), agent_client_protocol::Error>;
 }
 
 /// Why a permission answer could not be delivered.
@@ -60,7 +59,7 @@ impl<R: Answer> PendingPermissions<R> {
         id
     }
 
-    /// Answers the request `id` with `option`, or cancels it with `None`.
+    /// Answers the request `id` with `answer`.
     ///
     /// # Errors
     ///
@@ -69,13 +68,13 @@ impl<R: Answer> PendingPermissions<R> {
     pub(crate) fn respond(
         &mut self,
         id: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), RespondError> {
         let responder = self
             .open
             .remove(&id)
             .ok_or(RespondError::UnknownPermission(id))?;
-        responder.answer(option).map_err(RespondError::Answer)
+        responder.answer(answer).map_err(RespondError::Answer)
     }
 }
 
@@ -91,28 +90,27 @@ mod tests {
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
 
+    use partitur_core::PermissionOptionId;
+
     use super::*;
 
     /// Records the answer it was given, or fails like a closed connection.
     struct Recorder {
-        answers: Arc<Mutex<Vec<Option<PermissionOptionId>>>>,
+        answers: Arc<Mutex<Vec<PermissionAnswer>>>,
         fail: bool,
     }
 
     impl Answer for Recorder {
-        fn answer(
-            self,
-            option: Option<PermissionOptionId>,
-        ) -> Result<(), agent_client_protocol::Error> {
+        fn answer(self, answer: PermissionAnswer) -> Result<(), agent_client_protocol::Error> {
             if self.fail {
                 return Err(agent_client_protocol::Error::internal_error());
             }
-            self.answers.lock().unwrap().push(option);
+            self.answers.lock().unwrap().push(answer);
             Ok(())
         }
     }
 
-    fn recorder(answers: &Arc<Mutex<Vec<Option<PermissionOptionId>>>>) -> Recorder {
+    fn recorder(answers: &Arc<Mutex<Vec<PermissionAnswer>>>) -> Recorder {
         Recorder {
             answers: Arc::clone(answers),
             fail: false,
@@ -131,7 +129,7 @@ mod tests {
         let mut reconnected = PendingPermissions::new(ids);
         let first = pending.open(recorder(&answers));
         let second = reconnected.open(recorder(&answers));
-        pending.respond(first, None).unwrap();
+        pending.respond(first, PermissionAnswer::Cancelled).unwrap();
         let third = pending.open(recorder(&answers));
         let fourth = reconnected.open(recorder(&answers));
         let ids: HashSet<_> = [first, second, third, fourth].into_iter().collect();
@@ -146,7 +144,9 @@ mod tests {
     fn responding_to_an_unknown_permission_is_an_error_not_a_panic() {
         let answers = Arc::default();
         let mut pending = pending();
-        let error = pending.respond(PermissionId(42), None).unwrap_err();
+        let error = pending
+            .respond(PermissionId(42), PermissionAnswer::Cancelled)
+            .unwrap_err();
         assert!(matches!(
             error,
             RespondError::UnknownPermission(PermissionId(42))
@@ -154,8 +154,10 @@ mod tests {
         assert_eq!(error.to_string(), "no open permission request 42");
 
         let id = pending.open(recorder(&answers));
-        pending.respond(id, None).unwrap();
-        let late = pending.respond(id, None).unwrap_err();
+        pending.respond(id, PermissionAnswer::Cancelled).unwrap();
+        let late = pending
+            .respond(id, PermissionAnswer::Cancelled)
+            .unwrap_err();
         assert!(matches!(late, RespondError::UnknownPermission(late) if late == id));
     }
 
@@ -166,12 +168,20 @@ mod tests {
         let allowed = pending.open(recorder(&answers));
         let cancelled = pending.open(recorder(&answers));
         pending
-            .respond(allowed, Some(PermissionOptionId::new("allow-once")))
+            .respond(
+                allowed,
+                PermissionAnswer::Chosen(PermissionOptionId::new("allow-once")),
+            )
             .unwrap();
-        pending.respond(cancelled, None).unwrap();
+        pending
+            .respond(cancelled, PermissionAnswer::Cancelled)
+            .unwrap();
         assert_eq!(
             *answers.lock().unwrap(),
-            [Some(PermissionOptionId::new("allow-once")), None]
+            [
+                PermissionAnswer::Chosen(PermissionOptionId::new("allow-once")),
+                PermissionAnswer::Cancelled
+            ]
         );
     }
 
@@ -183,7 +193,9 @@ mod tests {
             answers: Arc::clone(&answers),
             fail: true,
         });
-        let error = pending.respond(id, None).unwrap_err();
+        let error = pending
+            .respond(id, PermissionAnswer::Cancelled)
+            .unwrap_err();
         assert!(matches!(error, RespondError::Answer(_)));
         assert!(
             error
@@ -191,7 +203,7 @@ mod tests {
                 .starts_with("failed to answer permission request: ")
         );
         assert!(matches!(
-            pending.respond(id, None),
+            pending.respond(id, PermissionAnswer::Cancelled),
             Err(RespondError::UnknownPermission(_))
         ));
     }

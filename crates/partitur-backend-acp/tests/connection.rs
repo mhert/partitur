@@ -15,10 +15,10 @@ use partitur_core::ToolEndpoints;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigCategory,
     ConfigChoice, ConfigId, ConfigOption, ConfigValueId, ModuleEvent, OrchestratorTool,
-    PROPOSAL_RECORDED, PermissionId, PermissionKind, PermissionOption, PermissionOptionId,
-    PromptContent, ProposedChild, RepositoryId, RequestId, SessionFailure, SessionId, SessionSetup,
-    StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent, ToolKind, ToolRole,
-    ToolStatus, Widget, WidgetSlot,
+    PROPOSAL_RECORDED, PermissionAnswer, PermissionId, PermissionKind, PermissionOption,
+    PermissionOptionId, PromptContent, ProposedChild, Rejection, RepositoryId, RequestId,
+    SessionFailure, SessionId, SessionSetup, StopReason, SuperpowersV7Event, ToolCall, ToolCallId,
+    ToolContent, ToolKind, ToolRole, ToolStatus, Widget, WidgetSlot,
 };
 use partitur_mcp::{SessionEndpoints, ToolServer};
 use tokio::runtime::Runtime;
@@ -374,7 +374,12 @@ fn ask(session: &SessionId, id: u64, kind: ToolKind, command: Option<&str>) -> B
 /// Runs a turn of the `asks` script, answers its permission request with `answer` and
 /// checks that the tool call ends with `status` and `output`.
 fn answer_permission(answer: Option<&str>, status: ToolStatus, output: &str) {
-    let mut fake = Fake::start("asks");
+    let answer = answer.map(PermissionOptionId::new).into();
+    answer_in(Fake::start("asks"), answer, status, output);
+}
+
+/// Does what [`answer_permission`] does with `fake`, an agent playing `asks`.
+fn answer_in(mut fake: Fake, answer: PermissionAnswer, status: ToolStatus, output: &str) {
     let session = fake.create();
     fake.prompt(&session);
     let mut expected = opening(&session);
@@ -382,11 +387,7 @@ fn answer_permission(answer: Option<&str>, status: ToolStatus, output: &str) {
     assert_eq!(fake.take(expected.len()), expected);
 
     fake.backend
-        .respond_permission(
-            session.clone(),
-            PermissionId(0),
-            answer.map(PermissionOptionId::new),
-        )
+        .respond_permission(session.clone(), PermissionId(0), answer)
         .expect("the answer is queued");
     let expected = closing(&session, status, output);
     assert_eq!(fake.take(expected.len()), expected);
@@ -635,6 +636,33 @@ fn a_cancelled_permission_fails_the_tool_call() {
     answer_permission(None, ToolStatus::Failed, "cancelled");
 }
 
+/// The answer that rejects a request of the `asks` script by a rule of Partitur, with `option`.
+fn rejected_by_rule(option: Option<&str>) -> PermissionAnswer {
+    PermissionAnswer::Rejected {
+        option: option.map(PermissionOptionId::new),
+        rejection: Rejection::by_rule(),
+    }
+}
+
+#[test]
+fn claude_codes_adapter_is_told_why_partitur_rejected_a_call() {
+    let reason = Rejection::by_rule();
+    for (option, picked) in [(Some("reject"), "reject"), (None, "cancelled")] {
+        let output = format!("{picked}\nrejected: {}", reason.as_str());
+        let fake = Fake::start("asks");
+        answer_in(fake, rejected_by_rule(option), ToolStatus::Failed, &output);
+    }
+}
+
+#[test]
+fn an_agent_that_takes_no_rejection_gets_the_answer_alone() {
+    for (option, picked) in [(Some("reject"), "reject"), (None, "cancelled")] {
+        let name = (AGENT_NAME_VAR.to_owned(), "Some Agent".to_owned());
+        let fake = Fake::with(only_claude(fake_agent("asks", vec![name])));
+        answer_in(fake, rejected_by_rule(option), ToolStatus::Failed, picked);
+    }
+}
+
 #[test]
 fn an_answer_to_an_unknown_permission_is_dropped_and_the_session_goes_on() {
     let mut fake = Fake::start("happy");
@@ -643,7 +671,7 @@ fn an_answer_to_an_unknown_permission_is_dropped_and_the_session_goes_on() {
         .respond_permission(
             session.clone(),
             PermissionId(7),
-            Some(PermissionOptionId::new("allow-once")),
+            PermissionAnswer::Chosen(PermissionOptionId::new("allow-once")),
         )
         .expect("the answer is queued");
     fake.prompt(&session);
@@ -2160,7 +2188,7 @@ fn answer_v1_permission(answer: Option<&str>, status: ToolStatus, output: &str) 
         .respond_permission(
             session.clone(),
             PermissionId(0),
-            answer.map(PermissionOptionId::new),
+            answer.map(PermissionOptionId::new).into(),
         )
         .expect("the answer is queued");
     assert_eq!(
@@ -2353,7 +2381,7 @@ fn a_subagents_permission_request_keeps_its_calls_kind_and_title() {
         .respond_permission(
             session.clone(),
             PermissionId(0),
-            Some(PermissionOptionId::new("reject_once")),
+            PermissionAnswer::Chosen(PermissionOptionId::new("reject_once")),
         )
         .expect("the answer is queued");
     assert_eq!(
@@ -2404,7 +2432,7 @@ fn an_allowed_subagent_permission_ends_the_turn() {
         .respond_permission(
             session.clone(),
             PermissionId(0),
-            Some(PermissionOptionId::new("allow_once")),
+            PermissionAnswer::Chosen(PermissionOptionId::new("allow_once")),
         )
         .expect("the answer is queued");
     assert_eq!(
@@ -2666,7 +2694,7 @@ fn partitur_tools_are_flagged_on_v1() {
         .respond_permission(
             session.clone(),
             PermissionId(0),
-            Some(PermissionOptionId::new("reject_once")),
+            PermissionAnswer::Chosen(PermissionOptionId::new("reject_once")),
         )
         .expect("the answer is queued");
     assert_eq!(
@@ -2686,7 +2714,7 @@ fn a_v1_orchestrator_proposes_children() {
         .respond_permission(
             session.clone(),
             PermissionId(0),
-            Some(PermissionOptionId::new("allow_once")),
+            PermissionAnswer::Chosen(PermissionOptionId::new("allow_once")),
         )
         .expect("the answer is queued");
     let call = fake.next_call();
@@ -3333,7 +3361,7 @@ fn real_adapter_round_trip() {
                 ..
             } => real
                 .backend
-                .respond_permission(session.clone(), id, None)
+                .respond_permission(session.clone(), id, PermissionAnswer::Cancelled)
                 .expect("the answer is queued"),
             BackendEvent::Update {
                 update: AgentUpdate::TurnEnded(reason),
@@ -3830,7 +3858,7 @@ fn answer_opencode_permission(answer: &str, status: ToolStatus, output: &str, re
         .respond_permission(
             session.clone(),
             PermissionId(0),
-            Some(PermissionOptionId::new(answer)),
+            PermissionAnswer::Chosen(PermissionOptionId::new(answer)),
         )
         .expect("the answer is queued");
     assert_eq!(
@@ -4321,7 +4349,7 @@ fn a_permission_gemini_asks_for_a_tool_titled_as_partiturs_is_asked_of_the_user(
         .respond_permission(
             session.clone(),
             id,
-            Some(PermissionOptionId::new("proceed_once")),
+            PermissionAnswer::Chosen(PermissionOptionId::new("proceed_once")),
         )
         .expect("the answer is queued");
     // The fake completes the call with the answer it got: the user's.

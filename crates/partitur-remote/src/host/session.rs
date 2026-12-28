@@ -133,8 +133,8 @@ impl HostedSession {
             SessionCommand::Cancel => backend.cancel(id),
             SessionCommand::Close => backend.close_session(id),
             SessionCommand::SetConfig { option, value } => backend.set_config(id, &option, &value),
-            SessionCommand::RespondPermission { permission, option } => {
-                backend.respond_permission(id, permission, option)
+            SessionCommand::RespondPermission { permission, answer } => {
+                backend.respond_permission(id, permission, answer)
             }
             SessionCommand::Answer { call, answer } => {
                 let waited = self.calls.answer(call, answer);
@@ -172,8 +172,8 @@ mod tests {
 
     use partitur_core::testing::{Call, RecordingBackend, RecordingReply, at};
     use partitur_core::{
-        BackendId, BackendSessionId, ConfigId, ConfigValueId, PartiturTool, PeerTool, PermissionId,
-        PermissionOptionId, PromptContent, SessionSetup, ToolRole,
+        BackendId, BackendSessionId, ConfigId, ConfigValueId, PartiturTool, PeerTool,
+        PermissionAnswer, PermissionId, PermissionOptionId, PromptContent, SessionSetup, ToolRole,
     };
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -263,7 +263,7 @@ mod tests {
             },
             SessionCommand::RespondPermission {
                 permission: PermissionId(5),
-                option: Some(PermissionOptionId::new("allow")),
+                answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
             },
             SessionCommand::Close,
         ] {
@@ -303,7 +303,7 @@ mod tests {
                 Call::RespondPermission {
                     session: session.clone(),
                     permission: PermissionId(5),
-                    option: Some(PermissionOptionId::new("allow")),
+                    answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
                 },
                 Call::CloseSession { session },
             ]

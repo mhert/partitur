@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use partitur_core::{
     BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId, FilesEvent, FilesQuery,
     FilesRequestId, GitEvent, GitQuery, GitRequestId, GitStep, HostFacts, MachinePath,
-    PartiturTool, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId,
+    PartiturTool, PermissionAnswer, PermissionId, PromptContent, RequestId, SessionId,
     SessionSetup, ToolAnswer,
 };
 use serde::{Deserialize, Serialize};
@@ -133,8 +133,8 @@ pub(crate) enum SessionCommand {
     RespondPermission {
         /// The request.
         permission: PermissionId,
-        /// The choice, `None` when the request was cancelled.
-        option: Option<PermissionOptionId>,
+        /// The answer to it.
+        answer: PermissionAnswer,
     },
     /// Answers a tool call.
     Answer {
@@ -254,7 +254,7 @@ mod tests {
     use std::fmt::Debug;
 
     use partitur_core::testing::at;
-    use partitur_core::{AgentUpdate, PeerTool, SessionFailure, ToolRole};
+    use partitur_core::{AgentUpdate, PeerTool, PermissionOptionId, SessionFailure, ToolRole};
     use serde::de::DeserializeOwned;
 
     use super::*;
@@ -326,7 +326,7 @@ mod tests {
             }),
             SessionCommand::SetConfig { .. } => Some(SessionCommand::RespondPermission {
                 permission: PermissionId(5),
-                option: Some(PermissionOptionId::new("allow")),
+                answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
             }),
             SessionCommand::RespondPermission { .. } => Some(SessionCommand::Answer {
                 call: CallId(6),

@@ -15,8 +15,9 @@ use partitur_backend_acp::{AcpBackend, AcpConfig, AcpError, ThinkingDisplay};
 use partitur_core::testing::{MemoryFiles, MemoryGit, at_host};
 use partitur_core::{
     AgentUpdate, Backend, BackendEvent, BackendId, BackendInfo, HostEvent, HostFacts, HostLinkId,
-    HtmlOffer, ModuleEvent, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId,
-    SessionSetup, StopReason, SuperpowersV7Event, ToolContent, ToolNotes, ToolRole, ToolStatus,
+    HtmlOffer, ModuleEvent, PermissionAnswer, PermissionId, PermissionOptionId, PromptContent,
+    RequestId, SessionId, SessionSetup, StopReason, SuperpowersV7Event, ToolContent, ToolNotes,
+    ToolRole, ToolStatus,
 };
 use partitur_mcp::ToolServer;
 use partitur_process::testing::alive;
@@ -278,7 +279,7 @@ fn a_remote_permission_is_asked_and_granted() {
     let allow = PermissionOptionId::new("allow-once");
     remote
         .host
-        .respond_permission(session, PermissionId(0), Some(allow))
+        .respond_permission(session, PermissionId(0), PermissionAnswer::Chosen(allow))
         .unwrap();
 
     // The fake fails the call with another text unless it was allowed.

@@ -61,8 +61,8 @@ use std::time::Duration;
 use futures::channel::mpsc as event_channel;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId,
-    ConfigValueId, Machine, MachinePath, PermissionId, PermissionOptionId, PromptContent,
-    RequestId, SessionFailure, SessionId, SessionSetup, ToolEndpoint, ToolEndpoints,
+    ConfigValueId, Machine, MachinePath, PermissionAnswer, PermissionId, PromptContent, RequestId,
+    SessionFailure, SessionId, SessionSetup, ToolEndpoint, ToolEndpoints,
 };
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -1218,11 +1218,11 @@ impl Backend for AcpBackend {
         &self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), BackendError> {
         self.send_to(
             session,
-            SessionCommand::RespondPermission { permission, option },
+            SessionCommand::RespondPermission { permission, answer },
         )
     }
 }

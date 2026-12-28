@@ -193,7 +193,11 @@ fn commands_after_shutdown_return_unavailable() {
         &ConfigId::new("model"),
         &ConfigValueId::new("x"),
     ));
-    assert_unavailable(&backend.respond_permission(session, PermissionId(1), None));
+    assert_unavailable(&backend.respond_permission(
+        session,
+        PermissionId(1),
+        PermissionAnswer::Cancelled,
+    ));
     assert_eq!(
         BackendError::Unavailable("the ACP runtime has stopped".into()).to_string(),
         "backend unavailable: the ACP runtime has stopped"
@@ -221,7 +225,11 @@ fn commands_for_a_session_that_is_not_open_are_rejected() {
         unknown
     );
     assert_eq!(
-        backend.respond_permission(session.clone(), PermissionId(1), None),
+        backend.respond_permission(
+            session.clone(),
+            PermissionId(1),
+            PermissionAnswer::Cancelled
+        ),
         unknown
     );
     backend.shutdown();
@@ -340,7 +348,7 @@ fn a_command_for_a_live_session_is_queued() {
     live(&backend.connections, &session, &unheard);
     assert_eq!(backend.cancel(session.clone()), Ok(()));
     assert_eq!(
-        backend.respond_permission(session, PermissionId(7), None),
+        backend.respond_permission(session, PermissionId(7), PermissionAnswer::Cancelled),
         Ok(())
     );
     backend.shutdown();

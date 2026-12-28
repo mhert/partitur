@@ -12,7 +12,7 @@ use agent_client_protocol::v2::schema::{
     ToolCallUpdate,
 };
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
-use partitur_core::{PermissionKind, SessionFailure};
+use partitur_core::{PermissionKind, PermissionOptionId, SessionFailure};
 
 use super::*;
 use crate::agent::claude::{Claude, THINKING_DISPLAY_VAR};
@@ -21,17 +21,14 @@ use crate::agent::opencode::OpenCode;
 use crate::runtime::{Connections, ThinkingDisplay};
 
 /// The answers given to parked requests.
-type Answers = Arc<Mutex<Vec<Option<PermissionOptionId>>>>;
+type Answers = Arc<Mutex<Vec<PermissionAnswer>>>;
 
 /// Collects the answers given to parked requests.
 struct Recorder(Answers);
 
 impl Answer for Recorder {
-    fn answer(
-        self,
-        option: Option<PermissionOptionId>,
-    ) -> Result<(), agent_client_protocol::Error> {
-        self.0.lock().unwrap().push(option);
+    fn answer(self, answer: PermissionAnswer) -> Result<(), agent_client_protocol::Error> {
+        self.0.lock().unwrap().push(answer);
         Ok(())
     }
 }
@@ -614,11 +611,16 @@ fn a_permission_request_is_reported_and_parked_until_answered() {
     );
 
     lock(&permissions)
-        .respond(ids[1], Some(PermissionOptionId::new("allow-once")))
+        .respond(
+            ids[1],
+            PermissionAnswer::Chosen(PermissionOptionId::new("allow-once")),
+        )
         .unwrap();
     assert_eq!(
         *answers.lock().unwrap(),
-        [Some(PermissionOptionId::new("allow-once"))]
+        [PermissionAnswer::Chosen(PermissionOptionId::new(
+            "allow-once"
+        ))]
     );
 }
 

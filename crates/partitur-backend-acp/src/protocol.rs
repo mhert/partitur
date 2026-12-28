@@ -274,8 +274,8 @@ fn execute<P: Protocol, R: Answer>(
                 Ok(())
             })
         }
-        SessionCommand::RespondPermission { permission, option } => {
-            respond_permission(shared, permission, option);
+        SessionCommand::RespondPermission { permission, answer } => {
+            respond_permission(shared, permission, answer);
             Ok(())
         }
     }
@@ -372,8 +372,8 @@ mod tests {
     use agent_client_protocol::v2::schema::SessionConfigSelectOption;
     use futures::channel::mpsc::{UnboundedReceiver, unbounded};
     use partitur_core::{
-        AgentUpdate, BackendEvent, BackendSessionId, ConfigId, ConfigValueId, PermissionId,
-        PromptContent, SessionId, SessionSetup, StopReason,
+        AgentUpdate, BackendEvent, BackendSessionId, ConfigId, ConfigValueId, PermissionAnswer,
+        PermissionId, PromptContent, SessionId, SessionSetup, StopReason,
     };
 
     use super::*;
@@ -663,7 +663,7 @@ mod tests {
         commands
             .send(SessionCommand::RespondPermission {
                 permission: PermissionId(9),
-                option: None,
+                answer: PermissionAnswer::Cancelled,
             })
             .unwrap();
         drop(commands);

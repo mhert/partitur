@@ -9,8 +9,8 @@ use partitur_core::testing::{Call, GitOp, at};
 use partitur_core::{
     AgentUpdate, BackendError, BackendId, BackendSessionId, Diff, DiffLine, FileDiff, FileStatus,
     FilesAnswer, FilesError, FilesQuery, FilesRequestId, GitAnswer, GitError, GitQuery,
-    GitRequestId, GitStep, Hunk, LineKind, PartiturTool, PeerTool, PermissionId,
-    PermissionOptionId, ProjectId, PromptContent, RequestId, SessionFailure, SessionId,
+    GitRequestId, GitStep, Hunk, LineKind, PartiturTool, PeerTool, PermissionAnswer, PermissionId,
+    PermissionOptionId, ProjectId, PromptContent, Rejection, RequestId, SessionFailure, SessionId,
     SessionSetup, StopReason, ToolCallId, ToolKind, ToolRole,
 };
 use quinn::{ConnectionError, TransportErrorCode};
@@ -476,10 +476,13 @@ async fn a_permission_passes_a_large_diff() {
         lane.next::<SessionReport>().await,
         SessionReport::Event(asked)
     );
-    let option = Some(PermissionOptionId::new("allow"));
+    let answer = PermissionAnswer::Rejected {
+        option: Some(PermissionOptionId::new("reject")),
+        rejection: Rejection::by_rule(),
+    };
     lane.send(&SessionCommand::RespondPermission {
         permission: PermissionId(3),
-        option: option.clone(),
+        answer: answer.clone(),
     })
     .await;
     until(|| side.backend.calls().len() == 2).await;
@@ -488,7 +491,7 @@ async fn a_permission_passes_a_large_diff() {
         Some(&Call::RespondPermission {
             session,
             permission: PermissionId(3),
-            option,
+            answer,
         })
     );
 

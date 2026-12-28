@@ -4,8 +4,8 @@ use partitur_core::testing::{
     Call, GitCall, MemoryFiles, MemoryGit, RecordingBackend, at, at_host,
 };
 use partitur_core::{
-    FilesAnswer, HostEvent, HostLinkId, HostTarget, HtmlOffer, NotConnected, ProjectId, ToolNotes,
-    ToolRole,
+    FilesAnswer, HostEvent, HostLinkId, HostTarget, HtmlOffer, NotConnected, PermissionAnswer,
+    PermissionOptionId, ProjectId, ToolNotes, ToolRole,
 };
 
 use super::*;
@@ -252,7 +252,10 @@ async fn a_session_stays_on_its_machine() {
 
     let go = || vec![PromptContent::Text("go".into())];
     let (option, value) = (ConfigId::new("model"), ConfigValueId::new("fast"));
-    let (permission, choice) = (PermissionId(5), Some(PermissionOptionId::new("allow")));
+    let (permission, answer) = (
+        PermissionId(5),
+        PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
+    );
     let backend = &machines.routed.backend;
     backend.prompt(session.clone(), go()).unwrap();
     backend.cancel(session.clone()).unwrap();
@@ -260,7 +263,7 @@ async fn a_session_stays_on_its_machine() {
         .set_config(session.clone(), &option, &value)
         .unwrap();
     backend
-        .respond_permission(session.clone(), permission, choice.clone())
+        .respond_permission(session.clone(), permission, answer.clone())
         .unwrap();
     backend.close_session(session.clone()).unwrap();
 
@@ -281,7 +284,7 @@ async fn a_session_stays_on_its_machine() {
         Call::RespondPermission {
             session: session.clone(),
             permission,
-            option: choice.clone(),
+            answer: answer.clone(),
         },
         Call::CloseSession {
             session: session.clone(),
@@ -303,7 +306,7 @@ async fn a_session_stays_on_its_machine() {
         .set_config(session.clone(), &option, &value)
         .unwrap();
     backend
-        .respond_permission(session.clone(), permission, choice)
+        .respond_permission(session.clone(), permission, answer)
         .unwrap();
     backend.close_session(session).unwrap();
     let calls = machines.backend.calls();

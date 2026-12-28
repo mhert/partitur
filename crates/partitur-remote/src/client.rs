@@ -33,7 +33,7 @@ use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
     Files, FilesError, FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitEvent, GitQuery,
     GitRequestId, GitStep, HostEvent, HostId, HostLinkId, HtmlOffer, Listening, Machine,
-    MachinePath, NetAddress, NotConnected, PermissionId, PermissionOptionId, PictureBytes,
+    MachinePath, NetAddress, NotConnected, PermissionAnswer, PermissionId, PictureBytes,
     PromptContent, RequestId, SessionId, SessionSetup, ToolCall, ToolNotes, Version, WrongMachine,
 };
 use tokio::sync::mpsc;
@@ -422,11 +422,11 @@ impl Backend for RemoteHost {
         &self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), BackendError> {
         self.command(
             session,
-            SessionCommand::RespondPermission { permission, option },
+            SessionCommand::RespondPermission { permission, answer },
         )
     }
 }

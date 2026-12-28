@@ -43,6 +43,7 @@ mod prompt_draft;
 mod proposal_settings;
 mod question;
 mod record;
+mod rejection;
 mod review;
 mod search;
 mod session;
@@ -144,6 +145,7 @@ pub use proposal_settings::{
 };
 pub use question::{Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
+pub use rejection::{PermissionAnswer, Rejection};
 pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 pub use search::{
     HitRank, MatchTier, NoSearch, Search, SearchEvent, SearchHit, SearchRequestId, SearchScope,

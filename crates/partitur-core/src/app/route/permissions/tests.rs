@@ -7,6 +7,7 @@
 )]
 
 use crate::machine_path::MachinePath;
+use crate::rejection::PermissionAnswer;
 use crate::testing::at;
 use std::fs;
 
@@ -94,7 +95,7 @@ fn allowed(session: &SessionId) -> Call {
     Call::RespondPermission {
         session: session.clone(),
         permission: PermissionId(1),
-        option: Some(PermissionOptionId::new("allow")),
+        answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
     }
 }
 
@@ -102,7 +103,7 @@ fn cancelled(session: &SessionId) -> Call {
     Call::RespondPermission {
         session: session.clone(),
         permission: PermissionId(1),
-        option: None,
+        answer: PermissionAnswer::Cancelled,
     }
 }
 
@@ -346,7 +347,7 @@ fn a_rejection_while_resolving_is_sent() {
         [Call::RespondPermission {
             session: parent.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
         }]
     );
 }
@@ -854,7 +855,7 @@ fn an_orchestrators_partitur_tool_and_a_childs_command_keep_their_lasting_grant(
         [Call::RespondPermission {
             session: parent.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("always")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("always")),
         }]
     );
     assert_eq!(card_options(fixture, &child), ["always", "allow", "reject"]);

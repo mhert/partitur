@@ -31,7 +31,7 @@ use futures::channel::mpsc::UnboundedSender as Sink;
 use partitur_core::{
     Backend, BackendError, BackendId, BackendSessionId, ConfigId, ConfigValueId, Files, FilesError,
     FilesEvent, FilesQuery, FilesRequestId, Git, GitError, GitQuery, GitRequestId, GitStep,
-    HostLinks, Machine, MachinePath, PermissionId, PermissionOptionId, PictureBytes, PromptContent,
+    HostLinks, Machine, MachinePath, PermissionAnswer, PermissionId, PictureBytes, PromptContent,
     RequestId, SessionId, SessionSetup,
 };
 
@@ -198,10 +198,10 @@ impl Backend for RoutedBackend {
         &self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), BackendError> {
         self.on(&self.of(&session), |port| {
-            port.respond_permission(session, permission, option)
+            port.respond_permission(session, permission, answer)
         })
     }
 }

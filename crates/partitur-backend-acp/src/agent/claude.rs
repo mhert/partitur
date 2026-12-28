@@ -76,6 +76,10 @@ impl AgentProfile for Claude {
         true
     }
 
+    fn takes_rejections(&self) -> bool {
+        true
+    }
+
     fn full_command_line(&self) -> bool {
         true
     }

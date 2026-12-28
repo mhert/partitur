@@ -25,6 +25,7 @@ use crate::ids::{
     BackendSessionId, PermissionId, PermissionOptionId, ProjectId, SessionId, ToolCallId,
 };
 use crate::record::TranscriptRecord;
+use crate::rejection::PermissionAnswer;
 use crate::session::{Scope, Status, TitleSource};
 use crate::store::Store as _;
 use crate::testing::{Call, MemoryStore, RecordingBackend, RecordingReply};
@@ -397,7 +398,7 @@ fn partitur_tools_are_allowed_without_asking_in_every_session() {
 
     assert!(fixture.backend.calls().iter().any(|call| matches!(
         call,
-        Call::RespondPermission { option: Some(option), .. } if option.as_str() == "allow-once"
+        Call::RespondPermission { answer: PermissionAnswer::Chosen(option), .. } if option.as_str() == "allow-once"
     )));
     assert_ne!(
         fixture.app.session(&session).unwrap().status,

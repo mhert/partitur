@@ -1879,7 +1879,7 @@ impl App {
             return Ok(None);
         }
         self.backend
-            .respond_permission(session.clone(), permission, option.clone())?;
+            .respond_permission(session.clone(), permission, option.clone().into())?;
         self.permissions.answered(&session, permission);
         self.checkers.withdraw(&session, permission);
         let answered = TranscriptRecord::PermissionAnswered {

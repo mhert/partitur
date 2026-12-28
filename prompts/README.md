@@ -18,6 +18,7 @@ role receives, in the order it arrives. Review a change of wording there.
 | `first-prompt/` | What goes ahead of a session's first prompt: the review block and the notes |
 | `events/` | The sentences of the prompts Partitur writes itself, such as a child's wait |
 | `check/` | The prompt of the command checker |
+| `rejections/` | What an agent reads as the reason for a call Partitur rejected itself |
 
 ## The rules of a file
 

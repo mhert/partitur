@@ -291,7 +291,7 @@ impl App {
                 } => {
                     let option = rejecting_option(options);
                     self.backend
-                        .respond_permission(session.clone(), *permission, option)
+                        .respond_permission(session.clone(), *permission, option.into())
                         .ok();
                     Ok(())
                 }

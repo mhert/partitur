@@ -24,6 +24,7 @@ use crate::ids::{
 use crate::machine_path::MachinePath;
 use crate::orchestrator::command_denial_notice;
 use crate::record::TranscriptRecord;
+use crate::rejection::PermissionAnswer;
 use crate::session::Status;
 use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::Call;
@@ -149,7 +150,7 @@ fn allowed(session: &SessionId) -> Call {
     Call::RespondPermission {
         session: session.clone(),
         permission: PermissionId(1),
-        option: Some(PermissionOptionId::new("allow")),
+        answer: PermissionAnswer::Chosen(PermissionOptionId::new("allow")),
     }
 }
 
@@ -157,7 +158,7 @@ fn cancelled(session: &SessionId) -> Call {
     Call::RespondPermission {
         session: session.clone(),
         permission: PermissionId(1),
-        option: None,
+        answer: PermissionAnswer::Cancelled,
     }
 }
 
@@ -296,7 +297,7 @@ fn a_writing_verdict_rejects_with_the_rejecting_option() {
         [Call::RespondPermission {
             session: parent.clone(),
             permission: PermissionId(1),
-            option: Some(PermissionOptionId::new("reject")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("reject")),
         }]
     );
 }
@@ -516,7 +517,7 @@ fn a_checker_asks_nothing() {
         [Call::RespondPermission {
             session: checker.clone(),
             permission: PermissionId(5),
-            option: Some(PermissionOptionId::new("no")),
+            answer: PermissionAnswer::Chosen(PermissionOptionId::new("no")),
         }]
     );
     reply(fixture, &checker, NO_WRITES);

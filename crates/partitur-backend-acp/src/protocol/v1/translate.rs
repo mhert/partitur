@@ -58,7 +58,7 @@ use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1;
 use agent_client_protocol::v1::schema as one;
 use agent_client_protocol::v2::schema as two;
-use partitur_core::PermissionOptionId;
+use partitur_core::PermissionAnswer;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -77,12 +77,10 @@ fn kept<T>(value: Option<T>, kind: &str) -> Option<T> {
     value
 }
 
+/// Sends the option alone: no agent that takes the text of a rejection speaks v1.
 impl Answer for v1::Responder<one::RequestPermissionResponse> {
-    fn answer(
-        self,
-        option: Option<PermissionOptionId>,
-    ) -> Result<(), agent_client_protocol::Error> {
-        let outcome = match option {
+    fn answer(self, answer: PermissionAnswer) -> Result<(), agent_client_protocol::Error> {
+        let outcome = match answer.option() {
             Some(option) => one::RequestPermissionOutcome::Selected(
                 one::SelectedPermissionOutcome::new(option.as_str().to_owned()),
             ),

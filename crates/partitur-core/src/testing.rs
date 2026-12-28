@@ -47,12 +47,13 @@ use crate::git::{
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
-    PermissionOptionId, ProjectId, RequestId, SessionId,
+    ProjectId, RequestId, SessionId,
 };
 use crate::machine_path::MachinePath;
 use crate::project::Project;
 use crate::prompt_draft::PromptDraft;
 use crate::record::TranscriptRecord;
+use crate::rejection::PermissionAnswer;
 use crate::session::Session;
 use crate::settings::ProjectSettings;
 use crate::store::{Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
@@ -207,8 +208,8 @@ pub enum Call {
         session: SessionId,
         /// The permission request being answered.
         permission: PermissionId,
-        /// The chosen option, `None` when cancelling.
-        option: Option<PermissionOptionId>,
+        /// The answer to it.
+        answer: PermissionAnswer,
     },
 }
 
@@ -371,12 +372,12 @@ impl Backend for RecordingBackend {
         &self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), BackendError> {
         self.record(Call::RespondPermission {
             session,
             permission,
-            option,
+            answer,
         })
     }
 }
@@ -1913,7 +1914,11 @@ mod tests {
             .set_config(session.clone(), &option, &value)
             .unwrap();
         backend
-            .respond_permission(session.clone(), PermissionId(7), None)
+            .respond_permission(
+                session.clone(),
+                PermissionId(7),
+                PermissionAnswer::Cancelled,
+            )
             .unwrap();
 
         assert_eq!(
@@ -1968,7 +1973,7 @@ mod tests {
                 Call::RespondPermission {
                     session,
                     permission: PermissionId(7),
-                    option: None,
+                    answer: PermissionAnswer::Cancelled,
                 },
             ]
         );

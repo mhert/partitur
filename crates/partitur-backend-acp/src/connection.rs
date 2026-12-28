@@ -51,7 +51,7 @@ use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, ErrorCode, UntypedMessage};
 use partitur_core::{
     AgentUpdate, BackendEvent, BackendSessionId, ConfigId, ConfigOption, ConfigValueId,
-    PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure, SessionId,
+    PermissionAnswer, PermissionId, PromptContent, RequestId, SessionFailure, SessionId,
     SessionSetup, StopReason, TOOL_SERVER, ToolCallId, ToolEndpoint, ToolKind, ToolRole,
 };
 use tokio::sync::mpsc;
@@ -162,12 +162,12 @@ pub(crate) enum SessionCommand {
         /// Its new value.
         value: ConfigValueId,
     },
-    /// Answers a permission request; `None` cancels it.
+    /// Answers a permission request.
     RespondPermission {
         /// The request being answered.
         permission: PermissionId,
-        /// The chosen option.
-        option: Option<PermissionOptionId>,
+        /// The answer to it.
+        answer: PermissionAnswer,
     },
 }
 
@@ -804,14 +804,20 @@ pub(crate) fn config_change(
     }
 }
 
-/// Answers the parked permission request `permission` with `option`; an answer to a request
-/// that is not open is dropped and logged.
+/// Answers the parked permission request `permission` with `answer`. Only an agent whose profile
+/// takes them gets the text of a rejection; any other gets the answer without it. An answer to a
+/// request that is not open is dropped and logged.
 pub(crate) fn respond_permission<R: Answer>(
     shared: &Shared<R>,
     permission: PermissionId,
-    option: Option<PermissionOptionId>,
+    answer: PermissionAnswer,
 ) {
-    if let Err(error) = lock(&shared.permissions).respond(permission, option) {
+    let answer = if lock(&shared.profile).takes_rejections() {
+        answer
+    } else {
+        answer.without_rejection()
+    };
+    if let Err(error) = lock(&shared.permissions).respond(permission, answer) {
         let session = shared.reporter.session();
         tracing::warn!(%session, %error, "dropping a permission answer");
     }

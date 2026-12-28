@@ -22,9 +22,9 @@ use partitur_core::testing::{
     Call, FixedClock, MemoryGit, MemoryStore, RecordingBackend, single_claude,
 };
 use partitur_core::{
-    AgentUpdate, App, BackendEvent, BackendSessionId, FilesEvent, GlobalSettings, PermissionId,
-    PermissionKind, PermissionOption, PermissionOptionId, ProjectId, Scope, SessionId, Status,
-    ToolCallId, ToolKind,
+    AgentUpdate, App, BackendEvent, BackendSessionId, FilesEvent, GlobalSettings, PermissionAnswer,
+    PermissionId, PermissionKind, PermissionOption, PermissionOptionId, ProjectId, Scope,
+    SessionId, Status, ToolCallId, ToolKind,
 };
 use partitur_store::{DiskFiles, FileStore, StatePaths};
 
@@ -186,7 +186,7 @@ fn an_orchestrators_edit_through_a_link_out_of_its_workflow_folder_is_denied() {
         Some(Call::RespondPermission {
             session: session.clone(),
             permission: PermissionId(1),
-            option: None,
+            answer: PermissionAnswer::Cancelled,
         })
     );
     assert_eq!(configured, (Status::WaitingForYou, None));

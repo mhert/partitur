@@ -238,6 +238,12 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         false
     }
 
+    /// Whether the agent takes the text of a rejection beside the answer to a permission request,
+    /// in `_meta.partitur.rejection`. Only Claude Code's adapter does, by Partitur's patch.
+    fn takes_rejections(&self) -> bool {
+        false
+    }
+
     /// Whether the `command` string in a tool call's raw input, or a command subject's
     /// command, is the whole command line the agent runs, so that Partitur may judge it. An
     /// agent may run more than that string says (an argument list, a folder of its own), so

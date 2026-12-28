@@ -30,7 +30,8 @@
 //! - `asks`: like `happy`, but before the tool call it asks `session/request_permission` for
 //!   the tool call `t1` with the options `allow-once` and `reject`, reporting
 //!   `requires_action` until answered and `running` after. Allowing completes the call with
-//!   `ok`; any other answer fails it with the chosen option's id, or `cancelled`.
+//!   `ok`; any other answer fails it with the chosen option's id, or `cancelled`. An answer
+//!   with a rejection in `_meta.partitur.rejection` adds a line `rejected: ` and its text.
 //! - `asks-to-run`: like `asks`, but the tool call is an execute call whose raw input is
 //!   `{"command": "gh issue view 12"}`.
 //! - `load-fails`: `session/resume` answers with an error naming the session.
@@ -860,6 +861,12 @@ async fn ask_then_answer(cx: ConnectionTo<Client>, session: SessionId, command: 
     notify(&cx, &session, SessionUpdate::StateUpdate(blocked))?;
     let answer = asked.block_task().await?;
     notify(&cx, &session, running())?;
+    let rejection = answer
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.get("partitur")?.get("rejection")?.as_str())
+        .map(|text| format!("\nrejected: {text}"))
+        .unwrap_or_default();
     let (status, output) = match answer.outcome {
         RequestPermissionOutcome::Selected(selected) if &*selected.option_id.0 == ALLOW => {
             (ToolCallStatus::Completed, "ok".to_owned())
@@ -869,6 +876,7 @@ async fn ask_then_answer(cx: ConnectionTo<Client>, session: SessionId, command: 
         }
         _ => (ToolCallStatus::Failed, "cancelled".to_owned()),
     };
+    let output = output + &rejection;
     notify_all(&cx, &session, closing(status, &output))?;
     notify(&cx, &session, idle(Some(StopReason::EndTurn)))
 }

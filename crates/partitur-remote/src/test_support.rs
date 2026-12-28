@@ -21,7 +21,7 @@ use partitur_core::testing::{
 use partitur_core::{
     Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId, ConfigValueId,
     FilesEvent, GitEvent, HostEvent, HostFacts, HostId, HtmlOffer, MachinePath, NetAddress,
-    PartiturTool, PeerTool, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionId,
+    PartiturTool, PeerTool, PermissionAnswer, PermissionId, PromptContent, RequestId, SessionId,
     SessionSetup, ToolCall, ToolNotes,
 };
 use quinn::{Connection, ConnectionError, Endpoint, RecvStream, SendStream};
@@ -615,9 +615,9 @@ impl Backend for WatchedBackend {
         &self,
         session: SessionId,
         permission: PermissionId,
-        option: Option<PermissionOptionId>,
+        answer: PermissionAnswer,
     ) -> Result<(), BackendError> {
-        self.inner.respond_permission(session, permission, option)
+        self.inner.respond_permission(session, permission, answer)
     }
 }
 

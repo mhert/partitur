@@ -7,6 +7,7 @@
 )]
 
 use crate::machine_path::MachinePath;
+use crate::rejection::PermissionAnswer;
 use crate::testing::at;
 use std::fs;
 use std::sync::Arc;
@@ -537,7 +538,7 @@ fn an_orchestrator_reads_in_a_childs_worktree_without_asking() {
         matches!(
             call,
             Call::RespondPermission {
-                option: Some(ref option),
+                answer: PermissionAnswer::Chosen(ref option),
                 ..
             } if option == &PermissionOptionId::new("allow")
         ),
@@ -638,7 +639,13 @@ fn an_edit_in_a_childs_worktree_is_still_denied() {
 
         // The request offers nothing to reject with, so the denial cancels it.
         assert!(
-            matches!(call, Call::RespondPermission { option: None, .. }),
+            matches!(
+                call,
+                Call::RespondPermission {
+                    answer: PermissionAnswer::Cancelled,
+                    ..
+                }
+            ),
             "{kind:?}: {call:?}"
         );
     }
@@ -704,7 +711,7 @@ fn an_orchestrators_edit_in_a_workflow_folder_is_granted_with_auto_allow() {
         matches!(
             call,
             Call::RespondPermission {
-                option: Some(ref option),
+                answer: PermissionAnswer::Chosen(ref option),
                 ..
             } if option == &PermissionOptionId::new("allow")
         ),
@@ -756,7 +763,13 @@ fn an_orchestrators_edit_outside_the_free_folders_is_still_denied() {
 
         // The request offers nothing to reject with, so the denial cancels it.
         assert!(
-            matches!(call, Call::RespondPermission { option: None, .. }),
+            matches!(
+                call,
+                Call::RespondPermission {
+                    answer: PermissionAnswer::Cancelled,
+                    ..
+                }
+            ),
             "{call:?}"
         );
     }
@@ -1531,7 +1544,7 @@ fn stopping_the_children_stops_every_child_in_a_turn_and_nothing_else() {
             Call::RespondPermission {
                 session: waiting.clone(),
                 permission: PermissionId(1),
-                option: None,
+                answer: PermissionAnswer::Cancelled,
             },
             Call::Cancel {
                 session: waiting.clone()
