@@ -43,7 +43,7 @@ use iced::Size;
 use iced::theme::Mode;
 use iced_test::Simulator;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, at_host, connect_host, host,
+    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, at, at_host, connect_host, host,
     repo_info, single_claude,
 };
 use partitur_core::{
@@ -166,6 +166,16 @@ const NOW: u64 = 1_700_000_000;
 /// The application over `store`, `backend` and `git`, as Partitur starts it, with the files
 /// fake it reads the project folders through.
 fn load(store: &MemoryStore, backend: &RecordingBackend, git: &MemoryGit) -> (State, MemoryFiles) {
+    load_at_home(store, backend, git, None)
+}
+
+/// As [`load`], for a user whose home folder is `home`, which the window writes as `~`.
+fn load_at_home(
+    store: &MemoryStore,
+    backend: &RecordingBackend,
+    git: &MemoryGit,
+    home: Option<&Path>,
+) -> (State, MemoryFiles) {
     let (backends, default) = single_claude();
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());
     let app = App::load(
@@ -176,7 +186,10 @@ fn load(store: &MemoryStore, backend: &RecordingBackend, git: &MemoryGit) -> (St
         Box::new(files.clone()),
         backends,
         default,
-        GlobalSettings::default(),
+        GlobalSettings {
+            home: home.map(at),
+            ..GlobalSettings::default()
+        },
         Box::new(partitur_core::testing::FixedClock::new(NOW)),
     )
     .unwrap();
@@ -268,7 +281,7 @@ fn earlier_run(
     shop: &Path,
     taffle: &Path,
 ) -> (ProjectId, ProjectId, SessionId) {
-    let (mut state, scans) = load(store, backend, git);
+    let (mut state, scans) = load_at_home(store, backend, git, shop.parent());
     let shop = partitur_core::testing::open_project(&mut state.app, &scans, shop).unwrap();
     let taffle = partitur_core::testing::open_project(&mut state.app, &scans, taffle).unwrap();
 
@@ -329,8 +342,8 @@ fn earlier_run(
     (shop, taffle, mcp)
 }
 
-/// The Projects tab with every kind of row, and the folder its projects live in, which must
-/// outlive the state.
+/// The Projects tab with every kind of row, and the folder its projects live in, which is the
+/// user's home folder and must outlive the state.
 ///
 /// The project `shop-app` has three repositories and two orchestrators: `Add gift cards`
 /// waits for the user while one of its two children runs and the other is idle; the cursor
@@ -361,7 +374,7 @@ fn two_projects() -> (State, RecordingBackend, MemoryGit, MemoryFiles, TempDir) 
     let (shop, taffle, mcp) = earlier_run(&store, &backend, &git, &shop, &taffle);
 
     // This run.
-    let (mut state, files) = load(&store, &backend, &git);
+    let (mut state, files) = load_at_home(&store, &backend, &git, Some(&folder));
     let _task = update(&mut state, crate::app::Message::SelectSession(mcp.clone()));
     let gift_cards = prompted(&mut state, &backend, &shop, "Add gift cards");
     let parts = split(
@@ -2322,8 +2335,8 @@ fn diff_line(kind: LineKind, old: Option<u32>, new: Option<u32>, text: &str) -> 
     }
 }
 
-/// A modified file of a diff with one hunk of `lines`.
-fn diff_file(path: &str, status: FileStatus, lines: Vec<DiffLine>) -> FileDiff {
+/// A file of a diff with one hunk of `lines` under `header`.
+fn diff_file(path: &str, status: FileStatus, header: &str, lines: Vec<DiffLine>) -> FileDiff {
     let added = lines.iter().filter(|l| l.kind == LineKind::Added).count();
     let removed = lines.iter().filter(|l| l.kind == LineKind::Removed).count();
     FileDiff {
@@ -2332,7 +2345,7 @@ fn diff_file(path: &str, status: FileStatus, lines: Vec<DiffLine>) -> FileDiff {
         status,
         binary: false,
         hunks: vec![Hunk {
-            header: "@@ -118,5 +118,6 @@".to_owned(),
+            header: header.to_owned(),
             lines,
         }],
         added,
@@ -2340,46 +2353,66 @@ fn diff_file(path: &str, status: FileStatus, lines: Vec<DiffLine>) -> FileDiff {
     }
 }
 
+/// The lines of a hunk, each written after its mark: ` `, `-` or `+`. The hunk starts at line
+/// `old` of the old file and line `new` of the new one.
+fn hunk_lines(mut old: u32, mut new: u32, lines: &[&str]) -> Vec<DiffLine> {
+    let step = |number: &mut u32| {
+        *number += 1;
+        Some(*number - 1)
+    };
+    lines
+        .iter()
+        .map(|line| {
+            let (mark, text) = line.split_at(1);
+            match mark {
+                "-" => diff_line(LineKind::Removed, step(&mut old), None, text),
+                "+" => diff_line(LineKind::Added, None, step(&mut new), text),
+                _ => diff_line(LineKind::Context, step(&mut old), step(&mut new), text),
+            }
+        })
+        .collect()
+}
+
 /// A diff of two files, one with a line longer than the pane.
 fn review_diff() -> Diff {
-    let long = "let outcome = client.send(&request).await.map_err(|error| Failure::Transport { attempt, error, request: request.clone() })?;";
+    let client = [
+        "     pub async fn send(&self, request: Request) -> Result<Response, Failure> {",
+        "-        self.http.execute(request).await.map_err(Failure::from)",
+        "+        let mut attempt = 1;",
+        "+        loop {",
+        "+            let outcome = self.http.execute(request.clone()).await.map_err(|error| Failure::Transport { attempt, error });",
+        "+            match outcome {",
+        "+                Err(failure) if retry::again(&failure, attempt) => {",
+        "+                    self.clock.sleep(retry::pause(attempt)).await;",
+        "+                    attempt += 1;",
+        "+                }",
+        "+                outcome => return outcome,",
+        "+            }",
+        "+        }",
+        "     }",
+    ];
+    let retry = [
+        "+/// How often a request is sent before its failure is reported.",
+        "+const ATTEMPTS: u32 = 3;",
+        "+",
+        "+/// Whether a request that failed on this `attempt` is sent once more.",
+        "+pub fn again(failure: &Failure, attempt: u32) -> bool {",
+        "+    failure.is_transient() && attempt < ATTEMPTS",
+        "+}",
+    ];
     Diff {
         files: vec![
             diff_file(
-                "crates/git/src/cli.rs",
+                "src/client.rs",
                 FileStatus::Modified,
-                vec![
-                    diff_line(LineKind::Context, Some(118), Some(118), "fn run(&self) {"),
-                    diff_line(
-                        LineKind::Removed,
-                        Some(119),
-                        None,
-                        "    let outcome = send();",
-                    ),
-                    diff_line(LineKind::Added, None, Some(119), long),
-                    diff_line(LineKind::Added, None, Some(120), "    retry(&outcome);"),
-                    diff_line(LineKind::Context, Some(120), Some(121), "    done(outcome)"),
-                    diff_line(LineKind::Context, Some(121), Some(122), "}"),
-                ],
+                "@@ -118,3 +118,13 @@",
+                hunk_lines(118, 118, &client),
             ),
             diff_file(
-                "crates/git/src/retry.rs",
+                "src/retry.rs",
                 FileStatus::Added,
-                vec![
-                    diff_line(
-                        LineKind::Added,
-                        None,
-                        Some(1),
-                        "pub fn retry(outcome: &Outcome) -> bool {",
-                    ),
-                    diff_line(
-                        LineKind::Added,
-                        None,
-                        Some(2),
-                        "    // Try again a few times.",
-                    ),
-                    diff_line(LineKind::Added, None, Some(3), "}"),
-                ],
+                "@@ -0,0 +1,7 @@",
+                hunk_lines(0, 1, &retry),
             ),
         ],
     }
@@ -2415,6 +2448,9 @@ fn answer_review(fixture: &mut Orchestrated, from: &str, to: &str) {
 /// The Review tab of a child with an open review, its commits and diff loaded.
 fn review_open() -> Orchestrated {
     let mut fixture = reviewed();
+    let title = TranscriptRecord::Title("Survive a flaky network".into());
+    let orchestrator = fixture.orchestrator.clone();
+    report(&mut fixture.state, &orchestrator, title);
     let _task = update(&mut fixture.state, Message::SelectTab(Tab::Review));
     answer_review(&mut fixture, START, HEAD);
     assert_eq!(fixture.state.tab, Tab::Review);
