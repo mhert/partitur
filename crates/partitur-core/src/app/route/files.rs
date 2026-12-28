@@ -86,8 +86,9 @@ impl App {
     /// one found again or one new, now in the [`tree`](Self::tree). The answer to the read of
     /// a session's files is kept for its prompts and its Env tab, and the prompts that waited
     /// for it go out. The paths an orchestrator's permission request names decide it once
-    /// resolved, and its command is handed to a checker once the free folders are known. A `show_image` call is answered, and its picture recorded and shown, once the
-    /// copy is kept. An answer to no request still waiting is dropped.
+    /// resolved, and its command is handed to a checker once the free folders are known. A
+    /// `show_image` call is answered, and its picture recorded and shown, once the copy is kept. An
+    /// answer to no request still waiting is dropped.
     ///
     /// # Errors
     ///

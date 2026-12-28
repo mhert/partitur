@@ -18,8 +18,8 @@
 //!
 //! A check that runs [`CHECK_TIMEOUT`] seconds or longer is cancelled and timed out. What the
 //! agent still says in the cancelled turn is ignored, and the next check is prompted once that
-//! turn ended. A checker whose cancelled turn does not end within another [`CHECK_TIMEOUT`] seconds is
-//! taken as failed, and so is one whose agent does not answer its create within
+//! turn ended. A checker whose cancelled turn does not end within another [`CHECK_TIMEOUT`] seconds
+//! is taken as failed, and so is one whose agent does not answer its create within
 //! [`CHECK_TIMEOUT`] seconds. A reply stops taking text once it is longer than [`read_answer`]
 //! reads.
 //!

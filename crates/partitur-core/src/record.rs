@@ -1,8 +1,8 @@
 //! What a session's transcript records. [`TranscriptRecord`] holds every update an agent
 //! backend reports, under the same name, together with what only Partitur records: the
-//! user's prompts, answered permissions, checked commands, orchestration and questions, and workflow progress.
-//! It is the form the store writes as JSON lines, and its JSON is the one earlier versions
-//! wrote, so histories load both ways.
+//! user's prompts, answered permissions, checked commands, orchestration and questions, and
+//! workflow progress. It is the form the store writes as JSON lines, and its JSON is the one
+//! earlier versions wrote, so histories load both ways.
 
 use std::path::PathBuf;
 

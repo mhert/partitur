@@ -27,8 +27,8 @@ pub struct CheckFacts<'a> {
 ///
 /// Returns `None` when the facts could break out of the prompt's frame: the command has a
 /// `<command` or `</command` tag (in any case) or a control character other than a tab
-/// or a line feed, or the folder or a protected or free path has a control character. `None` means do not ask the
-/// model; ask the user.
+/// or a line feed, or the folder or a protected or free path has a control character. `None` means
+/// do not ask the model; ask the user.
 #[must_use]
 pub fn check_prompt(facts: &CheckFacts<'_>) -> Option<String> {
     let lower = facts.command.to_ascii_lowercase();

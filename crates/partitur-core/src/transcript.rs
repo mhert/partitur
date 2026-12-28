@@ -2010,6 +2010,7 @@ mod tests {
         let mut transcript = Transcript::from_updates(&[
             permission(1),
             answered.clone(),
+            TranscriptRecord::Notice("the agent was restarted".into()),
             permission(2),
             permission(1),
         ]);

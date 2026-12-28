@@ -344,8 +344,8 @@ impl App {
         self.apply_update(session, &checked)
     }
 
-    /// Records the `outcome` and decides `orchestrator`'s request `permission` on it, as [the module](self)
-    /// describes; a request that no longer waits for one changes nothing.
+    /// Records the `outcome` and decides `orchestrator`'s request `permission` on it, as [the
+    /// module](self) describes; a request that no longer waits for one changes nothing.
     ///
     /// # Errors
     ///

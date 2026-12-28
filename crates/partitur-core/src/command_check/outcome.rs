@@ -7,6 +7,7 @@
 //!
 //! A reason is the text of a model that read an untrusted command, so [`CheckReason`] keeps it to
 //! one short plain line however it came in, saved text included.
+
 use serde::{Deserialize, Serialize};
 
 /// The most characters of a reason that are kept.

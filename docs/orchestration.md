@@ -323,9 +323,10 @@ is no orchestrator.
   other agent only learns that the call was rejected, and so does Claude Code when its adapter is
   not the patched one Partitur's packages carry but, say, the one `npx` runs. The denial applies
   only to tool calls that ask Partitur for permission, so calls your own Claude Code allow-rules
-  already permit (the settings under the Claude config folder in use) are not denied. Likewise Partitur never sees Copilot's own allow-rules (`--allow-tool`, or an
-  `allow_always` answer Copilot keeps for a folder), so it cannot deny a call Copilot never
-  asks about. Third-party MCP tools, which report the kind `other`, are not denied either.
+  already permit (the settings under the Claude config folder in use) are not denied. Likewise
+  Partitur never sees Copilot's own allow-rules (`--allow-tool`, or an `allow_always` answer Copilot
+  keeps for a folder), so it cannot deny a call Copilot never asks about. Third-party MCP tools,
+  which report the kind `other`, are not denied either.
 - An orchestrator's commands (execute requests) are denied only when they write inside its
   working folder, its repositories or its children's worktrees, outside the free folders
   above: when they create, change, move or delete files there or change a repository, as a

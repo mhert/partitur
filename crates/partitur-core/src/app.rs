@@ -1885,10 +1885,11 @@ impl App {
         Ok(())
     }
 
-    /// Settles a permission request with `answer`, as [`answer_permission`](Self::answer_permission)
-    /// and [`reject_permission`](Self::reject_permission) do, but sends no deferred prompt; returns the session when the answer returned it to the
-    /// status it had outside a turn and its latest turn did not end as cancelled, so its next
-    /// deferred prompt may go out.
+    /// Settles a permission request with `answer`, as
+    /// [`answer_permission`](Self::answer_permission) and
+    /// [`reject_permission`](Self::reject_permission) do, but sends no deferred prompt; returns the
+    /// session when the answer returned it to the status it had outside a turn and its latest turn
+    /// did not end as cancelled, so its next deferred prompt may go out.
     fn settle_permission(
         &mut self,
         session: SessionId,
