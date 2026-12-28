@@ -386,12 +386,12 @@ fn call_of(kind: ToolKind, title: &str, partitur_tool: bool) -> PermissionCall {
     }
 }
 
-/// A decision that found a read in the children's worktrees, an edit in the workflow folders,
+/// A decision that found a read in the children's worktrees, an edit in the free folders,
 /// both or neither.
-fn decision(reads_in_worktrees: bool, writes_in_workflow_folders: bool) -> PathDecision {
+fn decision(reads_in_worktrees: bool, writes_in_free_folders: bool) -> PathDecision {
     PathDecision {
         reads_in_worktrees,
-        writes_in_workflow_folders,
+        writes_in_free_folders,
     }
 }
 
@@ -552,7 +552,7 @@ fn an_orchestrators_restrained_partitur_tool_is_not_denied() {
 }
 
 #[test]
-fn an_orchestrators_edit_in_its_workflow_folders_is_not_denied() {
+fn an_orchestrators_edit_in_its_free_folders_is_not_denied() {
     let call = call_of(ToolKind::Edit, "Write the plan", false);
 
     let asked = verdict(&call, &options(), true, decision(false, true), false);

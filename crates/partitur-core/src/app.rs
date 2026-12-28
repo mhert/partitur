@@ -2538,7 +2538,7 @@ impl App {
     /// only files inside the worktrees of its children (links resolved), is allowed when it
     /// offers an allowing option, and one that would edit, delete, move or execute is
     /// rejected (cancelled when it offers no rejection) with a notice saying so, except an
-    /// edit only inside its workflow folders. A read or an edit naming paths is decided once
+    /// edit only inside its free folders. A read or an edit naming paths is decided once
     /// the files port has resolved them, and waits until then without being granted
     /// (see [`apply_files_event`](Self::apply_files_event)); every other one is decided at
     /// once. Any other permission request
@@ -3248,7 +3248,7 @@ impl App {
     /// Answers the request `permission` for `call`, offering `options`, once what the call
     /// may do is known as `decision`, as [`verdict`] decides: an `orchestrator`'s read inside
     /// its children's worktrees is allowed, and its edit, delete or move is denied
-    /// unless it edits only in its workflow folders; otherwise it is allowed when the session
+    /// unless it edits only in its free folders; otherwise it is allowed when the session
     /// grants without asking, and waits for the user when not. A denial is answered before its
     /// notice is recorded.
     fn permission_decided(

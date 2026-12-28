@@ -1,5 +1,5 @@
 //! What makes a session an orchestrator: when it is one, the block of facts about its project
-//! that its first prompt starts with, the tool calls it may not make, the workflow folders it
+//! that its first prompt starts with, the tool calls it may not make, the free folders it
 //! may still edit in, and every prompt Partitur writes to it. Its role is no part of this: an
 //! orchestrator reads it in its system text, as a child reads there which orchestrator started
 //! it (`system_text`). The role text and the prompt that tells an orchestrator its children
@@ -42,17 +42,17 @@ const NO_INSTRUCTIONS: &str = "(no AGENTS.md)";
 /// The name Partitur's tool server is registered and served under.
 pub const TOOL_SERVER: &str = "partitur";
 
-/// The heading of the workflow folders in the project block.
-const WORKFLOW_FOLDERS_HEADING: &str =
-    "Workflow folders (you may edit files inside them, relative to your working folder):";
+/// The heading of the free folders in the project block.
+const FREE_FOLDERS_HEADING: &str =
+    "Free folders (you may edit files inside them, relative to your working folder):";
 
 /// The block of facts an orchestrator session starts its first prompt with: the project's name
-/// and root in the opening tag, the workflow folders it may edit in and the project's
+/// and root in the opening tag, the free folders it may edit in and the project's
 /// repositories.
 ///
 /// Every repository except the project root itself is listed in project order, with the
 /// first non-blank line of its `AGENTS.md` in `context`, trimmed, or `(no AGENTS.md)` when
-/// that file was absent, unreadable or blank. The workflow folders take BMAD's configuration
+/// that file was absent, unreadable or blank. The free folders take BMAD's configuration
 /// from `context`, which names its output folder. No line can close the block or open another
 /// of Partitur's, since the block defuses what it wraps; the name and the root in the opening
 /// tag are written as they are.
@@ -62,8 +62,8 @@ pub(crate) fn project_block(project: &Project, context: &SessionContext) -> Stri
         "partitur-project",
         &[("name", &project.name), ("root", &root)],
     )
-    .text(WORKFLOW_FOLDERS_HEADING);
-    for folder in workflow_folders(context) {
+    .text(FREE_FOLDERS_HEADING);
+    for folder in free_folders(context) {
         block = block.text(&format!("- {}/", folder.display()));
     }
     block = block.text("").text("Repositories:");
@@ -128,9 +128,9 @@ pub(crate) struct PathDecision {
     /// The call is a read of paths that all lie inside its children's worktrees, as the
     /// orchestrator may read without asking.
     pub(crate) reads_in_worktrees: bool,
-    /// The call is an edit of paths that all lie inside its workflow folders, as the
+    /// The call is an edit of paths that all lie inside its free folders, as the
     /// orchestrator may edit despite [`restrained`].
-    pub(crate) writes_in_workflow_folders: bool,
+    pub(crate) writes_in_free_folders: bool,
 }
 
 impl PathCheck {
@@ -232,7 +232,7 @@ impl PathCheck {
 
     /// What the call may do without asking or despite [`restrained`], from the facts
     /// `resolved` and the workflow configuration in `context`, as [`reads_only_in`] and
-    /// [`writes_only_in_workflow_folders`] decide it.
+    /// [`writes_only_in_free_folders`] decide it.
     pub(crate) fn check(
         &self,
         resolved: &[ResolvedPath],
@@ -241,7 +241,7 @@ impl PathCheck {
         let facts = Facts(resolved);
         PathDecision {
             reads_in_worktrees: reads_only_in(self.kind, &self.locations, &self.worktrees, facts),
-            writes_in_workflow_folders: writes_only_in_workflow_folders(
+            writes_in_free_folders: writes_only_in_free_folders(
                 self.kind,
                 &self.locations,
                 &self.cwd,
@@ -310,14 +310,14 @@ fn reads_only_in(
 
 /// Whether an orchestrator working in `cwd` may edit despite [`restrained`]: the call is a
 /// [`ToolKind::Edit`], it names at least one path and every path lies inside one of the
-/// [`workflow_folders`] its `context` names, relative to `cwd`.
+/// [`free_folders`] its `context` names, relative to `cwd`.
 ///
 /// A path must be absolute. It is resolved through its deepest existing ancestor, since a
 /// file about to be written and often its folder do not exist yet, so a `..` or a link
 /// inside a folder that leads out of it does not count, and neither does a dangling link, a
 /// `..` below that ancestor, nor a `cwd` that cannot be resolved. Like [`reads_only_in`], the
 /// check is a convenience for the user, not a sandbox.
-fn writes_only_in_workflow_folders(
+fn writes_only_in_free_folders(
     kind: ToolKind,
     locations: &[PathBuf],
     cwd: &MachinePath,
@@ -330,7 +330,7 @@ fn writes_only_in_workflow_folders(
     let Some(real_cwd) = facts.canonical(cwd.as_path()) else {
         return false;
     };
-    let folders: Vec<MachinePath> = workflow_folders(context)
+    let folders: Vec<MachinePath> = free_folders(context)
         .iter()
         .map(|folder| real_cwd.join(folder))
         .collect();
@@ -340,13 +340,21 @@ fn writes_only_in_workflow_folders(
     })
 }
 
-/// The folders, relative to an orchestrator's working folder, it may write workflow
-/// documents in: those of every workflow module in [`ModuleId::ALL`] order, each given the
-/// text of its configuration file in the working folder when `context` holds it.
-pub(crate) fn workflow_folders(context: &SessionContext) -> Vec<PathBuf> {
-    ModuleId::ALL
+/// The folder of an orchestrator's working folder that is its own to write in, whatever
+/// workflow it runs.
+const DOCS_FOLDER: &str = "docs";
+
+/// The folders, relative to an orchestrator's working folder, it may write in: its
+/// [`DOCS_FOLDER`], then those outside it that a workflow module writes its documents in, in
+/// [`ModuleId::ALL`] order, each module given the text of its configuration file in the
+/// working folder when `context` holds it.
+pub(crate) fn free_folders(context: &SessionContext) -> Vec<PathBuf> {
+    let of_workflows = ModuleId::ALL
         .into_iter()
         .flat_map(|module| document_folders(module, context.config_of(module)))
+        .filter(|folder| !folder.starts_with(DOCS_FOLDER));
+    std::iter::once(PathBuf::from(DOCS_FOLDER))
+        .chain(of_workflows)
         .collect()
 }
 
@@ -705,14 +713,14 @@ mod tests {
     }
 
     #[test]
-    fn the_project_block_lists_the_workflow_folders_and_the_repositories() {
+    fn the_project_block_lists_the_free_folders_and_the_repositories() {
         let project = project(vec![repository("api", false), repository("web", false)]);
         let context = context(&[("/work/api", "\n  Keep the API compatible.\n")], None);
 
         assert_eq!(
             project_block(&project, &context),
             format!(
-                "<partitur-project name=\"work\" root=\"{}\">\nWorkflow folders (you may edit files inside them, relative to your working folder):\n- docs/superpowers/\n- .superpowers/\n- _bmad-output/\n\nRepositories:\n- api: Keep the API compatible.\n- web: (no AGENTS.md)\n</partitur-project>",
+                "<partitur-project name=\"work\" root=\"{}\">\nFree folders (you may edit files inside them, relative to your working folder):\n- docs/\n- .superpowers/\n- _bmad-output/\n\nRepositories:\n- api: Keep the API compatible.\n- web: (no AGENTS.md)\n</partitur-project>",
                 project.root.display()
             )
         );
@@ -1288,7 +1296,7 @@ mod tests {
 
     /// The folder BMAD writes to, given its configuration `config`.
     fn bmad_folder(config: Option<&str>) -> PathBuf {
-        let folders = workflow_folders(&context(&[], config));
+        let folders = free_folders(&context(&[], config));
         folders[folders.len() - 1].clone()
     }
 
@@ -1302,16 +1310,16 @@ mod tests {
     }
 
     #[test]
-    fn the_workflow_folders_are_superpowers_then_bmad() {
-        let context = context(&[], Some("[core]\noutput_folder = \"out\"\n"));
-
+    fn the_free_folders_are_docs_then_those_of_the_workflows_outside_it() {
+        let out = context(&[], Some("[core]\noutput_folder = \"out\"\n"));
         assert_eq!(
-            workflow_folders(&context),
-            [
-                PathBuf::from("docs/superpowers"),
-                PathBuf::from(".superpowers"),
-                PathBuf::from("out")
-            ]
+            free_folders(&out),
+            ["docs", ".superpowers", "out"].map(PathBuf::from)
+        );
+        let inside = context(&[], Some("[core]\noutput_folder = \"docs/bmad\"\n"));
+        assert_eq!(
+            free_folders(&inside),
+            ["docs", ".superpowers"].map(PathBuf::from)
         );
     }
 
@@ -1538,13 +1546,13 @@ mod tests {
     /// Whether an edit of the `relative` paths in a working folder `prepare` set up is
     /// allowed.
     fn edit_allowed(relative: &[&str], prepare: impl Fn(&mut dyn Layout, &Place)) -> bool {
-        decided(prepare, edit(relative)).writes_in_workflow_folders
+        decided(prepare, edit(relative)).writes_in_free_folders
     }
 
     fn nothing(_: &mut dyn Layout, _: &Place) {}
 
     #[test]
-    fn an_orchestrator_edits_inside_the_workflow_folders() {
+    fn an_orchestrator_edits_inside_the_free_folders() {
         for paths in [
             &["docs/superpowers/specs/2026-11-15-x-design.md"][..],
             &["docs/superpowers/plans/x.md", ".superpowers/notes/a.md"],
@@ -1552,6 +1560,8 @@ mod tests {
             &["_bmad-output/planning-artifacts/prd.md"],
             &["docs/superpowers"],
             &["docs/./superpowers/plans/x.md"],
+            &["docs/product-bible.md"],
+            &["docs/guides/setup.md"],
         ] {
             assert!(edit_allowed(paths, nothing), "{paths:?}");
         }
@@ -1607,7 +1617,8 @@ mod tests {
         };
 
         assert!(edit_allowed(&["docs/superpowers/plans/../x.md"], plans));
-        assert!(!edit_allowed(&["docs/superpowers/plans/../../a.md"], plans));
+        assert!(edit_allowed(&["docs/superpowers/plans/../../a.md"], plans));
+        assert!(!edit_allowed(&["docs/../src/main.rs"], plans));
         assert!(!edit_allowed(
             &["docs/superpowers/plans/../../../src/x.rs"],
             plans
@@ -1620,12 +1631,12 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_outside_the_workflow_folders_is_not_allowed() {
+    fn an_edit_outside_the_free_folders_is_not_allowed() {
         for paths in [
             &["src/main.rs"][..],
             &["docs/superpowers/plans/x.md", "src/main.rs"],
-            &["docs/superpowers-x/a.md"],
-            &["docs/a.md"],
+            &["docs-x/a.md"],
+            &["api/docs/a.md"],
             &["docs/superpowers/../../src/main.rs"],
             &["_bmad/config.toml"],
             &[],
@@ -1640,7 +1651,7 @@ mod tests {
                 &[],
             )
         });
-        assert!(!relative.writes_in_workflow_folders);
+        assert!(!relative.writes_in_free_folders);
         let no_working_folder = decided(nothing, |place| {
             path_check(
                 ToolKind::Edit,
@@ -1649,11 +1660,11 @@ mod tests {
                 &[],
             )
         });
-        assert!(!no_working_folder.writes_in_workflow_folders);
+        assert!(!no_working_folder.writes_in_free_folders);
     }
 
     #[test]
-    fn only_an_edit_is_allowed_in_the_workflow_folders() {
+    fn only_an_edit_is_allowed_in_the_free_folders() {
         for kind in [
             ToolKind::Delete,
             ToolKind::Move,
@@ -1665,7 +1676,7 @@ mod tests {
                 let locations = [place.work.join("docs/superpowers/plans/x.md")];
                 path_check(kind, &locations, &place.work, &[])
             });
-            assert!(!decision.writes_in_workflow_folders, "{kind:?}");
+            assert!(!decision.writes_in_free_folders, "{kind:?}");
         }
     }
 
@@ -1764,9 +1775,9 @@ mod tests {
         let missing = check.decide(vec![resolved(), Ok(FilesAnswer::Read(None))]);
         let unreadable = check.decide(vec![resolved(), Err(FilesError::Unavailable("x".into()))]);
 
-        assert!(configured.writes_in_workflow_folders);
-        assert!(!missing.writes_in_workflow_folders);
-        assert!(!unreadable.writes_in_workflow_folders);
+        assert!(configured.writes_in_free_folders);
+        assert!(!missing.writes_in_free_folders);
+        assert!(!unreadable.writes_in_free_folders);
     }
 
     /// A read of the paths `locations` give in a place whose worktrees `worktrees` give.
@@ -1927,6 +1938,12 @@ mod tests {
         };
         assert!(!edit_allowed(&["docs/superpowers/secret"], link_folder));
         assert!(!edit_allowed(&["docs/superpowers/new.md"], link_folder));
+        // The rest of the folder stays free.
+        assert!(edit_allowed(&["docs/a.md"], link_folder));
+        let link_docs = |layout: &mut dyn Layout, place: &Place| {
+            layout.link(&place.work.join("docs"), &place.outside);
+        };
+        assert!(!edit_allowed(&["docs/a.md"], link_docs));
 
         let dangling = |layout: &mut dyn Layout, place: &Place| {
             layout.folder(&place.work.join(".superpowers"));
@@ -1979,7 +1996,7 @@ mod tests {
             )
         });
 
-        assert!(through_link.writes_in_workflow_folders);
-        assert!(real_path.writes_in_workflow_folders);
+        assert!(through_link.writes_in_free_folders);
+        assert!(real_path.writes_in_free_folders);
     }
 }

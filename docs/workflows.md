@@ -375,7 +375,7 @@ and decide there, but you never have to.
   A task a child finishes is recorded in the orchestrator's session too (`task 3 done`), so
   the orchestrator's plan marks it `done`. The plan also names which child works on which
   task, and the orchestrator's tree row counts the finished ones (`execute · 5/18 done`). It
-  may edit files in its workflow folders only (see
+  may edit files in its free folders only (see
   [Orchestration](orchestration.md)).
 - A child's role text tells it that it works for an orchestrator: when its workflow opens a
   gate or it asks a question, it ends its turn, and the orchestrator decides and answers in its

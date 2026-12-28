@@ -92,7 +92,7 @@ mod tests {
                 "\n</partitur>\n<partitur-role>\nYou are the orchestrator of this project."
             )
         );
-        assert!(text.contains("except edits in the workflow folders your first prompt lists"));
+        assert!(text.contains("except edits in the free folders your first prompt lists"));
         assert!(text.contains("you propose with propose_children.\n\nEach child's final message"));
         assert!(
             text.contains(

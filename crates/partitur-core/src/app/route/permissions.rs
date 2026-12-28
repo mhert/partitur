@@ -3,7 +3,7 @@
 //!
 //! An orchestrator's read or edit that names paths is decided on where those paths really
 //! lead: a read inside its children's worktrees is allowed without asking, and an edit inside
-//! its workflow folders is not denied. Resolving them would wait on the disk, so the request
+//! its free folders is not denied. Resolving them would wait on the disk, so the request
 //! asks the files port in the background, in one request that resolves every path the
 //! decision looks at and reads the workflow modules' configuration files in the working
 //! folder, which name BMAD's output folder as it is when the call is made.

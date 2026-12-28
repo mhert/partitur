@@ -602,7 +602,7 @@ pub(super) fn own_tool(
 /// `orchestrator` or not and grants without asking when `auto_allow`, once what the call may
 /// do is known as `decision`. Checked in this order: an orchestrator's read inside its
 /// children's worktrees is allowed; an orchestrator's restrained call that is no Partitur
-/// tool and does not edit only in its workflow folders is denied, with the
+/// tool and does not edit only in its free folders is denied, with the
 /// [`denial_notice`] of the restrained word and the call's title; a session that grants
 /// without asking allows; everything else is asked. Each allowing needs an allowing option
 /// and falls through to the next check without one. `decision` matters only for an
@@ -621,7 +621,7 @@ pub(super) fn verdict(
             return Verdict::Allow(option);
         }
         if !call.partitur_tool
-            && !decision.writes_in_workflow_folders
+            && !decision.writes_in_free_folders
             && let Some(word) = restrained(call.kind)
         {
             return Verdict::Deny {

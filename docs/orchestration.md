@@ -300,10 +300,10 @@ is no orchestrator.
   orchestrator as cancelled.
 - An orchestrator may inspect but never change the repositories: its edit, delete and move
   permission requests are denied, with a notice in its transcript, and so are its commands
-  that write inside them (see below). Only its workflow
-  documents are its own to write: an edit whose files all lie inside `docs/superpowers/`,
-  `.superpowers/` or BMAD's output folder of its working folder is asked like any other
-  request, or granted when its auto-allow is on. BMAD's output folder is the `output_folder` of
+  that write inside them (see below). Only its free folders are its own to write in: an edit
+  whose files all lie inside `docs/`, `.superpowers/` or BMAD's output folder of its working
+  folder is asked like any other request, or granted when its auto-allow is on. The `docs/` of
+  a repository below that folder is not free. BMAD's output folder is the `output_folder` of
   the `[core]` table of `_bmad/config.toml` in that folder (a leading `{project-root}/` dropped)
   when it names a relative folder, and `_bmad-output/` otherwise. Partitur reads that file
   anew for each such request, so a change to it counts from the next request on. The files
@@ -324,7 +324,7 @@ is no orchestrator.
   `allow_always` answer Copilot keeps for a folder), so it cannot deny a call Copilot never
   asks about. Third-party MCP tools, which report the kind `other`, are not denied either.
 - An orchestrator's commands (execute requests) are denied only when they write inside its
-  working folder, its repositories or its children's worktrees, outside the workflow folders
+  working folder, its repositories or its children's worktrees, outside the free folders
   above; effects elsewhere (reading a GitHub issue, moving a Jira ticket) are fine. A command
   that does not write is asked like a read, or granted when its auto-allow is on. Partitur
   decides in this order:
@@ -340,7 +340,7 @@ is no orchestrator.
      flags that write or run another program (`find -delete` and `-exec`, `sort -o`,
      `rg --pre`, `fd -x`, `git --output`, `gh api -X POST`), and `git` may be preceded only by
      `--no-pager`: neither `-c` nor `-C <path>` is allowed, since an orchestrator may write
-     its workflow folders and could plant a repository there. Your own patterns in
+     its free folders and could plant a repository there. Your own patterns in
      [`allowed_commands`](configuration.md#settings) add to the table; they can only allow.
   2. Anything Partitur cannot read completely never passes the allowlist: command
      substitution, subshells, here-docs, `eval`, `xargs`, `env` or `sudo` prefixes, variable

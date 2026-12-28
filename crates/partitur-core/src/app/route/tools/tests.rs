@@ -750,7 +750,7 @@ fn an_orchestrators_edit_in_the_folder_bmads_configuration_names_is_asked() {
 }
 
 #[test]
-fn an_orchestrators_edit_outside_the_workflow_folders_is_still_denied() {
+fn an_orchestrators_edit_outside_the_free_folders_is_still_denied() {
     for auto_allow in [false, true] {
         let (_, call) = ask_to_edit(auto_allow, "api/src/main.rs");
 
